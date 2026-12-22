@@ -1,0 +1,4 @@
+- Use targeted `grep_search` and `read_file` (read small files `<400` lines in a single call). Inspect external Go module dependencies via `GOWORK=off go doc [-src] <pkg>[.<Symbol>]` (or a single chained `go list -m` + `ls`) before reading full dependency source files.
+- Do not waste a full pre-edit `scripts/ci.sh` run on a clean feature tree; iterate with scoped tests (`GOWORK=off go test -race -count=1 ./<pkg> -run TestName`) first.
+- Check `.golangci.yml` `goimports` `local-prefixes` and run `gofmt -s -w` on edited/new `.go` files before CI. Omit `//nolint` directives by default; add `//nolint:<linter> // <reason>` only after `golangci-lint` actually reports a diagnostic on that line.
+- Delegate broad exploration to `repo-explorer`, noisy build/test diagnosis to `test-runner`, and Pass 2 read-only audit once to `diff-reviewer` (never run `scripts__diff_summary` concurrently with `diff-reviewer`).

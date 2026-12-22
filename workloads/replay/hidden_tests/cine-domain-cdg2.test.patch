@@ -1,0 +1,1346 @@
+diff --git a/pkg/cine/fuzz_test.go b/pkg/cine/fuzz_test.go
+new file mode 100644
+index 0000000..1d4134a
+--- /dev/null
++++ b/pkg/cine/fuzz_test.go
+@@ -0,0 +1,150 @@
++package cine_test
++
++import (
++	"encoding/json"
++	"reflect"
++	"regexp"
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++)
++
++func FuzzIdentifierGrammar(f *testing.F) {
++	re := regexp.MustCompile(cine.IdentifierPattern)
++	for _, seed := range []string{
++		"",
++		" ",
++		"_",
++		"a",
++		"cam_a",
++		"prod_halifax_2026",
++		"cam-a",
++		"1cam",
++		"cam\x00a",
++		"cámara",
++		strings.Repeat("a", cine.MaxIdentifierLen),
++		strings.Repeat("a", cine.MaxIdentifierLen+1),
++	} {
++		f.Add(seed)
++	}
++
++	f.Fuzz(func(t *testing.T, s string) {
++		// Note: Go's regexp `$` matches before a trailing '\n' unless `\z` is used,
++		// whereas ASCII Go lexical identifiers never permit '\n'.
++		want := !strings.ContainsRune(s, '\n') && re.MatchString(s)
++		got := cine.IsValidIdentifier(s)
++		if got != want {
++			t.Fatalf("IsValidIdentifier(%q) = %v, want %v", s, got, want)
++		}
++		if cine.ProductionID(s).IsValid() != got ||
++			cine.SceneID(s).IsValid() != got ||
++			cine.SlotID(s).IsValid() != got ||
++			cine.SubjectID(s).IsValid() != got ||
++			cine.ShotID(s).IsValid() != got ||
++			cine.CueID(s).IsValid() != got ||
++			cine.LensID(s).IsValid() != got {
++			t.Fatalf("named ID IsValid() diverged from IsValidIdentifier(%q) = %v", s, got)
++		}
++	})
++}
++
++func FuzzCDG2JSONCodecsAndSchemas(f *testing.F) {
++	productionSchema := loadSchema(f, "production.schema.json")
++	takeSchema := loadSchema(f, "take.schema.json")
++	lensSchema := loadSchema(f, "lens_profile.schema.json")
++	shotPlanSchema := loadSchema(f, "shot_plan.schema.json")
++
++	for _, seed := range []string{
++		`{}`,
++		`null`,
++		`[]`,
++		`{"id":"prod_1","name":"Halifax Live"}`,
++		`{"id":"prod_1","name":"Halifax Live","scenes":[{"id":"sc_1","name":"Main","stage_space":{"name":"Stage A","origin":{"x_m":0,"y_m":0,"z_m":0}}}]}`,
++		`{"id":"prod_1","name":"Halifax Live","scenes":null}`,
++		`{"take_number":1,"scene_id":"sc_1","completed":false}`,
++		`{"take_number":3,"scene_id":"sc_1","shot_id":"sh_1","unit_ids":[1,4,255],"notes":"circle","completed":true,"sync_ref":{"opaque":"utc:2026-12-12T00:00:00Z"}}`,
++		`{"take_number":1,"scene_id":"sc_1","shot_id":"","completed":false}`,
++		`{"take_number":1,"scene_id":"sc_1","unit_ids":"AQM=","completed":false}`,
++		`{"id":"fe_24_70","name":"24-70mm","min_focal_mm":24,"max_focal_mm":70,"min_aperture_tenths":28}`,
++		`{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70,"min_aperture_tenths":0}`,
++		`{"scene_id":"sc_1","shots":[]}`,
++	} {
++		f.Add([]byte(seed))
++	}
++
++	f.Fuzz(func(t *testing.T, data []byte) {
++		var tk cine.Take
++		if err := json.Unmarshal(data, &tk); err == nil {
++			if err := tk.Validate(); err == nil {
++				encoded, mErr := json.Marshal(tk)
++				if mErr != nil {
++					t.Fatalf("json.Marshal(valid Take) failed: %v", mErr)
++				}
++				if err := validateJSONAgainstSchema(takeSchema, takeSchema, "$", decodeRawJSON(t, encoded)); err != nil {
++					t.Fatalf("marshaled valid Take failed take.schema.json: %v\nJSON: %s", err, string(encoded))
++				}
++				var roundTrip cine.Take
++				if err := json.Unmarshal(encoded, &roundTrip); err != nil {
++					t.Fatalf("round-trip Unmarshal(Take) failed: %v", err)
++				}
++				if err := roundTrip.Validate(); err != nil {
++					t.Fatalf("round-trip Take.Validate() failed: %v", err)
++				}
++			}
++		}
++
++		var pr cine.Production
++		if err := json.Unmarshal(data, &pr); err == nil {
++			if err := pr.Validate(); err == nil {
++				encoded, mErr := json.Marshal(pr)
++				if mErr != nil {
++					t.Fatalf("json.Marshal(valid Production) failed: %v", mErr)
++				}
++				if err := validateJSONAgainstSchema(productionSchema, productionSchema, "$", decodeRawJSON(t, encoded)); err != nil {
++					t.Fatalf("marshaled valid Production failed production.schema.json: %v\nJSON: %s", err, string(encoded))
++				}
++				var roundTrip cine.Production
++				if err := json.Unmarshal(encoded, &roundTrip); err != nil {
++					t.Fatalf("round-trip Unmarshal(Production) failed: %v", err)
++				}
++				if err := roundTrip.Validate(); err != nil {
++					t.Fatalf("round-trip Production.Validate() failed: %v", err)
++				}
++			}
++		}
++
++		var lp cine.LensProfile
++		if err := json.Unmarshal(data, &lp); err == nil {
++			if err := lp.Validate(); err == nil {
++				encoded, mErr := json.Marshal(lp)
++				if mErr != nil {
++					t.Fatalf("json.Marshal(valid LensProfile) failed: %v", mErr)
++				}
++				if err := validateJSONAgainstSchema(lensSchema, lensSchema, "$", decodeRawJSON(t, encoded)); err != nil {
++					t.Fatalf("marshaled valid LensProfile failed lens_profile.schema.json: %v\nJSON: %s", err, string(encoded))
++				}
++				var roundTrip cine.LensProfile
++				if err := json.Unmarshal(encoded, &roundTrip); err != nil {
++					t.Fatalf("round-trip Unmarshal(LensProfile) failed: %v", err)
++				}
++				if !reflect.DeepEqual(lp, roundTrip) {
++					t.Fatalf("LensProfile round-trip mismatch: got %+v, want %+v", roundTrip, lp)
++				}
++			}
++		}
++
++		var pl cine.ShotPlan
++		if err := json.Unmarshal(data, &pl); err == nil {
++			if err := pl.Validate(); err == nil {
++				encoded, mErr := json.Marshal(pl)
++				if mErr != nil {
++					t.Fatalf("json.Marshal(valid ShotPlan) failed: %v", mErr)
++				}
++				if err := validateJSONAgainstSchema(shotPlanSchema, shotPlanSchema, "$", decodeRawJSON(t, encoded)); err != nil {
++					t.Fatalf("marshaled valid ShotPlan failed shot_plan.schema.json: %v\nJSON: %s", err, string(encoded))
++				}
++			}
++		}
++	})
++}
+diff --git a/pkg/cine/s4_review_test.go b/pkg/cine/s4_review_test.go
+new file mode 100644
+index 0000000..83d1a12
+--- /dev/null
++++ b/pkg/cine/s4_review_test.go
+@@ -0,0 +1,225 @@
++package cine_test
++
++import (
++	"encoding/json"
++	"errors"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++)
++
++func TestS4FastFlowDiffReviewRegressions(t *testing.T) {
++	t.Parallel()
++
++	t.Run("S4-1 Take rejects explicit empty shot_id and null sync_ref.opaque", func(t *testing.T) {
++		t.Parallel()
++		var tkEmptyShot cine.Take
++		if err := json.Unmarshal([]byte(`{"take_number":1,"scene_id":"s1","shot_id":"","completed":false}`), &tkEmptyShot); !errors.Is(err, cine.ErrEmptyShotID) {
++			t.Fatalf("Unmarshal(Take explicit empty shot_id) error = %v, want %v", err, cine.ErrEmptyShotID)
++		}
++
++		var tkNullOpaque cine.Take
++		if err := json.Unmarshal([]byte(`{"take_number":1,"scene_id":"s1","completed":false,"sync_ref":{"opaque":null}}`), &tkNullOpaque); err == nil {
++			t.Fatal("Unmarshal(Take sync_ref.opaque=null) = nil, want error matching take.schema.json")
++		}
++
++		reusedRef := cine.SyncReference{Opaque: "utc:2026-12-12T00:00:00Z"}
++		if err := json.Unmarshal([]byte(`null`), &reusedRef); err == nil {
++			t.Fatal("Unmarshal(null into SyncReference) = nil, want error")
++		}
++		if reusedRef.Opaque != "utc:2026-12-12T00:00:00Z" {
++			t.Fatalf("failed SyncReference Unmarshal mutated receiver: %+v", reusedRef)
++		}
++
++		var unknownRef cine.SyncReference
++		if err := json.Unmarshal([]byte(`{"opaque":"utc:now","extra":1}`), &unknownRef); err == nil {
++			t.Fatal("Unmarshal(SyncReference unknown field) = nil, want error")
++		}
++	})
++
++	t.Run("S4-2 Production and ShotPlan UnmarshalJSON enforce strict wire parity", func(t *testing.T) {
++		t.Parallel()
++		for _, bad := range []struct {
++			name    string
++			raw     string
++			wantErr error
++		}{
++			{
++				name: "unknown property rejected via standard json.Unmarshal",
++				raw:  `{"id":"prod_1","name":"Show","unknown":true}`,
++			},
++			{
++				name:    "missing id rejected",
++				raw:     `{"name":"Show"}`,
++				wantErr: cine.ErrEmptyProductionID,
++			},
++			{
++				name:    "null id rejected",
++				raw:     `{"id":null,"name":"Show"}`,
++				wantErr: cine.ErrEmptyProductionID,
++			},
++			{
++				name: "non-string id rejected",
++				raw:  `{"id":42,"name":"Show"}`,
++			},
++			{
++				name:    "missing name rejected",
++				raw:     `{"id":"prod_1"}`,
++				wantErr: cine.ErrEmptyProductionName,
++			},
++			{
++				name:    "null name rejected",
++				raw:     `{"id":"prod_1","name":null}`,
++				wantErr: cine.ErrEmptyProductionName,
++			},
++			{
++				name: "non-string name rejected",
++				raw:  `{"id":"prod_1","name":42}`,
++			},
++			{
++				name: "explicit null scenes array rejected",
++				raw:  `{"id":"prod_1","name":"Show","scenes":null}`,
++			},
++			{
++				name: "top-level null rejected even on pre-populated struct",
++				raw:  `null`,
++			},
++		} {
++			reused := cine.Production{ID: "prod_prev", Name: "Previous"}
++			err := json.Unmarshal([]byte(bad.raw), &reused)
++			if err == nil {
++				t.Fatalf("%s: json.Unmarshal(%s) = nil, want error", bad.name, bad.raw)
++			}
++			if bad.wantErr != nil && !errors.Is(err, bad.wantErr) {
++				t.Fatalf("%s: json.Unmarshal(%s) = %v, want %v", bad.name, bad.raw, err, bad.wantErr)
++			}
++			if reused.ID != "prod_prev" || reused.Name != "Previous" {
++				t.Fatalf("%s: failed Unmarshal mutated receiver: %+v", bad.name, reused)
++			}
++		}
++
++		for _, badPlan := range []string{
++			`{"scene_id":null,"shots":[]}`,
++			`{"scene_id":"s1","name":null,"shots":[]}`,
++			`{"scene_id":"s1","shots":[],"cues":null}`,
++		} {
++			var pl cine.ShotPlan
++			if err := json.Unmarshal([]byte(badPlan), &pl); err == nil {
++				t.Fatalf("ShotPlan accepted invalid null field payload %s", badPlan)
++			}
++		}
++	})
++
++	t.Run("S4-3 LensProfile UnmarshalJSON enforces strict wire parity with lens_profile.schema.json", func(t *testing.T) {
++		t.Parallel()
++		for _, bad := range []struct {
++			name    string
++			raw     string
++			wantErr error
++		}{
++			{
++				name: "unknown property rejected via standard json.Unmarshal",
++				raw:  `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70,"mount":"E"}`,
++			},
++			{
++				name:    "missing id rejected",
++				raw:     `{"min_focal_mm":24,"max_focal_mm":70}`,
++				wantErr: cine.ErrEmptyLensID,
++			},
++			{
++				name:    "null id rejected",
++				raw:     `{"id":null,"min_focal_mm":24,"max_focal_mm":70}`,
++				wantErr: cine.ErrEmptyLensID,
++			},
++			{
++				name: "non-string id rejected",
++				raw:  `{"id":99,"min_focal_mm":24,"max_focal_mm":70}`,
++			},
++			{
++				name:    "missing min_focal_mm rejected even on reused LensProfile",
++				raw:     `{"id":"fe_24_70","max_focal_mm":70}`,
++				wantErr: cine.ErrInvalidFocalRange,
++			},
++			{
++				name:    "null min_focal_mm rejected",
++				raw:     `{"id":"fe_24_70","min_focal_mm":null,"max_focal_mm":70}`,
++				wantErr: cine.ErrInvalidFocalRange,
++			},
++			{
++				name: "non-integer min_focal_mm rejected",
++				raw:  `{"id":"fe_24_70","min_focal_mm":"24","max_focal_mm":70}`,
++			},
++			{
++				name:    "missing max_focal_mm rejected even on reused LensProfile",
++				raw:     `{"id":"fe_24_70","min_focal_mm":24}`,
++				wantErr: cine.ErrInvalidFocalRange,
++			},
++			{
++				name:    "null max_focal_mm rejected",
++				raw:     `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":null}`,
++				wantErr: cine.ErrInvalidFocalRange,
++			},
++			{
++				name: "non-integer max_focal_mm rejected",
++				raw:  `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":"70"}`,
++			},
++			{
++				name: "null name rejected",
++				raw:  `{"id":"fe_24_70","name":null,"min_focal_mm":24,"max_focal_mm":70}`,
++			},
++			{
++				name: "null min_aperture_tenths rejected",
++				raw:  `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70,"min_aperture_tenths":null}`,
++			},
++			{
++				name:    "explicit zero min_aperture_tenths rejected",
++				raw:     `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70,"min_aperture_tenths":0}`,
++				wantErr: cine.ErrInvalidAperture,
++			},
++			{
++				name: "out-of-range min_aperture_tenths rejected",
++				raw:  `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70,"min_aperture_tenths":70000}`,
++			},
++			{
++				name: "top-level null rejected even on pre-populated LensProfile",
++				raw:  `null`,
++			},
++		} {
++			reused := cine.LensProfile{ID: "prime_35", Name: "35mm", MinFocalMM: 35, MaxFocalMM: 35, MinAperture10: 14}
++			err := json.Unmarshal([]byte(bad.raw), &reused)
++			if err == nil {
++				t.Fatalf("%s: json.Unmarshal(%s) = nil, want error", bad.name, bad.raw)
++			}
++			if bad.wantErr != nil && !errors.Is(err, bad.wantErr) {
++				t.Fatalf("%s: json.Unmarshal(%s) = %v, want %v", bad.name, bad.raw, err, bad.wantErr)
++			}
++			if reused.ID != "prime_35" || reused.MinFocalMM != 35 || reused.MinAperture10 != 14 {
++				t.Fatalf("%s: failed Unmarshal mutated receiver: %+v", bad.name, reused)
++			}
++		}
++	})
++
++	t.Run("S4-4 Direct UnmarshalJSON rejects trailing JSON values and garbage", func(t *testing.T) {
++		t.Parallel()
++		var tk cine.Take
++		if err := tk.UnmarshalJSON([]byte(`{"take_number":1,"scene_id":"s1","completed":false}{"take_number":2}`)); err == nil {
++			t.Fatal("Take.UnmarshalJSON accepted trailing JSON object")
++		}
++		var pl cine.ShotPlan
++		if err := pl.UnmarshalJSON([]byte(`{"scene_id":"s1","shots":[]} trailing`)); err == nil {
++			t.Fatal("ShotPlan.UnmarshalJSON accepted trailing garbage")
++		}
++		var pr cine.Production
++		if err := pr.UnmarshalJSON([]byte(`{"id":"prod_1","name":"Show"} 123`)); err == nil {
++			t.Fatal("Production.UnmarshalJSON accepted trailing token")
++		}
++		var lp cine.LensProfile
++		if err := lp.UnmarshalJSON([]byte(`{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70} []`)); err == nil {
++			t.Fatal("LensProfile.UnmarshalJSON accepted trailing token")
++		}
++		var sr cine.SyncReference
++		if err := sr.UnmarshalJSON([]byte(`{"opaque":"utc:now"} {}`)); err == nil {
++			t.Fatal("SyncReference.UnmarshalJSON accepted trailing token")
++		}
++	})
++}
+diff --git a/pkg/cine/scene_test.go b/pkg/cine/scene_test.go
+index 49bb5d4..312e875 100644
+--- a/pkg/cine/scene_test.go
++++ b/pkg/cine/scene_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"math"
++	"slices"
+ 	"strings"
+ 	"testing"
+ )
+@@ -617,3 +618,194 @@ func TestSceneReferentialIntegrity(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestProductionValidateAndJSONRoundTrip(t *testing.T) {
++	t.Parallel()
++	sc1 := validSampleScene()
++	sc2 := Scene{ID: "scene_live_02", Name: "Encore", Space: StageSpace{Name: "Main Stage"}}
++
++	tests := []struct {
++		name    string
++		prod    Production
++		wantErr error
++	}{
++		{
++			name: "valid production without scenes",
++			prod: Production{ID: "prod_empty", Name: "Development Slate"},
++		},
++		{
++			name: "valid production with distinct scenes",
++			prod: Production{ID: "prod_concert_01", Name: "Halifax Live", Scenes: []Scene{sc1, sc2}},
++		},
++		{
++			name:    "empty production id rejected",
++			prod:    Production{ID: "   ", Name: "Halifax Live"},
++			wantErr: ErrEmptyProductionID,
++		},
++		{
++			name:    "hyphenated production id rejected",
++			prod:    Production{ID: "prod-01", Name: "Halifax Live"},
++			wantErr: ErrInvalidIdentifier,
++		},
++		{
++			name:    "empty production name rejected",
++			prod:    Production{ID: "prod_01", Name: " \t "},
++			wantErr: ErrEmptyProductionName,
++		},
++		{
++			name: "duplicate scene id in production rejected",
++			prod: Production{
++				ID:     "prod_01",
++				Name:   "Halifax Live",
++				Scenes: []Scene{sc1, sc1},
++			},
++			wantErr: ErrDuplicateSceneID,
++		},
++		{
++			name: "invalid embedded scene rejected",
++			prod: Production{
++				ID:     "prod_01",
++				Name:   "Halifax Live",
++				Scenes: []Scene{{ID: "bad-scene", Name: "Broken"}},
++			},
++			wantErr: ErrInvalidIdentifier,
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			err := tc.prod.Validate()
++			if !errors.Is(err, tc.wantErr) {
++				t.Fatalf("Production.Validate() error = %v, want %v", err, tc.wantErr)
++			}
++		})
++	}
++
++	in := Production{ID: "prod_concert_01", Name: "Halifax Live", Scenes: []Scene{sc1, sc2}}
++	raw, err := json.Marshal(in)
++	if err != nil {
++		t.Fatalf("json.Marshal(Production) error: %v", err)
++	}
++	var out Production
++	if err := json.Unmarshal(raw, &out); err != nil {
++		t.Fatalf("json.Unmarshal(Production) error: %v", err)
++	}
++	if err := out.Validate(); err != nil {
++		t.Fatalf("round-tripped Production.Validate() error: %v", err)
++	}
++	if out.ID != in.ID || out.Name != in.Name || len(out.Scenes) != 2 {
++		t.Fatalf("Production round-trip mismatch: got %+v, want %+v", out, in)
++	}
++}
++
++func TestTakeValidateAndJSONRoundTrip(t *testing.T) {
++	t.Parallel()
++	tests := []struct {
++		name    string
++		take    Take
++		wantErr error
++	}{
++		{
++			name: "valid minimal active whole-scene take",
++			take: Take{TakeNumber: 1, SceneID: "scene_01", Completed: false},
++		},
++		{
++			name: "valid completed shot take with unique unit_ids and sync_ref",
++			take: Take{
++				TakeNumber: 4,
++				SceneID:    "scene_01",
++				ShotID:     "shot_hero",
++				UnitIDs:    []uint8{1, 3, 255},
++				Notes:      "clean start; circle take",
++				Completed:  true,
++				SyncRef:    &SyncReference{Opaque: "utc:2026-12-12T15:00:00Z"},
++			},
++		},
++		{
++			name:    "zero take_number rejected",
++			take:    Take{TakeNumber: 0, SceneID: "scene_01"},
++			wantErr: ErrInvalidTakeNumber,
++		},
++		{
++			name:    "empty scene_id rejected",
++			take:    Take{TakeNumber: 1, SceneID: "  "},
++			wantErr: ErrEmptySceneID,
++		},
++		{
++			name:    "malformed scene_id rejected",
++			take:    Take{TakeNumber: 1, SceneID: "scene-01"},
++			wantErr: ErrInvalidIdentifier,
++		},
++		{
++			name:    "whitespace shot_id rejected",
++			take:    Take{TakeNumber: 1, SceneID: "scene_01", ShotID: "   "},
++			wantErr: ErrEmptyShotID,
++		},
++		{
++			name:    "malformed shot_id rejected",
++			take:    Take{TakeNumber: 1, SceneID: "scene_01", ShotID: "shot-1"},
++			wantErr: ErrInvalidIdentifier,
++		},
++		{
++			name:    "zero unit_id rejected",
++			take:    Take{TakeNumber: 1, SceneID: "scene_01", UnitIDs: []uint8{1, 0}},
++			wantErr: ErrInvalidUnitID,
++		},
++		{
++			name:    "duplicate unit_id rejected",
++			take:    Take{TakeNumber: 1, SceneID: "scene_01", UnitIDs: []uint8{2, 4, 2}},
++			wantErr: ErrDuplicateUnitID,
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			err := tc.take.Validate()
++			if !errors.Is(err, tc.wantErr) {
++				t.Fatalf("Take.Validate() error = %v, want %v", err, tc.wantErr)
++			}
++		})
++	}
++
++	// Verify unit_ids serializes as a JSON integer array `[1,3,255]` (never Base64 `"AQP/"`).
++	in := Take{
++		TakeNumber: 2,
++		SceneID:    "scene_parallel",
++		ShotID:     "live_hero",
++		UnitIDs:    []uint8{1, 3, 255},
++		Notes:      "rolling; cut",
++		Completed:  true,
++		SyncRef:    &SyncReference{Opaque: "utc:2026-12-12T15:00:00Z"},
++	}
++	raw, err := json.Marshal(in)
++	if err != nil {
++		t.Fatalf("json.Marshal(Take) error: %v", err)
++	}
++	if !strings.Contains(string(raw), `"unit_ids":[1,3,255]`) {
++		t.Fatalf("expected JSON integer array unit_ids, got %s", string(raw))
++	}
++
++	var out Take
++	if err := json.Unmarshal(raw, &out); err != nil {
++		t.Fatalf("json.Unmarshal(Take) error: %v", err)
++	}
++	if err := out.Validate(); err != nil {
++		t.Fatalf("round-tripped Take.Validate() error: %v", err)
++	}
++	if out.TakeNumber != in.TakeNumber || out.SceneID != in.SceneID || out.ShotID != in.ShotID ||
++		!slices.Equal(out.UnitIDs, in.UnitIDs) || out.Notes != in.Notes || out.Completed != in.Completed ||
++		out.SyncRef == nil || out.SyncRef.Opaque != in.SyncRef.Opaque {
++		t.Fatalf("Take round-trip mismatch: got %+v, want %+v", out, in)
++	}
++
++	// Empty unit_ids array in JSON decodes cleanly to an empty slice.
++	var emptyUnits Take
++	if err := json.Unmarshal([]byte(`{"take_number":1,"scene_id":"sc_1","unit_ids":[],"completed":false}`), &emptyUnits); err != nil {
++		t.Fatalf("json.Unmarshal(empty unit_ids) error: %v", err)
++	}
++	if emptyUnits.UnitIDs == nil || len(emptyUnits.UnitIDs) != 0 {
++		t.Fatalf("expected non-nil empty UnitIDs slice, got %#v", emptyUnits.UnitIDs)
++	}
++}
+diff --git a/pkg/cine/schema_contract_test.go b/pkg/cine/schema_contract_test.go
+index 5086d09..5da320a 100644
+--- a/pkg/cine/schema_contract_test.go
++++ b/pkg/cine/schema_contract_test.go
+@@ -3,7 +3,9 @@ package cine_test
+ import (
+ 	"bytes"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
++	"io"
+ 	"math"
+ 	"os"
+ 	"path/filepath"
+@@ -16,16 +18,26 @@ import (
+ 	"github.com/bdkaizer/cine-domain/pkg/cine"
+ )
+ 
++var allSchemaFiles = []string{
++	"lens_profile.schema.json",
++	"production.schema.json",
++	"scene.schema.json",
++	"shot_plan.schema.json",
++	"take.schema.json",
++}
++
+ type jsonSchemaNode struct {
+ 	Schema               string                     `json:"$schema"`
+ 	ID                   string                     `json:"$id"`
+ 	Title                string                     `json:"title"`
++	Description          string                     `json:"description"`
+ 	Type                 string                     `json:"type"`
+ 	Ref                  string                     `json:"$ref"`
+ 	AdditionalProperties *bool                      `json:"additionalProperties"`
+ 	Required             []string                   `json:"required"`
+ 	Properties           map[string]*jsonSchemaNode `json:"properties"`
+ 	Items                *jsonSchemaNode            `json:"items"`
++	UniqueItems          *bool                      `json:"uniqueItems"`
+ 	Enum                 []string                   `json:"enum"`
+ 	MinLength            *int                       `json:"minLength"`
+ 	MaxLength            *int                       `json:"maxLength"`
+@@ -36,19 +48,134 @@ type jsonSchemaNode struct {
+ 	Defs                 map[string]*jsonSchemaNode `json:"$defs"`
+ }
+ 
+-func loadSchema(t *testing.T, name string) *jsonSchemaNode {
++func parseStrictSchemaBytes(raw []byte) (*jsonSchemaNode, error) {
++	var root jsonSchemaNode
++	dec := json.NewDecoder(bytes.NewReader(raw))
++	dec.DisallowUnknownFields()
++	if err := dec.Decode(&root); err != nil {
++		return nil, err
++	}
++	var trailing any
++	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
++		if err != nil {
++			return nil, fmt.Errorf("unexpected trailing token after schema root: %w", err)
++		}
++		return nil, errors.New("unexpected trailing JSON value after schema root")
++	}
++	return &root, nil
++}
++
++func loadSchema(t testing.TB, name string) *jsonSchemaNode {
+ 	t.Helper()
+ 	path := filepath.Join("..", "..", "schemas", name)
+ 	raw, err := os.ReadFile(path)
+ 	if err != nil {
+ 		t.Fatalf("read schema %s: %v", path, err)
+ 	}
+-	var root jsonSchemaNode
+-	dec := json.NewDecoder(bytes.NewReader(raw))
+-	if err := dec.Decode(&root); err != nil {
++	root, err := parseStrictSchemaBytes(raw)
++	if err != nil {
+ 		t.Fatalf("parse schema %s: %v", path, err)
+ 	}
+-	return &root
++	return root
++}
++
++func validateSchemaMetaNode(t *testing.T, schemaName, path string, root, node *jsonSchemaNode) {
++	t.Helper()
++	if node == nil {
++		t.Fatalf("%s %s: nil schema node", schemaName, path)
++	}
++	if node.Ref != "" {
++		const prefix = "#/$defs/"
++		if !strings.HasPrefix(node.Ref, prefix) {
++			t.Errorf("%s %s: unsupported $ref %q", schemaName, path, node.Ref)
++			return
++		}
++		defName := strings.TrimPrefix(node.Ref, prefix)
++		if _, ok := root.Defs[defName]; !ok {
++			t.Errorf("%s %s: unresolved $ref %q", schemaName, path, node.Ref)
++		}
++		return
++	}
++
++	switch node.Type {
++	case "object", "array", "string", "integer", "number", "boolean":
++	default:
++		t.Errorf("%s %s: unsupported or missing JSON Schema type %q", schemaName, path, node.Type)
++	}
++
++	if node.Pattern != "" {
++		if _, err := regexp.Compile(node.Pattern); err != nil {
++			t.Errorf("%s %s: invalid regex pattern %q: %v", schemaName, path, node.Pattern, err)
++		}
++	}
++	if node.MinLength != nil && node.MaxLength != nil && *node.MinLength > *node.MaxLength {
++		t.Errorf("%s %s: minLength %d > maxLength %d", schemaName, path, *node.MinLength, *node.MaxLength)
++	}
++	if node.Minimum != nil && node.Maximum != nil && *node.Minimum > *node.Maximum {
++		t.Errorf("%s %s: minimum %v > maximum %v", schemaName, path, *node.Minimum, *node.Maximum)
++	}
++	if node.Minimum != nil && node.ExclusiveMaximum != nil && *node.Minimum >= *node.ExclusiveMaximum {
++		t.Errorf("%s %s: minimum %v >= exclusiveMaximum %v", schemaName, path, *node.Minimum, *node.ExclusiveMaximum)
++	}
++
++	seenReq := make(map[string]struct{}, len(node.Required))
++	for _, req := range node.Required {
++		if _, ok := node.Properties[req]; !ok {
++			t.Errorf("%s %s: required property %q missing from properties map", schemaName, path, req)
++		}
++		if _, dup := seenReq[req]; dup {
++			t.Errorf("%s %s: duplicate required property %q", schemaName, path, req)
++		}
++		seenReq[req] = struct{}{}
++	}
++
++	for propName, propNode := range node.Properties {
++		validateSchemaMetaNode(t, schemaName, path+"."+propName, root, propNode)
++	}
++	if node.Items != nil {
++		validateSchemaMetaNode(t, schemaName, path+"[]", root, node.Items)
++	}
++	for defName, defNode := range node.Defs {
++		validateSchemaMetaNode(t, schemaName, "$defs."+defName, root, defNode)
++	}
++}
++
++func TestJSONSchemasDirectoryCoverageAndStrictMetaStructure(t *testing.T) {
++	t.Parallel()
++	entries, err := os.ReadDir(filepath.Join("..", "..", "schemas"))
++	if err != nil {
++		t.Fatalf("read schemas directory: %v", err)
++	}
++	var discovered []string
++	for _, entry := range entries {
++		if entry.IsDir() {
++			continue
++		}
++		discovered = append(discovered, entry.Name())
++	}
++	slices.Sort(discovered)
++	wantFiles := slices.Clone(allSchemaFiles)
++	slices.Sort(wantFiles)
++	if !slices.Equal(discovered, wantFiles) {
++		t.Fatalf("schemas/ directory files = %v, want %v (every schema in schemas/ must be registered in allSchemaFiles)", discovered, wantFiles)
++	}
++
++	for _, name := range allSchemaFiles {
++		root := loadSchema(t, name)
++		wantID := "https://github.com/bdkaizer/cine-domain/schemas/" + name
++		if root.ID != wantID {
++			t.Errorf("%s $id = %q, want %q", name, root.ID, wantID)
++		}
++		if strings.TrimSpace(root.Title) == "" || strings.TrimSpace(root.Description) == "" {
++			t.Errorf("%s must define non-empty title and description", name)
++		}
++		validateSchemaMetaNode(t, name, "$", root, root)
++	}
++
++	// Guard against misspelled Draft 2020-12 keywords slipping through loadSchema silently.
++	if _, err := parseStrictSchemaBytes([]byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"string","minLenght":1}`)); err == nil {
++		t.Fatal("parseStrictSchemaBytes accepted misspelled schema keyword minLenght")
++	}
+ }
+ 
+ func reflectedJSONFields(typ reflect.Type) []string {
+@@ -113,8 +240,11 @@ func assertAllObjectsDisallowAdditionalProps(t *testing.T, schemaName, path stri
+ 
+ func TestJSONSchemasDisallowAdditionalProperties(t *testing.T) {
+ 	t.Parallel()
+-	for _, name := range []string{"scene.schema.json", "shot_plan.schema.json"} {
++	for _, name := range allSchemaFiles {
+ 		root := loadSchema(t, name)
++		if root.Schema != "https://json-schema.org/draft/2020-12/schema" {
++			t.Errorf("%s $schema = %q, want Draft 2020-12 URI", name, root.Schema)
++		}
+ 		assertAllObjectsDisallowAdditionalProps(t, name, "$", root)
+ 	}
+ }
+@@ -123,6 +253,9 @@ func TestJSONSchemasMatchGoStructFieldsDefsAndRequiredProperties(t *testing.T) {
+ 	t.Parallel()
+ 	sceneSchema := loadSchema(t, "scene.schema.json")
+ 	shotPlanSchema := loadSchema(t, "shot_plan.schema.json")
++	productionSchema := loadSchema(t, "production.schema.json")
++	takeSchema := loadSchema(t, "take.schema.json")
++	lensSchema := loadSchema(t, "lens_profile.schema.json")
+ 
+ 	assertMatch := func(label string, goType reflect.Type, schemaNode *jsonSchemaNode, wantRequired []string) {
+ 		t.Helper()
+@@ -145,6 +278,11 @@ func TestJSONSchemasMatchGoStructFieldsDefsAndRequiredProperties(t *testing.T) {
+ 
+ 	assertMatch("scene.schema.json root (Scene)", reflect.TypeFor[cine.Scene](), sceneSchema, []string{"id", "name", "stage_space"})
+ 	assertMatch("shot_plan.schema.json root (ShotPlan)", reflect.TypeFor[cine.ShotPlan](), shotPlanSchema, []string{"scene_id", "shots"})
++	assertMatch("production.schema.json root (Production)", reflect.TypeFor[cine.Production](), productionSchema, []string{"id", "name"})
++	assertMatch("production.schema.json $defs.Scene", reflect.TypeFor[cine.Scene](), productionSchema.Defs["Scene"], []string{"id", "name", "stage_space"})
++	assertMatch("take.schema.json root (Take)", reflect.TypeFor[cine.Take](), takeSchema, []string{"take_number", "scene_id", "completed"})
++	assertMatch("take.schema.json $defs.SyncReference", reflect.TypeFor[cine.SyncReference](), takeSchema.Defs["SyncReference"], nil)
++	assertMatch("lens_profile.schema.json root (LensProfile)", reflect.TypeFor[cine.LensProfile](), lensSchema, []string{"id", "min_focal_mm", "max_focal_mm"})
+ 
+ 	sharedStructDefs := []struct {
+ 		defName  string
+@@ -164,6 +302,7 @@ func TestJSONSchemasMatchGoStructFieldsDefsAndRequiredProperties(t *testing.T) {
+ 	for _, d := range sharedStructDefs {
+ 		assertMatch("scene.schema.json $defs."+d.defName, d.goType, sceneSchema.Defs[d.defName], d.required)
+ 		assertMatch("shot_plan.schema.json $defs."+d.defName, d.goType, shotPlanSchema.Defs[d.defName], d.required)
++		assertMatch("production.schema.json $defs."+d.defName, d.goType, productionSchema.Defs[d.defName], d.required)
+ 	}
+ 
+ 	sceneOnlyDefs := []struct {
+@@ -181,6 +320,7 @@ func TestJSONSchemasMatchGoStructFieldsDefsAndRequiredProperties(t *testing.T) {
+ 
+ 	for _, d := range sceneOnlyDefs {
+ 		assertMatch("scene.schema.json $defs."+d.defName, d.goType, sceneSchema.Defs[d.defName], d.required)
++		assertMatch("production.schema.json $defs."+d.defName, d.goType, productionSchema.Defs[d.defName], d.required)
+ 	}
+ 
+ 	sharedEnumDefs := []string{"MountHeight", "ShotRole", "FramingSize", "Realm", "EasingCurve"}
+@@ -194,8 +334,10 @@ func TestJSONSchemasMatchGoStructFieldsDefsAndRequiredProperties(t *testing.T) {
+ 	for _, d := range sceneOnlyDefs {
+ 		wantSceneDefs = append(wantSceneDefs, d.defName)
+ 	}
++	wantProductionDefs := append(slices.Clone(wantSceneDefs), "Scene")
+ 	slices.Sort(wantShotPlanDefs)
+ 	slices.Sort(wantSceneDefs)
++	slices.Sort(wantProductionDefs)
+ 
+ 	if got := schemaDefNames(shotPlanSchema); !slices.Equal(got, wantShotPlanDefs) {
+ 		t.Errorf("shot_plan.schema.json $defs keys = %v, want %v", got, wantShotPlanDefs)
+@@ -203,13 +345,31 @@ func TestJSONSchemasMatchGoStructFieldsDefsAndRequiredProperties(t *testing.T) {
+ 	if got := schemaDefNames(sceneSchema); !slices.Equal(got, wantSceneDefs) {
+ 		t.Errorf("scene.schema.json $defs keys = %v, want %v", got, wantSceneDefs)
+ 	}
++	if got := schemaDefNames(productionSchema); !slices.Equal(got, wantProductionDefs) {
++		t.Errorf("production.schema.json $defs keys = %v, want %v", got, wantProductionDefs)
++	}
++	if got := schemaDefNames(takeSchema); !slices.Equal(got, []string{"SyncReference"}) {
++		t.Errorf("take.schema.json $defs keys = %v, want [SyncReference]", got)
++	}
++	if got := schemaDefNames(lensSchema); len(got) != 0 {
++		t.Errorf("lens_profile.schema.json $defs keys = %v, want empty", got)
++	}
+ 
+-	// Enforce structural identity on every shared $defs definition across both schemas.
++	// Enforce structural identity on every shared $defs definition across scene, shot_plan, and production schemas.
+ 	for _, defName := range wantShotPlanDefs {
+ 		if !reflect.DeepEqual(sceneSchema.Defs[defName], shotPlanSchema.Defs[defName]) {
+ 			t.Errorf("shared $defs.%s drifted between scene.schema.json and shot_plan.schema.json", defName)
+ 		}
+ 	}
++	for _, defName := range wantSceneDefs {
++		if !reflect.DeepEqual(sceneSchema.Defs[defName], productionSchema.Defs[defName]) {
++			t.Errorf("shared $defs.%s drifted between scene.schema.json and production.schema.json", defName)
++		}
++	}
++	if !reflect.DeepEqual(sceneSchema.Required, productionSchema.Defs["Scene"].Required) ||
++		!reflect.DeepEqual(sceneSchema.Properties, productionSchema.Defs["Scene"].Properties) {
++		t.Errorf("production.schema.json $defs.Scene drifted from scene.schema.json root")
++	}
+ }
+ 
+ func TestJSONSchemaEnumsNumericBoundsAndIdentifierPatternsMatchGo(t *testing.T) {
+@@ -243,7 +403,7 @@ func TestJSONSchemaEnumsNumericBoundsAndIdentifierPatternsMatchGo(t *testing.T)
+ 		}
+ 	}
+ 
+-	for _, name := range []string{"scene.schema.json", "shot_plan.schema.json"} {
++	for _, name := range []string{"scene.schema.json", "shot_plan.schema.json", "production.schema.json"} {
+ 		root := loadSchema(t, name)
+ 
+ 		checkEnum := func(defName string, want []string, isValid func(string) bool) {
+@@ -340,7 +500,8 @@ func TestJSONSchemaEnumsNumericBoundsAndIdentifierPatternsMatchGo(t *testing.T)
+ 		assertIDSchema(name+" ShotSpec.subject_id", shot.Properties["subject_id"])
+ 		assertIntBounds(t, name+" ShotSpec.equivalent_focal_mm", shot.Properties["equivalent_focal_mm"], 1, math.MaxUint16)
+ 
+-		if name == "scene.schema.json" {
++		switch name {
++		case "scene.schema.json":
+ 			assertIDSchema(name+" root.id", root.Properties["id"])
+ 			assertNonBlankNameSchema(name+" root.name", root.Properties["name"])
+ 			assertIDSchema(name+" CameraSlot.id", root.Defs["CameraSlot"].Properties["id"])
+@@ -355,10 +516,35 @@ func TestJSONSchemaEnumsNumericBoundsAndIdentifierPatternsMatchGo(t *testing.T)
+ 				*heading.Minimum != 0 || *heading.ExclusiveMaximum != 360 {
+ 				t.Errorf("%s GeoPose.heading_deg bounds = [%v, %v), want [0, 360)", name, heading.Minimum, heading.ExclusiveMaximum)
+ 			}
+-		} else {
++		case "shot_plan.schema.json":
+ 			assertIDSchema(name+" root.scene_id", root.Properties["scene_id"])
++		case "production.schema.json":
++			assertIDSchema(name+" root.id", root.Properties["id"])
++			assertNonBlankNameSchema(name+" root.name", root.Properties["name"])
++			scenesProp := root.Properties["scenes"]
++			if scenesProp == nil || scenesProp.UniqueItems == nil || !*scenesProp.UniqueItems {
++				t.Errorf("production.schema.json scenes must set uniqueItems=true")
++			}
++			assertIDSchema(name+" Scene.id", root.Defs["Scene"].Properties["id"])
++			assertNonBlankNameSchema(name+" Scene.name", root.Defs["Scene"].Properties["name"])
+ 		}
+ 	}
++
++	takeRoot := loadSchema(t, "take.schema.json")
++	assertIntBounds(t, "take.schema.json take_number", takeRoot.Properties["take_number"], 1, math.MaxUint32)
++	assertIDSchema("take.schema.json scene_id", takeRoot.Properties["scene_id"])
++	assertIDSchema("take.schema.json shot_id", takeRoot.Properties["shot_id"])
++	unitIDsProp := takeRoot.Properties["unit_ids"]
++	if unitIDsProp == nil || unitIDsProp.UniqueItems == nil || !*unitIDsProp.UniqueItems {
++		t.Errorf("take.schema.json unit_ids must set uniqueItems=true")
++	}
++	assertIntBounds(t, "take.schema.json unit_ids[]", unitIDsProp.Items, 1, math.MaxUint8)
++
++	lensRoot := loadSchema(t, "lens_profile.schema.json")
++	assertIDSchema("lens_profile.schema.json id", lensRoot.Properties["id"])
++	assertIntBounds(t, "lens_profile.schema.json min_focal_mm", lensRoot.Properties["min_focal_mm"], 1, math.MaxInt32)
++	assertIntBounds(t, "lens_profile.schema.json max_focal_mm", lensRoot.Properties["max_focal_mm"], 1, math.MaxInt32)
++	assertIntBounds(t, "lens_profile.schema.json min_aperture_tenths", lensRoot.Properties["min_aperture_tenths"], 1, math.MaxUint16)
+ }
+ 
+ func assertIntBounds(t *testing.T, label string, node *jsonSchemaNode, wantMin, wantMax float64) {
+@@ -418,6 +604,15 @@ func validateJSONAgainstSchema(root, node *jsonSchemaNode, path string, val any)
+ 		if !ok {
+ 			return fmt.Errorf("%s: expected array, got %T", path, val)
+ 		}
++		if node.UniqueItems != nil && *node.UniqueItems {
++			for i := 0; i < len(arr); i++ {
++				for j := i + 1; j < len(arr); j++ {
++					if reflect.DeepEqual(arr[i], arr[j]) {
++						return fmt.Errorf("%s: duplicate array item %v at indices %d and %d", path, arr[i], i, j)
++					}
++				}
++			}
++		}
+ 		if node.Items != nil {
+ 			for i, item := range arr {
+ 				if err := validateJSONAgainstSchema(root, node.Items, fmt.Sprintf("%s[%d]", path, i), item); err != nil {
+@@ -523,19 +718,44 @@ func decodeStrictScene(raw string) (cine.Scene, error) {
+ }
+ 
+ func decodeStrictShotPlan(raw string) (cine.ShotPlan, error) {
+-	dec := json.NewDecoder(strings.NewReader(raw))
+-	dec.DisallowUnknownFields()
+ 	var pl cine.ShotPlan
+-	if err := dec.Decode(&pl); err != nil {
++	if err := json.Unmarshal([]byte(raw), &pl); err != nil {
+ 		return cine.ShotPlan{}, err
+ 	}
+ 	return pl, pl.Validate()
+ }
+ 
++func decodeStrictProduction(raw string) (cine.Production, error) {
++	var pr cine.Production
++	if err := json.Unmarshal([]byte(raw), &pr); err != nil {
++		return cine.Production{}, err
++	}
++	return pr, pr.Validate()
++}
++
++func decodeStrictTake(raw string) (cine.Take, error) {
++	var tk cine.Take
++	if err := json.Unmarshal([]byte(raw), &tk); err != nil {
++		return cine.Take{}, err
++	}
++	return tk, tk.Validate()
++}
++
++func decodeStrictLensProfile(raw string) (cine.LensProfile, error) {
++	var lp cine.LensProfile
++	if err := json.Unmarshal([]byte(raw), &lp); err != nil {
++		return cine.LensProfile{}, err
++	}
++	return lp, lp.Validate()
++}
++
+ func TestGoPayloadsAndRejectionsAgainstJSONSchemas(t *testing.T) {
+ 	t.Parallel()
+ 	sceneSchema := loadSchema(t, "scene.schema.json")
+ 	shotPlanSchema := loadSchema(t, "shot_plan.schema.json")
++	productionSchema := loadSchema(t, "production.schema.json")
++	takeSchema := loadSchema(t, "take.schema.json")
++	lensSchema := loadSchema(t, "lens_profile.schema.json")
+ 
+ 	minimalScene := cine.Scene{
+ 		ID:    "sc_min",
+@@ -657,6 +877,80 @@ func TestGoPayloadsAndRejectionsAgainstJSONSchemas(t *testing.T) {
+ 		}
+ 	}
+ 
++	minimalProd := cine.Production{
++		ID:   "prod_min",
++		Name: "Minimal Production",
++	}
++	fullProd := cine.Production{
++		ID:     "prod_halifax_2026",
++		Name:   "Halifax Waterfront Concert",
++		Scenes: []cine.Scene{minimalScene, fullScene},
++	}
++	for _, pr := range []cine.Production{minimalProd, fullProd} {
++		if err := pr.Validate(); err != nil {
++			t.Fatalf("Production(%q).Validate() failed: %v", pr.ID, err)
++		}
++		raw, err := json.Marshal(pr)
++		if err != nil {
++			t.Fatalf("json.Marshal(Production %q) failed: %v", pr.ID, err)
++		}
++		if err := validateJSONAgainstSchema(productionSchema, productionSchema, "$", decodeRawJSON(t, raw)); err != nil {
++			t.Fatalf("marshaled Production(%q) failed production.schema.json: %v\nJSON: %s", pr.ID, err, string(raw))
++		}
++	}
++
++	minimalTake := cine.Take{
++		TakeNumber: 1,
++		SceneID:    "sc_min",
++		Completed:  false,
++	}
++	fullTake := cine.Take{
++		TakeNumber: 3,
++		SceneID:    "sc_full",
++		ShotID:     "shot_1",
++		UnitIDs:    []uint8{1, 3, 255},
++		Notes:      "clean start; print",
++		Completed:  true,
++		SyncRef:    &cine.SyncReference{Opaque: "utc:2026-12-12T15:00:00Z"},
++	}
++	for _, tk := range []cine.Take{minimalTake, fullTake} {
++		if err := tk.Validate(); err != nil {
++			t.Fatalf("Take(%d).Validate() failed: %v", tk.TakeNumber, err)
++		}
++		raw, err := json.Marshal(tk)
++		if err != nil {
++			t.Fatalf("json.Marshal(Take %d) failed: %v", tk.TakeNumber, err)
++		}
++		if err := validateJSONAgainstSchema(takeSchema, takeSchema, "$", decodeRawJSON(t, raw)); err != nil {
++			t.Fatalf("marshaled Take(%d) failed take.schema.json: %v\nJSON: %s", tk.TakeNumber, err, string(raw))
++		}
++	}
++
++	primeLens := cine.LensProfile{
++		ID:         "prime_35mm",
++		MinFocalMM: 35,
++		MaxFocalMM: 35,
++	}
++	zoomLens := cine.LensProfile{
++		ID:            "fe_24_70_gm2",
++		Name:          "Sony FE 24-70mm F2.8 GM II",
++		MinFocalMM:    24,
++		MaxFocalMM:    70,
++		MinAperture10: 28,
++	}
++	for _, lp := range []cine.LensProfile{primeLens, zoomLens} {
++		if err := lp.Validate(); err != nil {
++			t.Fatalf("LensProfile(%q).Validate() failed: %v", lp.ID, err)
++		}
++		raw, err := json.Marshal(lp)
++		if err != nil {
++			t.Fatalf("json.Marshal(LensProfile %q) failed: %v", lp.ID, err)
++		}
++		if err := validateJSONAgainstSchema(lensSchema, lensSchema, "$", decodeRawJSON(t, raw)); err != nil {
++			t.Fatalf("marshaled LensProfile(%q) failed lens_profile.schema.json: %v\nJSON: %s", lp.ID, err, string(raw))
++		}
++	}
++
+ 	rejectedScenePayloads := []struct {
+ 		name string
+ 		raw  string
+@@ -732,6 +1026,14 @@ func TestGoPayloadsAndRejectionsAgainstJSONSchemas(t *testing.T) {
+ 			name: "null shots array rejected",
+ 			raw:  `{"scene_id":"s1","shots":null}`,
+ 		},
++		{
++			name: "null optional cues array rejected",
++			raw:  `{"scene_id":"s1","shots":[],"cues":null}`,
++		},
++		{
++			name: "null optional name string rejected",
++			raw:  `{"scene_id":"s1","name":null,"shots":[]}`,
++		},
+ 		{
+ 			name: "spaced cue id rejected",
+ 			raw:  `{"scene_id":"s1","shots":[{"id":"sh1","role":"RoleMasterWide"}],"cues":[{"id":"cue 1","name":"Go"}]}`,
+@@ -750,4 +1052,223 @@ func TestGoPayloadsAndRejectionsAgainstJSONSchemas(t *testing.T) {
+ 			}
+ 		})
+ 	}
++
++	rejectedProductionPayloads := []struct {
++		name string
++		raw  string
++	}{
++		{
++			name: "additional property rejected",
++			raw:  `{"id":"prod_1","name":"Show","director":"unknown"}`,
++		},
++		{
++			name: "missing id rejected",
++			raw:  `{"name":"Show"}`,
++		},
++		{
++			name: "null id rejected",
++			raw:  `{"id":null,"name":"Show"}`,
++		},
++		{
++			name: "whitespace-only id rejected",
++			raw:  `{"id":"   ","name":"Show"}`,
++		},
++		{
++			name: "hyphenated production id rejected",
++			raw:  `{"id":"prod-1","name":"Show"}`,
++		},
++		{
++			name: "missing name rejected",
++			raw:  `{"id":"prod_1"}`,
++		},
++		{
++			name: "null name rejected",
++			raw:  `{"id":"prod_1","name":null}`,
++		},
++		{
++			name: "whitespace-only name rejected",
++			raw:  `{"id":"prod_1","name":"   "}`,
++		},
++		{
++			name: "null scenes array rejected",
++			raw:  `{"id":"prod_1","name":"Show","scenes":null}`,
++		},
++		{
++			name: "duplicate identical scenes rejected",
++			raw:  `{"id":"prod_1","name":"Show","scenes":[{"id":"s1","name":"Stage","stage_space":{"name":"Main","origin":{"x_m":0,"y_m":0,"z_m":0}}},{"id":"s1","name":"Stage","stage_space":{"name":"Main","origin":{"x_m":0,"y_m":0,"z_m":0}}}]}`,
++		},
++		{
++			name: "invalid embedded scene rejected",
++			raw:  `{"id":"prod_1","name":"Show","scenes":[{"id":"bad-scene","name":"Stage","stage_space":{"name":"Main","origin":{"x_m":0,"y_m":0,"z_m":0}}}]}`,
++		},
++		{
++			name: "unknown property inside embedded scene rejected",
++			raw:  `{"id":"prod_1","name":"Show","scenes":[{"id":"s1","name":"Stage","stage_space":{"name":"Main","origin":{"x_m":0,"y_m":0,"z_m":0}},"bogus":1}]}`,
++		},
++	}
++	for _, tc := range rejectedProductionPayloads {
++		t.Run("production reject "+tc.name, func(t *testing.T) {
++			t.Parallel()
++			if err := validateJSONAgainstSchema(productionSchema, productionSchema, "$", decodeRawJSON(t, []byte(tc.raw))); err == nil {
++				t.Fatalf("expected production.schema.json to reject payload: %s", tc.raw)
++			}
++			if _, err := decodeStrictProduction(tc.raw); err == nil {
++				t.Fatalf("expected strict Go Production decode/Validate to reject payload: %s", tc.raw)
++			}
++		})
++	}
++
++	rejectedTakePayloads := []struct {
++		name string
++		raw  string
++	}{
++		{
++			name: "additional property rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","completed":false,"extra":true}`,
++		},
++		{
++			name: "additional property inside sync_ref rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","completed":false,"sync_ref":{"opaque":"utc:now","extra":1}}`,
++		},
++		{
++			name: "missing take_number rejected",
++			raw:  `{"scene_id":"s1","completed":false}`,
++		},
++		{
++			name: "zero take_number rejected",
++			raw:  `{"take_number":0,"scene_id":"s1","completed":false}`,
++		},
++		{
++			name: "missing scene_id rejected",
++			raw:  `{"take_number":1,"completed":false}`,
++		},
++		{
++			name: "hyphenated scene_id rejected",
++			raw:  `{"take_number":1,"scene_id":"sc-1","completed":false}`,
++		},
++		{
++			name: "explicit empty shot_id rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","shot_id":"","completed":false}`,
++		},
++		{
++			name: "hyphenated shot_id rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","shot_id":"sh-1","completed":false}`,
++		},
++		{
++			name: "missing completed rejected",
++			raw:  `{"take_number":1,"scene_id":"s1"}`,
++		},
++		{
++			name: "null completed rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","completed":null}`,
++		},
++		{
++			name: "base64 string unit_ids rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","unit_ids":"AQM=","completed":false}`,
++		},
++		{
++			name: "zero unit_id rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","unit_ids":[0],"completed":false}`,
++		},
++		{
++			name: "unit_id above 255 rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","unit_ids":[256],"completed":false}`,
++		},
++		{
++			name: "duplicate unit_ids rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","unit_ids":[2,2],"completed":false}`,
++		},
++		{
++			name: "null unit_ids rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","unit_ids":null,"completed":false}`,
++		},
++		{
++			name: "null sync_ref rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","sync_ref":null,"completed":false}`,
++		},
++		{
++			name: "null sync_ref opaque rejected",
++			raw:  `{"take_number":1,"scene_id":"s1","sync_ref":{"opaque":null},"completed":false}`,
++		},
++	}
++	for _, tc := range rejectedTakePayloads {
++		t.Run("take reject "+tc.name, func(t *testing.T) {
++			t.Parallel()
++			if err := validateJSONAgainstSchema(takeSchema, takeSchema, "$", decodeRawJSON(t, []byte(tc.raw))); err == nil {
++				t.Fatalf("expected take.schema.json to reject payload: %s", tc.raw)
++			}
++			if _, err := decodeStrictTake(tc.raw); err == nil {
++				t.Fatalf("expected strict Go Take decode/Validate to reject payload: %s", tc.raw)
++			}
++		})
++	}
++
++	rejectedLensPayloads := []struct {
++		name string
++		raw  string
++	}{
++		{
++			name: "additional property rejected",
++			raw:  `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70,"mount":"E"}`,
++		},
++		{
++			name: "missing id rejected",
++			raw:  `{"min_focal_mm":24,"max_focal_mm":70}`,
++		},
++		{
++			name: "null id rejected",
++			raw:  `{"id":null,"min_focal_mm":24,"max_focal_mm":70}`,
++		},
++		{
++			name: "hyphenated lens id rejected",
++			raw:  `{"id":"fe-24-70","min_focal_mm":24,"max_focal_mm":70}`,
++		},
++		{
++			name: "null name rejected",
++			raw:  `{"id":"fe_24_70","name":null,"min_focal_mm":24,"max_focal_mm":70}`,
++		},
++		{
++			name: "missing min_focal_mm rejected",
++			raw:  `{"id":"fe_24_70","max_focal_mm":70}`,
++		},
++		{
++			name: "null min_focal_mm rejected",
++			raw:  `{"id":"fe_24_70","min_focal_mm":null,"max_focal_mm":70}`,
++		},
++		{
++			name: "zero min_focal_mm rejected",
++			raw:  `{"id":"fe_24_70","min_focal_mm":0,"max_focal_mm":70}`,
++		},
++		{
++			name: "negative min_focal_mm rejected",
++			raw:  `{"id":"fe_24_70","min_focal_mm":-5,"max_focal_mm":70}`,
++		},
++		{
++			name: "missing max_focal_mm rejected",
++			raw:  `{"id":"fe_24_70","min_focal_mm":24}`,
++		},
++		{
++			name: "null max_focal_mm rejected",
++			raw:  `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":null}`,
++		},
++		{
++			name: "null min_aperture_tenths rejected",
++			raw:  `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70,"min_aperture_tenths":null}`,
++		},
++		{
++			name: "zero min_aperture_tenths rejected",
++			raw:  `{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70,"min_aperture_tenths":0}`,
++		},
++	}
++	for _, tc := range rejectedLensPayloads {
++		t.Run("lens_profile reject "+tc.name, func(t *testing.T) {
++			t.Parallel()
++			if err := validateJSONAgainstSchema(lensSchema, lensSchema, "$", decodeRawJSON(t, []byte(tc.raw))); err == nil {
++				t.Fatalf("expected lens_profile.schema.json to reject payload: %s", tc.raw)
++			}
++			if _, err := decodeStrictLensProfile(tc.raw); err == nil {
++				t.Fatalf("expected strict Go LensProfile decode/Validate to reject payload: %s", tc.raw)
++			}
++		})
++	}
+ }
+diff --git a/pkg/cine/spatial_test.go b/pkg/cine/spatial_test.go
+index a738146..6568c39 100644
+--- a/pkg/cine/spatial_test.go
++++ b/pkg/cine/spatial_test.go
+@@ -491,10 +491,13 @@ func TestIsValidIdentifierAndNamedIDTypes(t *testing.T) {
+ 		if !IsValidIdentifier(id) {
+ 			t.Errorf("IsValidIdentifier(%q) = false, want true", id)
+ 		}
+-		if !SceneID(id).IsValid() || !SlotID(id).IsValid() || !SubjectID(id).IsValid() ||
+-			!ShotID(id).IsValid() || !CueID(id).IsValid() || !LensID(id).IsValid() {
++		if !ProductionID(id).IsValid() || !SceneID(id).IsValid() || !SlotID(id).IsValid() ||
++			!SubjectID(id).IsValid() || !ShotID(id).IsValid() || !CueID(id).IsValid() || !LensID(id).IsValid() {
+ 			t.Errorf("named ID types rejected valid identifier %q", id)
+ 		}
++		if err := ProductionID(id).Validate(); err != nil {
++			t.Errorf("ProductionID(%q).Validate() unexpected error: %v", id, err)
++		}
+ 		if err := LensID(id).Validate(); err != nil {
+ 			t.Errorf("LensID(%q).Validate() unexpected error: %v", id, err)
+ 		}
+@@ -521,10 +524,13 @@ func TestIsValidIdentifierAndNamedIDTypes(t *testing.T) {
+ 		if IsValidIdentifier(id) {
+ 			t.Errorf("IsValidIdentifier(%q) = true, want false", id)
+ 		}
+-		if SceneID(id).IsValid() || SlotID(id).IsValid() || SubjectID(id).IsValid() ||
+-			ShotID(id).IsValid() || CueID(id).IsValid() || LensID(id).IsValid() {
++		if ProductionID(id).IsValid() || SceneID(id).IsValid() || SlotID(id).IsValid() ||
++			SubjectID(id).IsValid() || ShotID(id).IsValid() || CueID(id).IsValid() || LensID(id).IsValid() {
+ 			t.Errorf("named ID types accepted invalid identifier %q", id)
+ 		}
++		if err := ProductionID(id).Validate(); err == nil {
++			t.Errorf("ProductionID(%q).Validate() = nil, want error", id)
++		}
+ 		if err := LensID(id).Validate(); err == nil {
+ 			t.Errorf("LensID(%q).Validate() = nil, want error", id)
+ 		}

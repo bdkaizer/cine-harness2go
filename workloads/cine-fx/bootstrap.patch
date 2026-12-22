@@ -1,0 +1,272 @@
+From 465ef9f02be7b993e398a35fdfd0d6214d0dd4d5 Mon Sep 17 00:00:00 2001
+From: cine-fx-bootstrap <bootstrap@local>
+Date: Mon, 21 Dec 2026 18:46:16 -0400
+Subject: [PATCH] chore(cine-fx): bootstrap Go module, CI script, and spec doc
+
+---
+ .golangci.yml        | 124 +++++++++++++++++++++++++++++++++++++++++++
+ docs/CINE_FX_SPEC.md |  50 +++++++++++++++++
+ go.mod               |   5 ++
+ go.sum               |   2 +
+ pkg/cinefx/doc.go    |   8 +++
+ scripts/ci.sh        |  24 +++++++++
+ 6 files changed, 213 insertions(+)
+ create mode 100644 .golangci.yml
+ create mode 100644 docs/CINE_FX_SPEC.md
+ create mode 100644 go.mod
+ create mode 100644 go.sum
+ create mode 100644 pkg/cinefx/doc.go
+ create mode 100755 scripts/ci.sh
+
+diff --git a/.golangci.yml b/.golangci.yml
+new file mode 100644
+index 0000000..b6081ff
+--- /dev/null
++++ b/.golangci.yml
+@@ -0,0 +1,124 @@
++version: "2"
++
++run:
++  timeout: 5m
++
++linters:
++  default: none
++  enable:
++    - bodyclose
++    - copyloopvar
++    - depguard
++    - durationcheck
++    - errcheck
++    - errname
++    - errorlint
++    - exhaustive
++    - gocritic
++    - gosec
++    - govet
++    - ineffassign
++    - misspell
++    - nilerr
++    - noctx
++    - nolintlint
++    - prealloc
++    - revive
++    - staticcheck
++    - unconvert
++    - unparam
++    - unused
++    - wastedassign
++
++  settings:
++    depguard:
++      rules:
++        pure-kernel:
++          files:
++            - "**/pkg/cine/*.go"
++            - "!**/*_test.go"
++          deny:
++            - pkg: "os"
++              desc: "pkg/cine must remain a pure Go shared kernel with no OS imports"
++            - pkg: "net"
++              desc: "pkg/cine must remain a pure Go shared kernel with no network imports"
++            - pkg: "syscall"
++              desc: "pkg/cine must remain a pure Go shared kernel with no syscall imports"
++            - pkg: "io"
++              desc: "pkg/cine must remain a pure Go shared kernel with no IO imports"
++            - pkg: "unsafe"
++              desc: "pkg/cine must not use unsafe"
++            - pkg: "plugin"
++              desc: "pkg/cine must not use plugin"
++
++    errcheck:
++      check-blank: false
++      check-type-assertions: true
++      exclude-functions:
++        - fmt.Fprint
++        - fmt.Fprintf
++        - fmt.Fprintln
++
++    exhaustive:
++      default-signifies-exhaustive: true
++
++    gosec:
++      excludes:
++        - G103 # Linux ioctl syscall unsafe.Pointer usage where required.
++        - G115 # Fixed-width binary protocol integer conversions are intentional.
++
++    govet:
++      enable-all: true
++      disable:
++        - fieldalignment
++        - shadow
++
++    nolintlint:
++      require-explanation: true
++      require-specific: true
++
++    revive:
++      rules:
++        - name: exported
++          arguments:
++            - "sayRepetitiveInsteadOfStutters"
++        - name: package-comments
++        - name: error-strings
++        - name: error-naming
++        - name: receiver-naming
++        - name: indent-error-flow
++        - name: superfluous-else
++        - name: var-naming
++        - name: unreachable-code
++        - name: context-as-argument
++
++  exclusions:
++    paths:
++      - deps/
++    rules:
++      - path: _test\.go
++        linters:
++          - errcheck
++          - gosec
++          - noctx
++          - prealloc
++          - revive
++          - unparam
++      - path: cmd/
++        linters:
++          - revive
++        text: "package-comments"
++
++formatters:
++  enable:
++    - gofmt
++    - goimports
++  settings:
++    gofmt:
++      simplify: true
++    goimports:
++      local-prefixes:
++        - github.com/bdkaizer/cine-domain
++  exclusions:
++    paths:
++      - deps/
+diff --git a/docs/CINE_FX_SPEC.md b/docs/CINE_FX_SPEC.md
+new file mode 100644
+index 0000000..3e3d884
+--- /dev/null
++++ b/docs/CINE_FX_SPEC.md
+@@ -0,0 +1,50 @@
++# `cine-fx` — Blender, Virtual Production & Visual FX Pipelines
++
++- **Status:** Bootstrap repository created on GitHub (`bdkaizer/cine-fx`, currently placeholder README)
++- **Candidate Profile:** `hybrid-fx` (with `--no-go` for Python/Blender/C++ or Go-hybrid bridges)
++- **Provenance:** Consolidated from non-general `cine-fx` / UE5 / Blender / Cesium / Lucid / procedural notes across `cine-domain` (`README.md`, `AGENTS.md`, `docs/GLOSSARY.md`, `pkg/cine/spatial.go`, `docs/CODE_REVIEW_PROMPTS.md`) and `bdkaizer/cine-fx`.
++
++---
++
++## 1. Purpose & Role in the Family
++
++`cine-fx` bridges live-action multi-camera geometry and optical metadata from `cine-domain` into 3D animation, virtual-production, and compositing environments—Blender, Unreal Engine 5 (UE5), geospatial Cesium/Unreal establishing pipelines, Lucid, and experimental procedural Go/3D render engines—without introducing engine dependencies back into `cine-domain`, `staged-tools`, or `staged`.
++
++---
++
++## 2. Architectural Seam & Coordinate Translations
++
++1. **`StageSpace` Right-Handed Frame <-> Engine Frames:**
++   - Canonical `cine-domain` axes: `+X` Right, `+Y` Forward, `+Z` Up (meters).
++   - **Unreal Engine 5 (`CineCameraActor`) boundary conversion:**
++     $$(X_{\text{ue}}, Y_{\text{ue}}, Z_{\text{ue}}) = (Y_{\text{stage}} \cdot 100,\; X_{\text{stage}} \cdot 100,\; Z_{\text{stage}} \cdot 100)$$
++   - **Euler-to-Quaternion Boundary:** Store `Attitude` (`{Pan, Tilt, Roll DeciDegree}`, intrinsic `Z-X'-Y''`) for readability and physical gimbal parity; convert to `FQuat` / engine quaternions once at the adapter boundary for gimbal-lock-free interpolation near `±90°` tilt with explicit horizon-lock preservation unless `Roll` is keyed.
++2. **Earth-to-Stage Geospatial Establishing Shots (`GeoPose` / Cesium):**
++   - When `StageSpace.GeoOrigin` (`Latitude`, `Longitude`, `ElevationMeters`, `HeadingDeg`) is set, `+Y` Forward aligns with `HeadingDeg` (`0°` = True North, matching Cesium local ENU when `HeadingDeg == 0`), enabling matching real-world drone/location plates and synthetic Cesium/UE5 pre-vis or establishing shots.
++3. **`Ensemble` -> Virtual Camera Actor Binding:**
++   - Downstream 3D adapters bind logical `SlotID` (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`, unquoted-safe in Python, C++, Go, JS) to engine cameras (`MountVirtual3D`, `ZoomVirtualFOV`), analogous to `staged` binding `SlotID -> UnitID`.
++4. **Live-to-Animation Coupling (`ParallelPair` & `Realm`):**
++   - `ShotSpec` items tagged `RealmLiveAction` (`RolePlateCapture`), `RealmAnimation`, or `RealmParallelHybrid` link matching horizon lines, `Vantage`, `Attitude`, and 35mm-equivalent `EquivalentFocalMM` for onion-skin compositing, virtual match-moving, and seamless live/FX cutovers.
++
++---
++
++## 3. Cross-Language Schema Contract Discipline
++
++- Non-Go adapters (Python Blender add-ons, C++ UE5 plugins, TypeScript/Web panels) consume `cine-domain`'s Draft 2020-12 JSON Schemas (`schemas/{production,scene,shot_plan,take,lens_profile}.schema.json`) pinned to an explicit SemVer tag (`v0.2.0+`).
++- Wire constraints to enforce across languages:
++  - Strict `additionalProperties: false` parsing.
++  - ECMA-262 compatible `pattern` regex (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`).
++  - Exact integer safety inside IEEE-754 double JSON consumers (`int16`/`uint16`/`int32` bounds).
++  - Duration decoupling: consume `TransitionSpec.DurationMS` independently of frame rate (`24000/1001`, `24/1`, `25/1`, `30000/1001`, `60/1`) or musical beat tempo until future `SyncDomain` temporal primitives land upstream.
++
++---
++
++## 4. Provisioning Starter Command
++
++Once ready to build out the local `cine-fx/` checkout:
++
++```bash
++./scripts/dock mount cine-fx
++./scripts/dock provision cine-fx --profile hybrid-fx --dry-run
++# Add --no-go if starting purely with Python/Blender/C++ tooling without Go bridges.
++```
+diff --git a/go.mod b/go.mod
+new file mode 100644
+index 0000000..4c0a734
+--- /dev/null
++++ b/go.mod
+@@ -0,0 +1,5 @@
++module github.com/bdkaizer/cine-fx
++
++go 1.27.3
++
++require github.com/bdkaizer/cine-domain v0.3.2
+diff --git a/go.sum b/go.sum
+new file mode 100644
+index 0000000..9d8bc5f
+--- /dev/null
++++ b/go.sum
+@@ -0,0 +1,2 @@
++github.com/bdkaizer/cine-domain v0.3.2 h1:GVGeKbVS/9Fa5Uj0FKD7cBPVoojpdB6npG3WyyGjLQQ=
++github.com/bdkaizer/cine-domain v0.3.2/go.mod h1:2m2nkmB9brZn4+gFnPkSQc6brMvhN0sk0Ns2kSBEQa4=
+diff --git a/pkg/cinefx/doc.go b/pkg/cinefx/doc.go
+new file mode 100644
+index 0000000..ffaf422
+--- /dev/null
++++ b/pkg/cinefx/doc.go
+@@ -0,0 +1,8 @@
++// Package cinefx provides virtual-production, coordinate-translation, and 3D
++// camera pipeline bridges built on top of github.com/bdkaizer/cine-domain.
++package cinefx
++
++import "github.com/bdkaizer/cine-domain/pkg/cine"
++
++// KernelAnchor confirms compile-time wiring against cine-domain.
++var KernelAnchor cine.StageSpace
+diff --git a/scripts/ci.sh b/scripts/ci.sh
+new file mode 100755
+index 0000000..d415a49
+--- /dev/null
++++ b/scripts/ci.sh
+@@ -0,0 +1,24 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++export GOWORK=off
++GOFMT_BIN="$(command -v gofmt || echo "$(go env GOROOT)/bin/gofmt")"
++
++echo "==> gofmt check"
++UNFMT="$("$GOFMT_BIN" -s -l .)"
++if [ -n "$UNFMT" ]; then
++  echo "ERROR: unformatted Go files:" >&2
++  echo "$UNFMT" >&2
++  exit 1
++fi
++
++echo "==> go vet"
++go vet ./...
++
++echo "==> go test -race"
++go test -race -count=1 ./...
++
++if command -v golangci-lint >/dev/null 2>&1; then
++  echo "==> golangci-lint"
++  golangci-lint run ./...
++fi
+-- 
+2.43.0
+

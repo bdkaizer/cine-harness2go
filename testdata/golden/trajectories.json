@@ -1,0 +1,45 @@
+{
+  "cases": [
+    {
+      "args_trunc": 50,
+      "lines": [
+        "not json banner line",
+        "{\"part\": {\"type\": \"reasoning\", \"text\": \"Thinking\\u0000 hard about ledger\"}}",
+        "{\"part\": {\"type\": \"tool_use\", \"name\": \"run_command\", \"state\": {\"status\": \"ok\", \"input\": {\"cmd\": \"python scripts/summarize.py xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}, \"output\": \"Total: 85.15\\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"}}}",
+        "{\"part\": {\"type\": \"tool_use\", \"name\": \"read_file\", \"state\": {\"status\": \"error\", \"input\": {\"path\": \"missing.csv\"}, \"error\": \"ENOENT missing.csv\"}}}",
+        "{\"error\": {\"data\": {\"message\": \"RunnerExit: exited with code 124\"}}}",
+        "{\"part\": {\"type\": \"text\", \"text\": \"Completed reconciliation.\"}}"
+      ],
+      "max_chars": 10000,
+      "name": "normal_with_truncations",
+      "obs_trunc": 40,
+      "rendered": "[THINKING] Thinking hard about ledger\n[ACTION] run_command({\"cmd\": \"python scripts/summarize.py xxxxxxxxxxxxx…(+49 chars — render truncation))\n[OBSERVATION] Total: 85.15\nyyyyyyyyyyyyyyyyyyyyyyyyyyy…(+53 chars — render truncation)\n[ACTION] read_file({\"path\": \"missing.csv\"})\n[OBSERVATION ERROR] ENOENT missing.csv\n[ERROR] RunnerExit: exited with code 124\n[ASSISTANT] Completed reconciliation."
+    },
+    {
+      "args_trunc": 100,
+      "lines": [
+        "not json banner line",
+        "{\"part\": {\"type\": \"reasoning\", \"text\": \"Thinking\\u0000 hard about ledger\"}}",
+        "{\"part\": {\"type\": \"tool_use\", \"name\": \"run_command\", \"state\": {\"status\": \"ok\", \"input\": {\"cmd\": \"python scripts/summarize.py xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}, \"output\": \"Total: 85.15\\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"}}}",
+        "{\"part\": {\"type\": \"tool_use\", \"name\": \"read_file\", \"state\": {\"status\": \"error\", \"input\": {\"path\": \"missing.csv\"}, \"error\": \"ENOENT missing.csv\"}}}",
+        "{\"error\": {\"data\": {\"message\": \"RunnerExit: exited with code 124\"}}}",
+        "{\"part\": {\"type\": \"text\", \"text\": \"Completed reconciliation.\"}}"
+      ],
+      "max_chars": 120,
+      "name": "max_chars_cap",
+      "obs_trunc": 100,
+      "rendered": "[THINKING] Thinking hard about ledger\n[ACTION] run_command({\"cmd\": \"python scripts/summarize.py xxxxxxxxxxxxxxxxxxxxxxxx\n…(+309 chars — render truncation)"
+    },
+    {
+      "args_trunc": 100,
+      "lines": [
+        "banner only",
+        "not-json"
+      ],
+      "max_chars": 1000,
+      "name": "empty_stream",
+      "obs_trunc": 100,
+      "rendered": "(no parseable events in trajectory)"
+    }
+  ]
+}

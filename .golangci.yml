@@ -1,0 +1,49 @@
+version: "2"
+
+run:
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - govet
+    - ineffassign
+    - misspell
+    - revive
+    - staticcheck
+    - unused
+  settings:
+    depguard:
+      rules:
+        stdlib_first:
+          allow:
+            - $gostd
+            - golang.org/x/sync
+            - github.com/bdkaizer/cine-harness2go
+    revive:
+      rules:
+        - name: exported
+          disabled: false
+        - name: package-comments
+          disabled: false
+        - name: var-naming
+          disabled: false
+        - name: indent-error-flow
+          disabled: false
+  exclusions:
+    paths:
+      - internal/oracle
+      - runs
+
+formatters:
+  enable:
+    - gofmt
+  settings:
+    gofmt:
+      simplify: true
+  exclusions:
+    paths:
+      - internal/oracle
+      - runs

@@ -1,0 +1,55 @@
+{
+  "name": "cine-fx",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "fx1-coords",
+      "domain": "fx-math",
+      "bundle": "bundles/cine-fx-bootstrap.bundle",
+      "prompt_file": "prompts/fx1-coords.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx2-geopose",
+      "domain": "fx-math",
+      "bundle": "bundles/cine-fx-bootstrap.bundle",
+      "prompt_file": "prompts/fx2-geopose.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx3-vcam",
+      "domain": "fx-bridge",
+      "bundle": "bundles/cine-fx-bootstrap.bundle",
+      "prompt_file": "prompts/fx3-vcam.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx4-export-cli",
+      "domain": "wire-codecs",
+      "bundle": "bundles/cine-fx-bootstrap.bundle",
+      "prompt_file": "prompts/fx4-export-cli.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

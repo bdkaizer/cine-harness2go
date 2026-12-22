@@ -1,0 +1,176 @@
+// -*- mode: Bluespec; -*-
+// Scenario unit tests verifying key Harness² state transitions and edge cases.
+module harness2_test {
+  import types.* from "./types"
+  import ledger.* from "./ledger"
+  import stage.* from "./stage"
+  import runmark.* from "./runmark"
+  import answer_free.* from "./answer_free"
+  import recursion_agg(K = 2) as Agg2 from "./recursion_agg"
+  import recursion_seq(K = 2) as Seq2 from "./recursion_seq"
+  import schedule(K = 1) as Sched1 from "./schedule"
+  import schedule(K = 2) as Sched2 from "./schedule"
+
+  // 1. Canonical ledger definitions satisfy R=4k, P=3k, and NoDup for k in 1..4.
+  run identityDefMatchesSpecTest = {
+    assert(1.to(4).forall(k =>
+      val baseLed = canonicalAggRollouts(k).foldl(emptyLedger, (acc, l) => appendRollout(acc, l))
+      val fullAgg = canonicalAggSessions(k).foldl(baseLed, (acc, l) => appendSession(acc, l, 1))
+      val baseSeq = canonicalSeqRollouts(k).foldl(emptyLedger, (acc, l) => appendRollout(acc, l))
+      val fullSeq = canonicalSeqSessions(k).foldl(baseSeq, (acc, l) => appendSession(acc, l, 2))
+      assertIdentity(fullAgg, k)
+        and assertIdentity(fullSeq, k)
+        and sessionAttemptTotal(fullSeq) == 2 * expectedSessions(k)
+    ))
+  }
+
+  // 2. Rejected attempt 1 edits are preserved in context/harness/ for attempt 2 (#33),
+  //    and attempt 2 validation recovery succeeds without fallback.
+  run invalidProposalRetriesWithRejectedEditsTest = {
+    val s0 = initStage(LInv(1), 0)
+    val s1 = stepStage(s0, OutInvalid(77), 1)
+    val s2 = stepStage(s1, OutValid(88), 2)
+    assert(s1.phase == StageAttempt2)
+      and assert(s1.workingTree == 77)
+      and assert(s2.phase == StageDone)
+      and assert(s2.attempt2Input == 77)
+      and assert(not(s2.fellBack))
+      and assert(s2.resultTree == 88)
+      and assert(s2.stageAttempts == 2)
+      and assert(s2.totalTransportCalls == 3)
+      and assert(stageAllInv(s2))
+  }
+
+  // 3. Two consecutive invalid attempts deterministically inherit fallback without marking executionFailed.
+  run invalidTwiceInheritsFallbackTest = {
+    val s0 = initStage(LDom(1), 5)
+    val s1 = stepStage(s0, OutOffSurface(42), 1)
+    val s2 = stepStage(s1, OutEmpty, 1)
+    assert(s2.phase == StageDone)
+      and assert(s2.fellBack)
+      and assert(not(s2.executionFailed))
+      and assert(s2.resultTree == 5)
+      and assert(stageAllInv(s2))
+  }
+
+  // 4. Transport exhaustion breaks immediately on attempt 1 and sets executionFailed (#110).
+  run transportFailureAbortsStageAndMarksFailedTest = {
+    val s0 = initStage(LAgg(1), 0)
+    val s1 = stepStage(s0, OutTransportFail, 2)
+    assert(s1.phase == StageDone)
+      and assert(s1.stageAttempts == 1)
+      and assert(s1.fellBack)
+      and assert(s1.executionFailed)
+      and assert(s1.resultTree == 0)
+      and assert(stageAllInv(s1))
+  }
+
+  // 5. Out-of-order width-2 completion in agg k=2 produces identical canonical ledger order (R=8, P=6).
+  run aggOutOfOrderCompletionCanonicalLedgerTest = {
+    val a0 = Agg2::initAggState
+    val a1 = Agg2::startCand(Agg2::startCand(a0, 0), 1)
+    val a2 = Agg2::stepCand(a1, 1, OutValid(101), 1)
+    val a3 = Agg2::startCand(a2, 2)
+    val a4 = Agg2::stepCand(a3, 0, OutValid(100), 1)
+    val a5 = Agg2::startCand(a4, 3)
+    val a6 = Agg2::stepCand(Agg2::stepCand(a5, 3, OutValid(103), 1), 2, OutKeptBase, 1)
+    val a7 = Agg2::drainPhaseA(a6)
+    val b1 = Agg2::finishCandRoll(Agg2::startCandRoll(Agg2::startCandRoll(a7, 0), 1), 1)
+    val b2 = Agg2::finishCandRoll(Agg2::startCandRoll(b1, 2), 0)
+    val b3 = Agg2::finishCandRoll(Agg2::finishCandRoll(Agg2::startCandRoll(b2, 3), 3), 2)
+    val b4 = Agg2::drainPhaseB(b3)
+    val c1 = Agg2::startAgg(Agg2::startAgg(b4, 0), 1)
+    val c2 = Agg2::stepAgg(Agg2::stepAgg(c1, 1, OutValid(201), 1), 0, OutValid(200), 1)
+    val c3 = Agg2::drainPhaseC(c2)
+    val d1 = Agg2::finishAggRoll(Agg2::startAggRoll(Agg2::startAggRoll(c3, 0), 1), 1)
+    val d2 = Agg2::finishAggRoll(d1, 0)
+    val doneSt = Agg2::drainPhaseD(d2)
+    assert(doneSt.phase == Agg2::AggDone)
+      and assert(doneSt.modeOk)
+      and assert(Agg2::aggAllInv(doneSt))
+  }
+
+  // 6. Sequential k=2 checkpoint chain: round 2 inherits c1's tree (301) and falls back to 301 on failure.
+  run seqCheckpointChainAndFallbackTest = {
+    val s0 = Seq2::initSeqState
+    val s1 = Seq2::drainSeqPair(Seq2::stepSeqInv(Seq2::stepSeqDom(s0, OutValid(202), 1), OutValid(201), 1))
+    val s2 = Seq2::drainSeqRollPair(Seq2::rollSeqInv(Seq2::rollSeqDom(s1)))
+    val s3 = Seq2::rollSeqCompose(Seq2::drainSeqCompose(Seq2::stepSeqCompose(s2, OutValid(301), 1)))
+    // Round 2 starts with fallback == 301; let c2 fail twice -> falls back to 301 (not 0!).
+    val r1 = Seq2::drainSeqPair(Seq2::stepSeqDom(Seq2::stepSeqInv(s3, OutValid(401), 1), OutKeptBase, 1))
+    val r2 = Seq2::drainSeqRollPair(Seq2::rollSeqDom(Seq2::rollSeqInv(r1)))
+    val r3 = Seq2::stepSeqCompose(Seq2::stepSeqCompose(r2, OutInvalid(999), 1), OutEmpty, 1)
+    val doneSt = Seq2::rollSeqCompose(Seq2::drainSeqCompose(r3))
+    assert(doneSt.phase == Seq2::SeqDone)
+      and assert(doneSt.modeOk)
+      and assert(doneSt.currentCheckpoint == 301)
+      and assert(Seq2::seqAllInv(doneSt))
+  }
+
+  // 7. Schedule k=1 trivial selection, NO_ENTRY filtering, causal prefix on crash/resume, and tamper re-run.
+  run scheduleLifecycleResumeAndTamperTest = {
+    val st0 = Sched1::initScheduleState
+    // Task 1: agg has experience (true), seq has NO_ENTRY (false).
+    val st1 = Sched1::stepDomRollBases(Sched1::stepDomCheckResume(Sched1::stepDomRetain(st0, 1), 1), 1, true)
+    val st2 = Sched1::stepDomRunAgg(st1, 1, true, true, true)
+    val st3 = Sched1::stepDomRunSeq(st2, 1, true, true, false)
+    // Task 2 starts: sees {task 1} in agg library, {} in seq library!
+    val st4 = Sched1::stepDomRollBases(Sched1::stepDomCheckResume(Sched1::stepDomRetain(st3, 1), 1), 1, true)
+    // Crash mid-task-2 and restart domain 1: task 1 must skip on resume, task 2 runs fresh.
+    val crashed = Sched1::crashAndRestartDomain(st4, 1)
+    val res1 = Sched1::stepDomCheckResume(Sched1::stepDomRetain(crashed, 1), 1)
+    // Tamper task 1 harness and restart again -> task 1 must NOT skip!
+    val tampered = Sched1::crashAndRestartDomain(Sched1::tamperCompletedTask(res1, 1, 1, false), 1)
+    val resTampered = Sched1::stepDomCheckResume(Sched1::stepDomRetain(tampered, 1), 1)
+    assert(st3.summaries.get(1).get(1).aggSel.trivial)
+      and assert(st4.observedAggLib.get(1).size() == 1)
+      and assert(st4.observedSeqLib.get(1).size() == 0)
+      and assert(res1.summaries.get(1).get(1).wasSkippedOnResume)
+      and assert(res1.domCursor.get(1) == 2)
+      and assert(not(resTampered.summaries.get(1).get(1).wasSkippedOnResume))
+      and assert(resTampered.domStep.get(1) == Sched1::DomStepRollBases)
+      and assert(Sched1::scheduleAllInv(resTampered))
+  }
+
+  // 8. Failed re-run clears stale selection (#82), and failed selection blocks post-hoc judging.
+  run staleSelectionClearedAndNeverJudgedTest = {
+    val st0 = Sched2::initScheduleState
+    val st1 = Sched2::stepDomRunSeq(
+      Sched2::stepDomRunAgg(
+        Sched2::stepDomRollBases(Sched2::stepDomCheckResume(Sched2::stepDomRetain(st0, 1), 1), 1, true),
+        1, true, true, true
+      ),
+      1, true, true, true
+    )
+    // Tamper task 1 so it re-runs, then fail agg mode on re-run -> aggSel.ok must clear to false!
+    val st2 = Sched2::tamperCompletedTask(Sched2::crashAndRestartDomain(st1, 1), 1, 1, true)
+    val st3 = Sched2::stepDomRunAgg(
+      Sched2::stepDomRollBases(Sched2::stepDomCheckResume(Sched2::stepDomRetain(st2, 1), 1), 1, true),
+      1, false, false, false
+    )
+    val tsFailed = buildSelectionEvidence(initTaintState, false)
+    val tsAfterJudgeAttempt = runPostHocJudge(tsFailed)
+    assert(not(st3.summaries.get(1).get(1).aggSel.ok))
+      and assert(Sched2::scheduleAllInv(st3))
+      and assert(not(hasCurrentGrade(tsAfterJudgeAttempt)))
+      and assert(answerFreeAllInv(tsAfterJudgeAttempt))
+  }
+
+  // 9. Runmark tamper & partial-crash rejection.
+  run runmarkTamperAndPartialCrashTest = {
+    val r0 = initRunSlot(10, 20)
+    val r1 = probeSlotReuse(markSlotComplete(r0))
+    val rCrash = probeSlotReuse(crashSlotMidRun(r1))
+    val rTamper = probeSlotReuse(tamperSlotHarness(r1, 99))
+    val rInputs = probeSlotReuse(changeSlotInputs(r1, 99))
+    val rDel = probeSlotReuse(deleteSlotArtifact(r1))
+    val rVer = probeSlotReuse(corruptSlotVersion(r1, 2))
+    assert(r1.lastReuseDecision)
+      and assert(not(rCrash.lastReuseDecision))
+      and assert(not(rTamper.lastReuseDecision))
+      and assert(not(rInputs.lastReuseDecision))
+      and assert(not(rDel.lastReuseDecision))
+      and assert(not(rVer.lastReuseDecision))
+      and assert(runmarkAllInv(r1))
+  }
+}

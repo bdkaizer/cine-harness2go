@@ -1,0 +1,5 @@
+- Use targeted `grep_search` and `read_file` line ranges instead of dumping whole packages.
+- Run scoped tests first (`go test -race -count=1 ./path/to/pkg -run TestName`) before running `./...`.
+- For broad codebase exploration, delegate to the `repo-explorer` subagent.
+- For noisy build/test/lint diagnosis, delegate to the `test-runner` subagent.
+- Before wrapping up non-trivial edits, delegate a final diff check to the `diff-reviewer` subagent.
