@@ -1,0 +1,204 @@
+{
+  "cases": [
+    {
+      "matched": true,
+      "name": "answers/rubric.json",
+      "pattern": "answers/*"
+    },
+    {
+      "matched": true,
+      "name": "answers/nested/deep/rubric.json",
+      "pattern": "answers/*"
+    },
+    {
+      "matched": false,
+      "name": "other/answers/rubric.json",
+      "pattern": "answers/*"
+    },
+    {
+      "matched": true,
+      "name": "other/answers/rubric.json",
+      "pattern": "*/answers/*"
+    },
+    {
+      "matched": true,
+      "name": "expected/sub/gold.xlsx",
+      "pattern": "expected/**"
+    },
+    {
+      "matched": true,
+      "name": "expected.txt",
+      "pattern": "expected.txt"
+    },
+    {
+      "matched": false,
+      "name": "sub/expected.txt",
+      "pattern": "expected.txt"
+    },
+    {
+      "matched": true,
+      "name": "axb",
+      "pattern": "a?b"
+    },
+    {
+      "matched": true,
+      "name": "a/b",
+      "pattern": "a?b"
+    },
+    {
+      "matched": false,
+      "name": "ab",
+      "pattern": "a?b"
+    },
+    {
+      "matched": true,
+      "name": "alpha/file.txt",
+      "pattern": "[ab]*"
+    },
+    {
+      "matched": true,
+      "name": "beta.txt",
+      "pattern": "[ab]*"
+    },
+    {
+      "matched": false,
+      "name": "gamma.txt",
+      "pattern": "[ab]*"
+    },
+    {
+      "matched": true,
+      "name": "gamma/file.txt",
+      "pattern": "[!ab]*"
+    },
+    {
+      "matched": false,
+      "name": "alpha/file.txt",
+      "pattern": "[!ab]*"
+    },
+    {
+      "matched": true,
+      "name": "dir/42_key.json",
+      "pattern": "dir/[0-9][0-9]_key.json"
+    },
+    {
+      "matched": false,
+      "name": "dir/ab_key.json",
+      "pattern": "dir/[0-9][0-9]_key.json"
+    },
+    {
+      "matched": true,
+      "name": "dir/a_key.json",
+      "pattern": "dir/[!0-9]*.json"
+    },
+    {
+      "matched": false,
+      "name": "dir/9_key.json",
+      "pattern": "dir/[!0-9]*.json"
+    },
+    {
+      "matched": true,
+      "name": "[abc",
+      "pattern": "[abc"
+    },
+    {
+      "matched": false,
+      "name": "a",
+      "pattern": "[abc"
+    },
+    {
+      "matched": true,
+      "name": "dir/[abc/file.txt",
+      "pattern": "dir/[abc/file.txt"
+    },
+    {
+      "matched": false,
+      "name": "dir/a/file.txt",
+      "pattern": "dir/[abc/file.txt"
+    },
+    {
+      "matched": true,
+      "name": "]rest",
+      "pattern": "[]a]*"
+    },
+    {
+      "matched": true,
+      "name": "arest",
+      "pattern": "[]a]*"
+    },
+    {
+      "matched": false,
+      "name": "brest",
+      "pattern": "[]a]*"
+    },
+    {
+      "matched": true,
+      "name": "brest",
+      "pattern": "[!]a]*"
+    },
+    {
+      "matched": false,
+      "name": "]rest",
+      "pattern": "[!]a]*"
+    },
+    {
+      "matched": true,
+      "name": "-file",
+      "pattern": "[a-]*"
+    },
+    {
+      "matched": true,
+      "name": "-file",
+      "pattern": "[-z]*"
+    },
+    {
+      "matched": false,
+      "name": "a",
+      "pattern": "[z-a]"
+    },
+    {
+      "matched": true,
+      "name": "a",
+      "pattern": "[!z-a]"
+    },
+    {
+      "matched": true,
+      "name": "b",
+      "pattern": "[z-ab]"
+    },
+    {
+      "matched": false,
+      "name": "m",
+      "pattern": "[z-ab]"
+    },
+    {
+      "matched": true,
+      "name": "a1xa2bc",
+      "pattern": "*a?b*c"
+    },
+    {
+      "matched": true,
+      "name": "a/b/c.secret",
+      "pattern": "**/*.secret"
+    },
+    {
+      "matched": true,
+      "name": "notes_v.md",
+      "pattern": "notes_[v1].md"
+    },
+    {
+      "matched": false,
+      "name": "notes_[v1].md",
+      "pattern": "notes_[v1].md"
+    },
+    {
+      "matched": true,
+      "name": "λ_β/data.csv",
+      "pattern": "λ_[α-ω]/*"
+    },
+    {
+      "matched": false,
+      "name": "λ_a/data.csv",
+      "pattern": "λ_[α-ω]/*"
+    }
+  ]
+}

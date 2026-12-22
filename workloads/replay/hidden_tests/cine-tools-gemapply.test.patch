@@ -1,0 +1,395 @@
+diff --git a/cmd/gem-apply/main_test.go b/cmd/gem-apply/main_test.go
+new file mode 100644
+index 0000000..d1844eb
+--- /dev/null
++++ b/cmd/gem-apply/main_test.go
+@@ -0,0 +1,218 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"fmt"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-tools/internal/bundle"
++	"github.com/bdkaizer/cine-tools/internal/patchpkg"
++)
++
++func TestRunFlagValidation(t *testing.T) {
++	t.Parallel()
++
++	tests := []struct {
++		name    string
++		args    []string
++		wantSub string
++	}{
++		{
++			name:    "pack requires merge",
++			args:    []string{"--pack"},
++			wantSub: "--pack requires --merge",
++		},
++		{
++			name:    "merge conflicts with no-push",
++			args:    []string{"--merge", "--no-push"},
++			wantSub: "--merge cannot be used with --no-push",
++		},
++		{
++			name:    "run-ci conflicts with skip-ci",
++			args:    []string{"--run-ci", "--skip-ci"},
++			wantSub: "--run-ci and --skip-ci cannot both be set",
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			err := runWithDeps(tc.args, runDeps{out: &bytes.Buffer{}})
++			if err == nil {
++				t.Fatalf("runWithDeps(%v) = nil, want error containing %q", tc.args, tc.wantSub)
++			}
++			if !strings.Contains(err.Error(), tc.wantSub) {
++				t.Errorf("error = %q, want substring %q", err.Error(), tc.wantSub)
++			}
++		})
++	}
++}
++
++func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
++	t.Setenv("GIT_COMMITTER_NAME", "tester")
++	t.Setenv("GIT_COMMITTER_EMAIL", "test@local")
++
++	tests := []struct {
++		name           string
++		extraArgs      []string
++		seedPatch      bool
++		mergeErr       error
++		wantErr        bool
++		wantMergeCalls int
++		wantPackCalls  int
++	}{
++		{
++			name:           "merge succeeds triggers pack",
++			extraArgs:      []string{"--merge", "--pack"},
++			seedPatch:      true,
++			wantMergeCalls: 1,
++			wantPackCalls:  1,
++		},
++		{
++			name:           "merge fails skips pack",
++			extraArgs:      []string{"--merge", "--pack"},
++			seedPatch:      true,
++			mergeErr:       errors.New("gh pr merge failed"),
++			wantErr:        true,
++			wantMergeCalls: 1,
++			wantPackCalls:  0,
++		},
++		{
++			name:           "merge without pack does not pack",
++			extraArgs:      []string{"--merge"},
++			seedPatch:      true,
++			wantMergeCalls: 1,
++			wantPackCalls:  0,
++		},
++		{
++			name:           "dry-run skips merge and pack",
++			extraArgs:      []string{"--merge", "--pack", "--dry-run"},
++			seedPatch:      true,
++			wantMergeCalls: 0,
++			wantPackCalls:  0,
++		},
++		{
++			name:           "empty inbox skips pack",
++			extraArgs:      []string{"--merge", "--pack"},
++			seedPatch:      false,
++			wantMergeCalls: 0,
++			wantPackCalls:  0,
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			tmp := t.TempDir()
++			remoteDir := filepath.Join(tmp, "remote", "demo.git")
++			reposRoot := filepath.Join(tmp, "cine")
++			inboxDir := filepath.Join(tmp, "out")
++			logPath := filepath.Join(tmp, ".log", "history.log")
++			packOut := filepath.Join(tmp, "in", "cine-workspace.tar.gz")
++
++			if err := os.MkdirAll(inboxDir, 0o755); err != nil {
++				t.Fatalf("mkdir inbox: %v", err)
++			}
++			if tc.seedPatch {
++				seedDemoPatch(t, tmp, remoteDir, inboxDir)
++			}
++
++			mergeCalls := 0
++			packCalls := 0
++			var outBuf bytes.Buffer
++
++			args := append([]string{
++				"--inbox", inboxDir,
++				"--repos", reposRoot,
++				"--log", logPath,
++				"--pack-out", packOut,
++				"--pack-repos-list", "demo",
++			}, tc.extraArgs...)
++
++			err := runWithDeps(args, runDeps{
++				cloneURLFunc: func(_, _ string) string { return remoteDir },
++				mergePRFunc: func(_ context.Context, _, owner, repo, _ string, _ string) (string, error) {
++					mergeCalls++
++					if tc.mergeErr != nil {
++						return "", tc.mergeErr
++					}
++					return fmt.Sprintf("https://github.com/%s/%s/pull/42", owner, repo), nil
++				},
++				packFunc: func(_ context.Context, opts bundle.PackOptions) (bundle.Manifest, error) {
++					packCalls++
++					if opts.OutputPath != packOut {
++						t.Errorf("pack OutputPath = %q, want %q", opts.OutputPath, packOut)
++					}
++					if len(opts.Repos) != 1 || opts.Repos[0] != "demo" {
++						t.Errorf("pack Repos = %v, want [demo]", opts.Repos)
++					}
++					return bundle.Manifest{}, nil
++				},
++				out: &outBuf,
++			})
++
++			if tc.wantErr {
++				if err == nil {
++					t.Fatalf("runWithDeps() = nil, want error")
++				}
++			} else if err != nil {
++				t.Fatalf("runWithDeps() unexpected error: %v", err)
++			}
++			if mergeCalls != tc.wantMergeCalls {
++				t.Errorf("mergeCalls = %d, want %d", mergeCalls, tc.wantMergeCalls)
++			}
++			if packCalls != tc.wantPackCalls {
++				t.Errorf("packCalls = %d, want %d", packCalls, tc.wantPackCalls)
++			}
++		})
++	}
++}
++
++func seedDemoPatch(t *testing.T, tmp, remoteDir, inboxDir string) {
++	t.Helper()
++	seedDir := filepath.Join(tmp, "seed")
++	mustGit(t, tmp, "init", "--bare", "-b", "main", remoteDir)
++	mustGit(t, tmp, "clone", remoteDir, seedDir)
++	mustGit(t, seedDir, "config", "user.email", "test@local")
++	mustGit(t, seedDir, "config", "user.name", "tester")
++	if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
++		t.Fatalf("write README: %v", err)
++	}
++	mustGit(t, seedDir, "add", ".")
++	mustGit(t, seedDir, "commit", "-m", "initial")
++	mustGit(t, seedDir, "push", "-u", "origin", "main")
++	baseSHA := strings.TrimSpace(mustGit(t, seedDir, "rev-parse", "--short=7", "HEAD"))
++
++	mustGit(t, seedDir, "checkout", "-b", "feat/demo")
++	if err := os.WriteFile(filepath.Join(seedDir, "demo.txt"), []byte("demo\n"), 0o644); err != nil {
++		t.Fatalf("write demo.txt: %v", err)
++	}
++	mustGit(t, seedDir, "add", "demo.txt")
++	mustGit(t, seedDir, "commit", "-m", "feat: demo")
++	patchBytes := mustGit(t, seedDir, "format-patch", "--binary", "main..HEAD", "--stdout")
++
++	patchPath := filepath.Join(inboxDir, fmt.Sprintf("demo__20261220-180000Z__%s__feat-demo.patch", baseSHA))
++	if err := os.WriteFile(patchPath, []byte(patchBytes), 0o644); err != nil {
++		t.Fatalf("write patch: %v", err)
++	}
++	metaPath := patchpkg.SidecarPath(patchPath)
++	if err := os.WriteFile(metaPath, []byte(`{"version":1,"repo":"demo","pr_title":"feat: demo","ci_passed":true}`), 0o644); err != nil {
++		t.Fatalf("write sidecar: %v", err)
++	}
++}
++
++func mustGit(t *testing.T, dir string, args ...string) string {
++	t.Helper()
++	cmd := exec.Command("git", args...)
++	cmd.Dir = dir
++	out, err := cmd.CombinedOutput()
++	if err != nil {
++		t.Fatalf("git %s in %s: %v\n%s", strings.Join(args, " "), dir, err, string(out))
++	}
++	return string(out)
++}
+diff --git a/internal/applier/applier_test.go b/internal/applier/applier_test.go
+index 491bbde..2003bd6 100644
+--- a/internal/applier/applier_test.go
++++ b/internal/applier/applier_test.go
+@@ -3,6 +3,7 @@ package applier
+ import (
+ 	"bytes"
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"os"
+ 	"os/exec"
+@@ -274,3 +275,158 @@ func mustRun(t *testing.T, dir string, name string, args ...string) string {
+ 	}
+ 	return string(out)
+ }
++
++func TestApplyOneMergeSuccessAndFailure(t *testing.T) {
++	t.Setenv("GIT_COMMITTER_NAME", "tester")
++	t.Setenv("GIT_COMMITTER_EMAIL", "test@local")
++	ctx := context.Background()
++
++	t.Run("merge succeeds updates PRURL and logs merged URL", func(t *testing.T) {
++		tmp := t.TempDir()
++		remoteDir := filepath.Join(tmp, "remote", "demo.git")
++		seedDir := filepath.Join(tmp, "seed")
++		reposRoot := filepath.Join(tmp, "repos")
++		inboxDir := filepath.Join(tmp, "inbox")
++		logPath := filepath.Join(tmp, ".log", "history.log")
++
++		mustRun(t, tmp, "git", "init", "--bare", "-b", "main", remoteDir)
++		mustRun(t, tmp, "git", "clone", remoteDir, seedDir)
++		mustRun(t, seedDir, "git", "config", "user.email", "test@local")
++		mustRun(t, seedDir, "git", "config", "user.name", "tester")
++		if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
++			t.Fatalf("write README: %v", err)
++		}
++		mustRun(t, seedDir, "git", "add", ".")
++		mustRun(t, seedDir, "git", "commit", "-m", "initial")
++		mustRun(t, seedDir, "git", "push", "-u", "origin", "main")
++		baseSHA := strings.TrimSpace(mustRun(t, seedDir, "git", "rev-parse", "--short=7", "HEAD"))
++
++		mustRun(t, seedDir, "git", "checkout", "-b", "feat/merge-me")
++		if err := os.WriteFile(filepath.Join(seedDir, "m.txt"), []byte("merged\n"), 0o644); err != nil {
++			t.Fatalf("write m.txt: %v", err)
++		}
++		mustRun(t, seedDir, "git", "add", "m.txt")
++		mustRun(t, seedDir, "git", "commit", "-m", "feat: merge me")
++		patchBytes := mustRun(t, seedDir, "git", "format-patch", "--binary", "main..HEAD", "--stdout")
++
++		if err := os.MkdirAll(inboxDir, 0o755); err != nil {
++			t.Fatalf("mkdir inbox: %v", err)
++		}
++		patchPath := filepath.Join(inboxDir, fmt.Sprintf("demo__20261220-180000Z__%s__feat-merge-me.patch", baseSHA))
++		if err := os.WriteFile(patchPath, []byte(patchBytes), 0o644); err != nil {
++			t.Fatalf("write patch: %v", err)
++		}
++		metaPath := patchpkg.SidecarPath(patchPath)
++		if err := os.WriteFile(metaPath, []byte(`{"version":1,"repo":"demo","pr_title":"feat: merge me","ci_passed":true}`), 0o644); err != nil {
++			t.Fatalf("write sidecar: %v", err)
++		}
++
++		pkgs, err := patchpkg.ScanDir(inboxDir, "")
++		if err != nil || len(pkgs) != 1 {
++			t.Fatalf("ScanDir = (%v, %v), want 1 package", pkgs, err)
++		}
++
++		var gotOwner, gotRepo, gotBranch, gotTitle string
++		app, err := New(Options{
++			ReposRoot:      reposRoot,
++			Owner:          "bdkaizer",
++			HistoryLogPath: logPath,
++			Merge:          true,
++			CloneURLFunc:   func(_, _ string) string { return remoteDir },
++			MergePRFunc: func(_ context.Context, _, owner, repo, branch, title string) (string, error) {
++				gotOwner, gotRepo, gotBranch, gotTitle = owner, repo, branch, title
++				return "https://github.com/bdkaizer/demo/pull/99", nil
++			},
++		})
++		if err != nil {
++			t.Fatalf("New: %v", err)
++		}
++
++		res, err := app.ApplyOne(ctx, pkgs[0])
++		if err != nil {
++			t.Fatalf("ApplyOne: %v", err)
++		}
++		if !res.Pushed || !res.Merged || !res.Removed {
++			t.Fatalf("Result = %+v, want Pushed=true Merged=true Removed=true", res)
++		}
++		if gotOwner != "bdkaizer" || gotRepo != "demo" || gotBranch != "feat/merge-me" || gotTitle != "feat: merge me" {
++			t.Errorf("MergePRFunc args = (%q, %q, %q, %q), want (bdkaizer, demo, feat/merge-me, feat: merge me)", gotOwner, gotRepo, gotBranch, gotTitle)
++		}
++		if res.PRURL != "https://github.com/bdkaizer/demo/pull/99" {
++			t.Errorf("PRURL = %q, want https://github.com/bdkaizer/demo/pull/99", res.PRURL)
++		}
++		hist, err := os.ReadFile(logPath)
++		if err != nil {
++			t.Fatalf("read history.log: %v", err)
++		}
++		if !strings.Contains(string(hist), "https://github.com/bdkaizer/demo/pull/99") {
++			t.Errorf("history.log = %q, missing merged PR URL", string(hist))
++		}
++	})
++
++	t.Run("merge failure returns error after push", func(t *testing.T) {
++		tmp := t.TempDir()
++		remoteDir := filepath.Join(tmp, "remote", "demo.git")
++		seedDir := filepath.Join(tmp, "seed")
++		reposRoot := filepath.Join(tmp, "repos")
++		inboxDir := filepath.Join(tmp, "inbox")
++		logPath := filepath.Join(tmp, ".log", "history.log")
++
++		mustRun(t, tmp, "git", "init", "--bare", "-b", "main", remoteDir)
++		mustRun(t, tmp, "git", "clone", remoteDir, seedDir)
++		mustRun(t, seedDir, "git", "config", "user.email", "test@local")
++		mustRun(t, seedDir, "git", "config", "user.name", "tester")
++		if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("hello\n"), 0o644); err != nil {
++			t.Fatalf("write README: %v", err)
++		}
++		mustRun(t, seedDir, "git", "add", ".")
++		mustRun(t, seedDir, "git", "commit", "-m", "initial")
++		mustRun(t, seedDir, "git", "push", "-u", "origin", "main")
++		baseSHA := strings.TrimSpace(mustRun(t, seedDir, "git", "rev-parse", "--short=7", "HEAD"))
++
++		mustRun(t, seedDir, "git", "checkout", "-b", "feat/merge-fail")
++		if err := os.WriteFile(filepath.Join(seedDir, "f.txt"), []byte("fail\n"), 0o644); err != nil {
++			t.Fatalf("write f.txt: %v", err)
++		}
++		mustRun(t, seedDir, "git", "add", "f.txt")
++		mustRun(t, seedDir, "git", "commit", "-m", "feat: merge fail")
++		patchBytes := mustRun(t, seedDir, "git", "format-patch", "--binary", "main..HEAD", "--stdout")
++
++		if err := os.MkdirAll(inboxDir, 0o755); err != nil {
++			t.Fatalf("mkdir inbox: %v", err)
++		}
++		patchPath := filepath.Join(inboxDir, fmt.Sprintf("demo__20261220-180000Z__%s__feat-merge-fail.patch", baseSHA))
++		if err := os.WriteFile(patchPath, []byte(patchBytes), 0o644); err != nil {
++			t.Fatalf("write patch: %v", err)
++		}
++
++		pkgs, err := patchpkg.ScanDir(inboxDir, "")
++		if err != nil || len(pkgs) != 1 {
++			t.Fatalf("ScanDir = (%v, %v), want 1 package", pkgs, err)
++		}
++
++		app, err := New(Options{
++			ReposRoot:      reposRoot,
++			HistoryLogPath: logPath,
++			Merge:          true,
++			CloneURLFunc:   func(_, _ string) string { return remoteDir },
++			MergePRFunc: func(_ context.Context, _, _, _, _, _ string) (string, error) {
++				return "", errors.New("branch protection blocked merge")
++			},
++		})
++		if err != nil {
++			t.Fatalf("New: %v", err)
++		}
++
++		res, err := app.ApplyOne(ctx, pkgs[0])
++		if err == nil {
++			t.Fatalf("ApplyOne() = nil, want merge error")
++		}
++		if !res.Pushed || res.Merged {
++			t.Errorf("Result = %+v, want Pushed=true Merged=false", res)
++		}
++		if _, err := os.Stat(logPath); err != nil {
++			t.Errorf("expected history.log to record pushed branch even on merge error: %v", err)
++		}
++	})
++}

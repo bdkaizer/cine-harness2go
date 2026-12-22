@@ -1,0 +1,250 @@
+// Package web provides a self-contained, loopback-only local HTTP server and
+// embedded single-page management console (`charness2go web`) for configuring
+// `charness.json`, launching/streaming workflow jobs, comparing eval reports,
+// curating and applying lesson promotions, and inspecting base harnesses.
+package web
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/bdkaizer/cine-harness2go/internal/config"
+)
+
+//go:embed ui/*
+var embeddedUI embed.FS
+
+// DispatchFunc invokes a `charness2go` CLI subcommand in-process for background jobs.
+type DispatchFunc func(ctx context.Context, args []string, stdout, stderr io.Writer) int
+
+// Options configures a local web management Server.
+type Options struct {
+	ConfigPath  string
+	BaseDir     string
+	Addr        string
+	AllowRemote bool
+	Dispatch    DispatchFunc
+}
+
+// Server serves the REST API, SSE job stream, and embedded SPA UI.
+type Server struct {
+	configPath string
+	baseDir    string
+	addr       string
+
+	cfgMu   sync.RWMutex
+	cfg     config.ProjectConfig
+	promoMu sync.Mutex
+
+	jobs *JobManager
+	mux  *http.ServeMux
+}
+
+// CheckBindAddr ensures addr binds to loopback unless allowRemote is true.
+func CheckBindAddr(addr string, allowRemote bool) error {
+	if allowRemote {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("web: invalid listen address %q: %w", addr, err)
+	}
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("web: refusing non-loopback bind address %q without --allow-remote", addr)
+}
+
+// NewServer constructs a Server loaded with the project's effective charness.json.
+func NewServer(opts Options) (*Server, error) {
+	baseDir := strings.TrimSpace(opts.BaseDir)
+	if baseDir == "" {
+		baseDir = "."
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg, resolvedDir, loadedPath, err := config.LoadEffectiveConfig(absBase, opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	cfgPath := loadedPath
+	if cfgPath == "" {
+		if strings.TrimSpace(opts.ConfigPath) != "" {
+			cfgPath, _ = filepath.Abs(opts.ConfigPath)
+		} else {
+			cfgPath = filepath.Join(absBase, config.DefaultConfigFileName)
+		}
+	}
+
+	addr := strings.TrimSpace(opts.Addr)
+	if addr == "" {
+		addr = strings.TrimSpace(cfg.Web.Addr)
+	}
+	if addr == "" {
+		addr = "127.0.0.1:8787"
+	}
+	if err := CheckBindAddr(addr, opts.AllowRemote); err != nil {
+		return nil, err
+	}
+
+	runsDir := cfg.ToRuntime(resolvedDir).RunsDir
+	jm := NewJobManager(filepath.Join(runsDir, "_web_jobs"), opts.Dispatch)
+
+	s := &Server{
+		configPath: cfgPath,
+		baseDir:    resolvedDir,
+		addr:       addr,
+		cfg:        cfg,
+		jobs:       jm,
+		mux:        http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s, nil
+}
+
+// Addr returns the configured TCP listen address.
+func (s *Server) Addr() string { return s.addr }
+
+// Handler returns the root http.Handler (useful for httptest).
+func (s *Server) Handler() http.Handler { return s.mux }
+
+// ListenAndServe starts the HTTP server and gracefully shuts down when ctx cancels.
+func (s *Server) ListenAndServe(ctx context.Context) error {
+	ln, err := net.Listen("tcp", s.addr)
+	if err != nil {
+		return fmt.Errorf("web: listen %s: %w", s.addr, err)
+	}
+	srv := &http.Server{
+		Handler: s.mux,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		if sErr := srv.Serve(ln); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+			errCh <- sErr
+		}
+		close(errCh)
+	}()
+
+	select {
+	case <-ctx.Done():
+		_ = srv.Close()
+		s.jobs.CancelAll()
+		return nil
+	case sErr := <-errCh:
+		return sErr
+	}
+}
+
+func (s *Server) currentConfig() (config.ProjectConfig, string) {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg, s.baseDir
+}
+
+func (s *Server) setConfig(cfg config.ProjectConfig) {
+	s.cfgMu.Lock()
+	s.cfg = cfg
+	s.cfgMu.Unlock()
+}
+
+func (s *Server) registerRoutes() {
+	// Overview & Config
+	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
+	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
+	s.mux.HandleFunc("PUT /api/config", s.handlePutConfig)
+	s.mux.HandleFunc("POST /api/config/validate", s.handleValidateConfig)
+	s.mux.HandleFunc("GET /api/config/schema", s.handleConfigSchema)
+
+	// Suites
+	s.mux.HandleFunc("GET /api/suites", s.handleListSuites)
+	s.mux.HandleFunc("GET /api/suites/{name}", s.handleGetSuite)
+
+	// Runs & Patches
+	s.mux.HandleFunc("GET /api/runs", s.handleListRuns)
+	s.mux.HandleFunc("GET /api/runs/{kind}/{id}", s.handleGetRun)
+	s.mux.HandleFunc("GET /api/runs/{kind}/{id}/patch/{taskID}", s.handleGetTaskPatch)
+
+	// Jobs & SSE streaming
+	s.mux.HandleFunc("GET /api/jobs", s.handleListJobs)
+	s.mux.HandleFunc("POST /api/jobs", s.handleStartJob)
+	s.mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
+	s.mux.HandleFunc("GET /api/jobs/{id}/events", s.handleJobEvents)
+	s.mux.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJob)
+
+	// Evals
+	s.mux.HandleFunc("GET /api/evals", s.handleListEvals)
+	s.mux.HandleFunc("POST /api/evals/compare", s.handleCompareEvals)
+	s.mux.HandleFunc("GET /api/evals/{id}", s.handleGetEval)
+
+	// Libraries & Promotions
+	s.mux.HandleFunc("GET /api/libraries", s.handleListLibraries)
+	s.mux.HandleFunc("POST /api/libraries/dismiss", s.handleDismissLesson)
+	s.mux.HandleFunc("GET /api/promotions", s.handleListPromotions)
+	s.mux.HandleFunc("GET /api/promotions/ledger", s.handleGetPromotionLedger)
+	s.mux.HandleFunc("POST /api/promotions/plan", s.handlePlanPromotion)
+	s.mux.HandleFunc("POST /api/promotions/prune", s.handlePrunePromotion)
+	s.mux.HandleFunc("GET /api/promotions/{id}", s.handleGetPromotion)
+	s.mux.HandleFunc("POST /api/promotions/{id}/apply", s.handleApplyPromotion)
+	s.mux.HandleFunc("POST /api/promotions/{id}/rollback", s.handleRollbackPromotion)
+
+	// Harnesses
+	s.mux.HandleFunc("GET /api/harnesses", s.handleListHarnesses)
+	s.mux.HandleFunc("GET /api/harnesses/{name}", s.handleGetHarness)
+	s.mux.HandleFunc("PUT /api/harnesses/{name}/file", s.handlePutHarnessFile)
+	s.mux.HandleFunc("POST /api/harnesses/{name}/validate", s.handleValidateHarness)
+
+	// Embedded static SPA UI
+	uiSub, err := fs.Sub(embeddedUI, "ui")
+	if err == nil {
+		fileSrv := http.FileServer(http.FS(uiSub))
+		s.mux.Handle("GET /", fileSrv)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func containPath(root, target string) (string, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return "", err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes root %q", target, root)
+	}
+	return absTarget, nil
+}
