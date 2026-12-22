@@ -1,0 +1,6 @@
+- Never weaken assertions, delete failing tests, or add `t.Skip` to make tests pass.
+- Never leave temporary files, debug prints, or unrelated formatting churn in the workspace.
+- Never modify `GEMINI.md`, `.agents/`, or harness `scripts/` files.
+- Never run destructive git commands (`git push`, `git reset --hard`, `git clean -fdx`).
+- When fixing a bug or regression, activate the `reproduce-first` skill.
+- Before declaring a task complete, activate the `go-diff-audit` skill.

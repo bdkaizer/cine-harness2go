@@ -1,0 +1,3 @@
+- Prefer standard library packages; avoid adding third-party dependencies unless explicitly requested.
+- Wrap errors with context (`fmt.Errorf("...: %w", err)`) and preserve sentinel error types.
+- Check concurrency changes with `go test -race` and avoid sharing mutable state without synchronization.

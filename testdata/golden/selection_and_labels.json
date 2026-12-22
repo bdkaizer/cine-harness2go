@@ -1,0 +1,783 @@
+{
+  "anon_ids": [
+    {
+      "id": "A",
+      "index": 0
+    },
+    {
+      "id": "B",
+      "index": 1
+    },
+    {
+      "id": "C",
+      "index": 2
+    },
+    {
+      "id": "D",
+      "index": 3
+    },
+    {
+      "id": "E",
+      "index": 4
+    },
+    {
+      "id": "F",
+      "index": 5
+    },
+    {
+      "id": "G",
+      "index": 6
+    },
+    {
+      "id": "H",
+      "index": 7
+    },
+    {
+      "id": "I",
+      "index": 8
+    },
+    {
+      "id": "J",
+      "index": 9
+    },
+    {
+      "id": "K",
+      "index": 10
+    },
+    {
+      "id": "L",
+      "index": 11
+    },
+    {
+      "id": "M",
+      "index": 12
+    },
+    {
+      "id": "N",
+      "index": 13
+    },
+    {
+      "id": "O",
+      "index": 14
+    },
+    {
+      "id": "P",
+      "index": 15
+    },
+    {
+      "id": "Q",
+      "index": 16
+    },
+    {
+      "id": "R",
+      "index": 17
+    },
+    {
+      "id": "S",
+      "index": 18
+    },
+    {
+      "id": "T",
+      "index": 19
+    },
+    {
+      "id": "U",
+      "index": 20
+    },
+    {
+      "id": "V",
+      "index": 21
+    },
+    {
+      "id": "W",
+      "index": 22
+    },
+    {
+      "id": "X",
+      "index": 23
+    },
+    {
+      "id": "Y",
+      "index": 24
+    },
+    {
+      "id": "Z",
+      "index": 25
+    },
+    {
+      "id": "AA",
+      "index": 26
+    },
+    {
+      "id": "AB",
+      "index": 27
+    },
+    {
+      "id": "AC",
+      "index": 28
+    },
+    {
+      "id": "AD",
+      "index": 29
+    },
+    {
+      "id": "AE",
+      "index": 30
+    },
+    {
+      "id": "AF",
+      "index": 31
+    },
+    {
+      "id": "AG",
+      "index": 32
+    },
+    {
+      "id": "AH",
+      "index": 33
+    },
+    {
+      "id": "AI",
+      "index": 34
+    },
+    {
+      "id": "AJ",
+      "index": 35
+    },
+    {
+      "id": "AK",
+      "index": 36
+    },
+    {
+      "id": "AL",
+      "index": 37
+    },
+    {
+      "id": "AM",
+      "index": 38
+    },
+    {
+      "id": "AN",
+      "index": 39
+    },
+    {
+      "id": "AO",
+      "index": 40
+    },
+    {
+      "id": "AP",
+      "index": 41
+    },
+    {
+      "id": "AQ",
+      "index": 42
+    },
+    {
+      "id": "AR",
+      "index": 43
+    },
+    {
+      "id": "AS",
+      "index": 44
+    },
+    {
+      "id": "AT",
+      "index": 45
+    },
+    {
+      "id": "AU",
+      "index": 46
+    },
+    {
+      "id": "AV",
+      "index": 47
+    },
+    {
+      "id": "AW",
+      "index": 48
+    },
+    {
+      "id": "AX",
+      "index": 49
+    },
+    {
+      "id": "AY",
+      "index": 50
+    },
+    {
+      "id": "AZ",
+      "index": 51
+    },
+    {
+      "id": "BA",
+      "index": 52
+    },
+    {
+      "id": "BB",
+      "index": 53
+    },
+    {
+      "id": "BC",
+      "index": 54
+    },
+    {
+      "id": "BD",
+      "index": 55
+    },
+    {
+      "id": "BE",
+      "index": 56
+    },
+    {
+      "id": "BF",
+      "index": 57
+    },
+    {
+      "id": "BG",
+      "index": 58
+    },
+    {
+      "id": "BH",
+      "index": 59
+    },
+    {
+      "id": "BI",
+      "index": 60
+    },
+    {
+      "id": "BJ",
+      "index": 61
+    },
+    {
+      "id": "BK",
+      "index": 62
+    },
+    {
+      "id": "BL",
+      "index": 63
+    },
+    {
+      "id": "BM",
+      "index": 64
+    },
+    {
+      "id": "BN",
+      "index": 65
+    },
+    {
+      "id": "BO",
+      "index": 66
+    },
+    {
+      "id": "BP",
+      "index": 67
+    },
+    {
+      "id": "BQ",
+      "index": 68
+    },
+    {
+      "id": "BR",
+      "index": 69
+    },
+    {
+      "id": "BS",
+      "index": 70
+    },
+    {
+      "id": "BT",
+      "index": 71
+    },
+    {
+      "id": "BU",
+      "index": 72
+    },
+    {
+      "id": "BV",
+      "index": 73
+    },
+    {
+      "id": "BW",
+      "index": 74
+    },
+    {
+      "id": "BX",
+      "index": 75
+    },
+    {
+      "id": "BY",
+      "index": 76
+    },
+    {
+      "id": "BZ",
+      "index": 77
+    },
+    {
+      "id": "CA",
+      "index": 78
+    },
+    {
+      "id": "CB",
+      "index": 79
+    },
+    {
+      "id": "CC",
+      "index": 80
+    },
+    {
+      "id": "CD",
+      "index": 81
+    },
+    {
+      "id": "CE",
+      "index": 82
+    },
+    {
+      "id": "CF",
+      "index": 83
+    },
+    {
+      "id": "CG",
+      "index": 84
+    },
+    {
+      "id": "CH",
+      "index": 85
+    },
+    {
+      "id": "CI",
+      "index": 86
+    },
+    {
+      "id": "CJ",
+      "index": 87
+    },
+    {
+      "id": "CK",
+      "index": 88
+    },
+    {
+      "id": "CL",
+      "index": 89
+    },
+    {
+      "id": "CM",
+      "index": 90
+    },
+    {
+      "id": "CN",
+      "index": 91
+    },
+    {
+      "id": "CO",
+      "index": 92
+    },
+    {
+      "id": "CP",
+      "index": 93
+    },
+    {
+      "id": "CQ",
+      "index": 94
+    },
+    {
+      "id": "CR",
+      "index": 95
+    },
+    {
+      "id": "CS",
+      "index": 96
+    },
+    {
+      "id": "CT",
+      "index": 97
+    },
+    {
+      "id": "CU",
+      "index": 98
+    },
+    {
+      "id": "CV",
+      "index": 99
+    }
+  ],
+  "choice_regex_samples": [
+    {
+      "expected_choice": "B",
+      "expected_why": "Best balance.",
+      "reply": "<why>Best balance.</why>\n```choice\nB\n```"
+    },
+    {
+      "expected_choice": "AA",
+      "expected_why": "",
+      "reply": "Noise\n```choice\n  AA \n```\n```choice\nZ\n```"
+    },
+    {
+      "expected_choice": null,
+      "expected_why": "",
+      "reply": "No fence at all"
+    }
+  ],
+  "schedules": [
+    {
+      "expected_P": 3,
+      "expected_R": 4,
+      "finals": [
+        "agg1"
+      ],
+      "k": 1,
+      "mode": "agg",
+      "rollouts": [
+        "base1",
+        "inv1",
+        "dom1",
+        "agg1"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "agg1"
+      ]
+    },
+    {
+      "expected_P": 6,
+      "expected_R": 8,
+      "finals": [
+        "agg1",
+        "agg2"
+      ],
+      "k": 2,
+      "mode": "agg",
+      "rollouts": [
+        "base1",
+        "base2",
+        "inv1",
+        "dom1",
+        "inv2",
+        "dom2",
+        "agg1",
+        "agg2"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "inv2",
+        "dom2",
+        "agg1",
+        "agg2"
+      ]
+    },
+    {
+      "expected_P": 9,
+      "expected_R": 12,
+      "finals": [
+        "agg1",
+        "agg2",
+        "agg3"
+      ],
+      "k": 3,
+      "mode": "agg",
+      "rollouts": [
+        "base1",
+        "base2",
+        "base3",
+        "inv1",
+        "dom1",
+        "inv2",
+        "dom2",
+        "inv3",
+        "dom3",
+        "agg1",
+        "agg2",
+        "agg3"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "inv2",
+        "dom2",
+        "inv3",
+        "dom3",
+        "agg1",
+        "agg2",
+        "agg3"
+      ]
+    },
+    {
+      "expected_P": 12,
+      "expected_R": 16,
+      "finals": [
+        "agg1",
+        "agg2",
+        "agg3",
+        "agg4"
+      ],
+      "k": 4,
+      "mode": "agg",
+      "rollouts": [
+        "base1",
+        "base2",
+        "base3",
+        "base4",
+        "inv1",
+        "dom1",
+        "inv2",
+        "dom2",
+        "inv3",
+        "dom3",
+        "inv4",
+        "dom4",
+        "agg1",
+        "agg2",
+        "agg3",
+        "agg4"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "inv2",
+        "dom2",
+        "inv3",
+        "dom3",
+        "inv4",
+        "dom4",
+        "agg1",
+        "agg2",
+        "agg3",
+        "agg4"
+      ]
+    },
+    {
+      "expected_P": 15,
+      "expected_R": 20,
+      "finals": [
+        "agg1",
+        "agg2",
+        "agg3",
+        "agg4",
+        "agg5"
+      ],
+      "k": 5,
+      "mode": "agg",
+      "rollouts": [
+        "base1",
+        "base2",
+        "base3",
+        "base4",
+        "base5",
+        "inv1",
+        "dom1",
+        "inv2",
+        "dom2",
+        "inv3",
+        "dom3",
+        "inv4",
+        "dom4",
+        "inv5",
+        "dom5",
+        "agg1",
+        "agg2",
+        "agg3",
+        "agg4",
+        "agg5"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "inv2",
+        "dom2",
+        "inv3",
+        "dom3",
+        "inv4",
+        "dom4",
+        "inv5",
+        "dom5",
+        "agg1",
+        "agg2",
+        "agg3",
+        "agg4",
+        "agg5"
+      ]
+    },
+    {
+      "expected_P": 3,
+      "expected_R": 4,
+      "finals": [
+        "c1"
+      ],
+      "k": 1,
+      "mode": "seq",
+      "rollouts": [
+        "base1",
+        "inv1",
+        "dom1",
+        "c1"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "c1"
+      ]
+    },
+    {
+      "expected_P": 6,
+      "expected_R": 8,
+      "finals": [
+        "c1",
+        "c2"
+      ],
+      "k": 2,
+      "mode": "seq",
+      "rollouts": [
+        "base1",
+        "base2",
+        "inv1",
+        "dom1",
+        "c1",
+        "inv2",
+        "dom2",
+        "c2"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "c1",
+        "inv2",
+        "dom2",
+        "c2"
+      ]
+    },
+    {
+      "expected_P": 9,
+      "expected_R": 12,
+      "finals": [
+        "c1",
+        "c2",
+        "c3"
+      ],
+      "k": 3,
+      "mode": "seq",
+      "rollouts": [
+        "base1",
+        "base2",
+        "base3",
+        "inv1",
+        "dom1",
+        "c1",
+        "inv2",
+        "dom2",
+        "c2",
+        "inv3",
+        "dom3",
+        "c3"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "c1",
+        "inv2",
+        "dom2",
+        "c2",
+        "inv3",
+        "dom3",
+        "c3"
+      ]
+    },
+    {
+      "expected_P": 12,
+      "expected_R": 16,
+      "finals": [
+        "c1",
+        "c2",
+        "c3",
+        "c4"
+      ],
+      "k": 4,
+      "mode": "seq",
+      "rollouts": [
+        "base1",
+        "base2",
+        "base3",
+        "base4",
+        "inv1",
+        "dom1",
+        "c1",
+        "inv2",
+        "dom2",
+        "c2",
+        "inv3",
+        "dom3",
+        "c3",
+        "inv4",
+        "dom4",
+        "c4"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "c1",
+        "inv2",
+        "dom2",
+        "c2",
+        "inv3",
+        "dom3",
+        "c3",
+        "inv4",
+        "dom4",
+        "c4"
+      ]
+    },
+    {
+      "expected_P": 15,
+      "expected_R": 20,
+      "finals": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5"
+      ],
+      "k": 5,
+      "mode": "seq",
+      "rollouts": [
+        "base1",
+        "base2",
+        "base3",
+        "base4",
+        "base5",
+        "inv1",
+        "dom1",
+        "c1",
+        "inv2",
+        "dom2",
+        "c2",
+        "inv3",
+        "dom3",
+        "c3",
+        "inv4",
+        "dom4",
+        "c4",
+        "inv5",
+        "dom5",
+        "c5"
+      ],
+      "sessions": [
+        "inv1",
+        "dom1",
+        "c1",
+        "inv2",
+        "dom2",
+        "c2",
+        "inv3",
+        "dom3",
+        "c3",
+        "inv4",
+        "dom4",
+        "c4",
+        "inv5",
+        "dom5",
+        "c5"
+      ]
+    }
+  ]
+}

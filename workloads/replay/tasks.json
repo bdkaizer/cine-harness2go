@@ -1,0 +1,72 @@
+{
+  "name": "cine-replay",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "cine-domain-cdg2-entities",
+      "domain": "wire-codecs",
+      "bundle": "bundles/cine-domain-cdg2.bundle",
+      "prompt_file": "prompts/cine-domain-cdg2.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/cine-domain-cdg2.test.patch",
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "cine-domain-up1-scene-json",
+      "domain": "wire-codecs",
+      "bundle": "bundles/cine-domain-up1.bundle",
+      "prompt_file": "prompts/cine-domain-up1.md",
+      "timeout_sec": 900,
+      "verify": {
+        "test_patch": "hidden_tests/cine-domain-up1.test.patch",
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-domain-phase2-sync-traj",
+      "domain": "domain-math",
+      "bundle": "bundles/cine-domain-phase2.bundle",
+      "prompt_file": "prompts/cine-domain-phase2.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/cine-domain-phase2.test.patch",
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-tools-gempack-defaults",
+      "domain": "cli-tools",
+      "bundle": "bundles/cine-tools-gempack.bundle",
+      "prompt_file": "prompts/cine-tools-gempack.md",
+      "timeout_sec": 900,
+      "verify": {
+        "test_patch": "hidden_tests/cine-tools-gempack.test.patch",
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "cine-tools-gemapply-merge-pack",
+      "domain": "cli-tools",
+      "bundle": "bundles/cine-tools-gemapply.bundle",
+      "prompt_file": "prompts/cine-tools-gemapply.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/cine-tools-gemapply.test.patch",
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

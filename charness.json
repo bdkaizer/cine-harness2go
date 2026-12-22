@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "runtime": {
+    "runs_dir": "./runs",
+    "agy_sandbox": false,
+    "max_concurrency": 2,
+    "go_proxy_off": true,
+    "base_harness": "./harnesses/cine-base",
+    "models": {
+      "solver": "gemini-helium-medium",
+      "proposer": "gemini-4-neon-high",
+      "selector": "gemini-4-neon-high"
+    }
+  },
+  "suites": {
+    "cine-replay": {
+      "description": "Suite A: time-travel replay tasks from cine-domain and cine-tools with judge-only hidden tests",
+      "manifest": "./workloads/replay/tasks.json",
+      "base_harness": "./harnesses/cine-base",
+      "k": 1,
+      "modes": [
+        "parallel"
+      ],
+      "workers": 2,
+      "tag": "helium",
+      "split": "all",
+      "go_proxy_off": true
+    },
+    "cine-fx": {
+      "description": "Suite B: greenfield cine-fx Go packages built offline against cine-domain@v0.3.2",
+      "manifest": "./workloads/cine-fx/tasks.json",
+      "issues": "./workloads/cine-fx/issues.json",
+      "repo": "../cine-fx",
+      "branch_prefix": "feat",
+      "base_harness": "./harnesses/cine-base",
+      "k": 1,
+      "modes": [
+        "parallel"
+      ],
+      "workers": 2,
+      "tag": "helium",
+      "split": "all",
+      "go_proxy_off": true
+    }
+  },
+  "verify": {
+    "race": true,
+    "vet": true,
+    "lint": false,
+    "ci_script": true,
+    "collect_coverage": true,
+    "timeout_sec": 300
+  },
+  "work": {
+    "mode": "fast",
+    "k": 1,
+    "recursion_mode": "parallel",
+    "workers": 2,
+    "require_verified": true,
+    "delivery": {
+      "gem_apply": false,
+      "no_push": true
+    }
+  },
+  "eval": {
+    "output_dir": "./runs/evals",
+    "min_coverage_pct": 85,
+    "max_score_regression_pct": 0.5
+  },
+  "promote": {
+    "target_harness": "./harnesses/cine-base",
+    "mode": "direct",
+    "curator_model": "gemini-4-neon-high",
+    "min_score_frac": 0.95,
+    "require_ci_pass": true,
+    "allowed_verdicts": [
+      "helped"
+    ],
+    "min_confidence": "medium",
+    "always_on_budget_bytes": 22000,
+    "exclude_paths": [
+      "*/README.md",
+      "README.md"
+    ]
+  },
+  "web": {
+    "addr": "127.0.0.1:8787"
+  }
+}

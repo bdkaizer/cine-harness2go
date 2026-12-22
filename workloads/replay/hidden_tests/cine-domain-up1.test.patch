@@ -1,0 +1,285 @@
+diff --git a/pkg/cine/fuzz_test.go b/pkg/cine/fuzz_test.go
+index 1d4134a..192d9f1 100644
+--- a/pkg/cine/fuzz_test.go
++++ b/pkg/cine/fuzz_test.go
+@@ -50,6 +50,7 @@ func FuzzIdentifierGrammar(f *testing.F) {
+ }
+ 
+ func FuzzCDG2JSONCodecsAndSchemas(f *testing.F) {
++	sceneSchema := loadSchema(f, "scene.schema.json")
+ 	productionSchema := loadSchema(f, "production.schema.json")
+ 	takeSchema := loadSchema(f, "take.schema.json")
+ 	lensSchema := loadSchema(f, "lens_profile.schema.json")
+@@ -69,6 +70,8 @@ func FuzzCDG2JSONCodecsAndSchemas(f *testing.F) {
+ 		`{"id":"fe_24_70","name":"24-70mm","min_focal_mm":24,"max_focal_mm":70,"min_aperture_tenths":28}`,
+ 		`{"id":"fe_24_70","min_focal_mm":24,"max_focal_mm":70,"min_aperture_tenths":0}`,
+ 		`{"scene_id":"sc_1","shots":[]}`,
++		`{"id":"sc_1","name":"Main","stage_space":{"name":"Stage A"}}`,
++		`{"id":"sc_1","name":"Main","stage_space":null}`,
+ 	} {
+ 		f.Add([]byte(seed))
+ 	}
+@@ -146,5 +149,25 @@ func FuzzCDG2JSONCodecsAndSchemas(f *testing.F) {
+ 				}
+ 			}
+ 		}
++
++		var sc cine.Scene
++		if err := json.Unmarshal(data, &sc); err == nil {
++			if err := sc.Validate(); err == nil {
++				encoded, mErr := json.Marshal(sc)
++				if mErr != nil {
++					t.Fatalf("json.Marshal(valid Scene) failed: %v", mErr)
++				}
++				if err := validateJSONAgainstSchema(sceneSchema, sceneSchema, "$", decodeRawJSON(t, encoded)); err != nil {
++					t.Fatalf("marshaled valid Scene failed scene.schema.json: %v\nJSON: %s", err, string(encoded))
++				}
++				var roundTrip cine.Scene
++				if err := json.Unmarshal(encoded, &roundTrip); err != nil {
++					t.Fatalf("round-trip Unmarshal(Scene) failed: %v", err)
++				}
++				if err := roundTrip.Validate(); err != nil {
++					t.Fatalf("round-trip Scene.Validate() failed: %v", err)
++				}
++			}
++		}
+ 	})
+ }
+diff --git a/pkg/cine/scene_json_test.go b/pkg/cine/scene_json_test.go
+new file mode 100644
+index 0000000..afc7b09
+--- /dev/null
++++ b/pkg/cine/scene_json_test.go
+@@ -0,0 +1,232 @@
++package cine_test
++
++import (
++	"encoding/json"
++	"errors"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++)
++
++func TestSceneUnmarshalJSONStrictParity(t *testing.T) {
++	t.Parallel()
++
++	for _, tc := range []struct {
++		name    string
++		raw     string
++		wantErr error
++	}{
++		{
++			name: "unknown top-level property rejected via standard json.Unmarshal",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{},"extra":true}`,
++		},
++		{
++			name: "unknown nested stage_space property rejected",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main","unknown":1}}`,
++		},
++		{
++			name:    "missing id rejected",
++			raw:     `{"name":"Stage","stage_space":{}}`,
++			wantErr: cine.ErrEmptySceneID,
++		},
++		{
++			name:    "null id rejected",
++			raw:     `{"id":null,"name":"Stage","stage_space":{}}`,
++			wantErr: cine.ErrEmptySceneID,
++		},
++		{
++			name: "non-string id rejected",
++			raw:  `{"id":42,"name":"Stage","stage_space":{}}`,
++		},
++		{
++			name:    "missing name rejected",
++			raw:     `{"id":"s1","stage_space":{}}`,
++			wantErr: cine.ErrEmptySceneName,
++		},
++		{
++			name:    "null name rejected",
++			raw:     `{"id":"s1","name":null,"stage_space":{}}`,
++			wantErr: cine.ErrEmptySceneName,
++		},
++		{
++			name: "non-string name rejected",
++			raw:  `{"id":"s1","name":42,"stage_space":{}}`,
++		},
++		{
++			name:    "missing stage_space rejected",
++			raw:     `{"id":"s1","name":"Stage"}`,
++			wantErr: cine.ErrMissingStageSpace,
++		},
++		{
++			name:    "null stage_space rejected",
++			raw:     `{"id":"s1","name":"Stage","stage_space":null}`,
++			wantErr: cine.ErrMissingStageSpace,
++		},
++		{
++			name: "non-object stage_space rejected",
++			raw:  `{"id":"s1","name":"Stage","stage_space":[]}`,
++		},
++		{
++			name: "null ensemble rejected",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{},"ensemble":null}`,
++		},
++		{
++			name: "null look_profile rejected",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{},"look_profile":null}`,
++		},
++		{
++			name: "null spots rejected",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{},"spots":null}`,
++		},
++		{
++			name: "null subjects rejected",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{},"subjects":null}`,
++		},
++		{
++			name: "null shots rejected",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{},"shots":null}`,
++		},
++		{
++			name: "null parallel_pairs rejected",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{},"parallel_pairs":null}`,
++		},
++		{
++			name: "null cues rejected",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{},"cues":null}`,
++		},
++		{
++			name: "top-level null rejected even on pre-populated receiver",
++			raw:  `null`,
++		},
++		{
++			name: "top-level array rejected",
++			raw:  `[]`,
++		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			reused := cine.Scene{ID: "prev_scene", Name: "Previous", Space: cine.StageSpace{Name: "Prev"}}
++			err := json.Unmarshal([]byte(tc.raw), &reused)
++			if err == nil {
++				t.Fatalf("json.Unmarshal(%s) = nil, want error", tc.raw)
++			}
++			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
++				t.Fatalf("json.Unmarshal(%s) = %v, want %v", tc.raw, err, tc.wantErr)
++			}
++			if reused.ID != "prev_scene" || reused.Name != "Previous" || reused.Space.Name != "Prev" {
++				t.Fatalf("failed Unmarshal mutated receiver: %+v", reused)
++			}
++		})
++	}
++
++	t.Run("direct UnmarshalJSON rejects trailing JSON values", func(t *testing.T) {
++		t.Parallel()
++		var sc cine.Scene
++		if err := sc.UnmarshalJSON([]byte(`{"id":"s1","name":"Stage","stage_space":{}} {"id":"s2"}`)); err == nil {
++			t.Fatal("Scene.UnmarshalJSON accepted trailing JSON object")
++		}
++	})
++
++	t.Run("embedded Production rejects null scene element or scene missing stage_space", func(t *testing.T) {
++		t.Parallel()
++		for _, raw := range []string{
++			`{"id":"prod_1","name":"Show","scenes":[null]}`,
++			`{"id":"prod_1","name":"Show","scenes":[{"id":"s1","name":"Stage"}]}`,
++			`{"id":"prod_1","name":"Show","scenes":[{"id":"s1","name":"Stage","stage_space":{},"extra":1}]}`,
++		} {
++			var pr cine.Production
++			if err := json.Unmarshal([]byte(raw), &pr); err == nil {
++				t.Fatalf("Production.UnmarshalJSON(%s) = nil, want error", raw)
++			}
++		}
++	})
++
++	t.Run("valid minimal and populated scenes round-trip cleanly", func(t *testing.T) {
++		t.Parallel()
++		var minScene cine.Scene
++		if err := json.Unmarshal([]byte(`{"id":"sc_min","name":"Minimal","stage_space":{}}`), &minScene); err != nil {
++			t.Fatalf("Unmarshal minimal Scene failed: %v", err)
++		}
++		if err := minScene.Validate(); err != nil {
++			t.Fatalf("minimal Scene.Validate() failed: %v", err)
++		}
++
++		fullRaw := `{"id":"sc_full","name":"Full","stage_space":{"name":"Stage A"},"ensemble":{"slots":[{"id":"cam_a"}]},"look_profile":{"white_balance_kelvin":5600},"spots":[{"id":"sp_1","position":{"x_mm":0,"y_mm":0,"z_mm":0}}],"subjects":[{"id":"sub_1","name":"Host"}],"shots":[{"id":"sh_1","role":"RoleMasterWide","slot_id":"cam_a","subject_id":"sub_1"}],"parallel_pairs":[{"live_shot_spec":{"id":"sh_live","role":"RoleHeroFollow"},"anim_shot_spec":{"id":"sh_anim","role":"RoleHeroFollow"}}],"cues":[{"id":"cue_1","name":"Go","shot_id":"sh_1"}]}`
++		var fullScene cine.Scene
++		if err := json.Unmarshal([]byte(fullRaw), &fullScene); err != nil {
++			t.Fatalf("Unmarshal full Scene failed: %v", err)
++		}
++		if err := fullScene.Validate(); err != nil {
++			t.Fatalf("full Scene.Validate() failed: %v", err)
++		}
++		if len(fullScene.Spots) != 1 || len(fullScene.Subjects) != 1 || len(fullScene.Shots) != 1 || len(fullScene.ParallelPairs) != 1 || len(fullScene.Cues) != 1 {
++			t.Fatalf("full Scene decoded incomplete slices: %+v", fullScene)
++		}
++	})
++}
++
++func TestSceneUnmarshalJSONSchemaLockstep(t *testing.T) {
++	t.Parallel()
++	sceneSchema := loadSchema(t, "scene.schema.json")
++
++	for _, tc := range []struct {
++		name string
++		raw  string
++	}{
++		{
++			name: "unknown top-level property",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main"},"extra":1}`,
++		},
++		{
++			name: "unknown nested stage_space property",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main","extra":1}}`,
++		},
++		{
++			name: "missing required stage_space",
++			raw:  `{"id":"s1","name":"Stage"}`,
++		},
++		{
++			name: "explicit null stage_space",
++			raw:  `{"id":"s1","name":"Stage","stage_space":null}`,
++		},
++		{
++			name: "explicit null ensemble",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main"},"ensemble":null}`,
++		},
++		{
++			name: "explicit null look_profile",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main"},"look_profile":null}`,
++		},
++		{
++			name: "explicit null spots",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main"},"spots":null}`,
++		},
++		{
++			name: "explicit null subjects",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main"},"subjects":null}`,
++		},
++		{
++			name: "explicit null shots",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main"},"shots":null}`,
++		},
++		{
++			name: "explicit null parallel_pairs",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main"},"parallel_pairs":null}`,
++		},
++		{
++			name: "explicit null cues",
++			raw:  `{"id":"s1","name":"Stage","stage_space":{"name":"Main"},"cues":null}`,
++		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			if err := validateJSONAgainstSchema(sceneSchema, sceneSchema, "$", decodeRawJSON(t, []byte(tc.raw))); err == nil {
++				t.Fatalf("expected scene.schema.json to reject payload: %s", tc.raw)
++			}
++			var sc cine.Scene
++			if err := json.Unmarshal([]byte(tc.raw), &sc); err == nil {
++				t.Fatalf("expected plain json.Unmarshal into cine.Scene to reject payload: %s", tc.raw)
++			}
++		})
++	}
++}

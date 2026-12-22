@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>charness2go — Harness² Configuration &amp; Management</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">cH²</div>
+        <div>
+          <div class="brand-title">charness2go</div>
+          <div class="brand-sub">Run · Judge · Eval · Promote</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav">
+        <button class="nav-item active" data-view="pipeline">
+          <span class="nav-dot"></span>Pipeline &amp; Jobs
+        </button>
+        <button class="nav-item" data-view="config">
+          <span class="nav-dot"></span>Config &amp; Suites
+        </button>
+        <button class="nav-item" data-view="eval">
+          <span class="nav-dot"></span>Runs &amp; Eval Compare
+        </button>
+        <button class="nav-item" data-view="promote">
+          <span class="nav-dot"></span>Lessons &amp; Promote
+        </button>
+        <button class="nav-item" data-view="harnesses">
+          <span class="nav-dot"></span>Harnesses
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="sidebar-meta" class="mono muted small">Loading…</div>
+        <button id="btn-refresh-all" class="btn btn-ghost btn-sm" style="margin-top:8px;width:100%">Refresh Data</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="view-title">Pipeline &amp; Jobs</h1>
+          <div id="view-subtitle" class="muted small">Configure, run, judge, evaluate, and promote lessons</div>
+        </div>
+        <div class="topbar-actions">
+          <span id="model-badge" class="pill mono"></span>
+          <span id="active-jobs-badge" class="pill">0 active</span>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- VIEW 1: PIPELINE & JOBS -->
+      <section class="view active" id="view-pipeline">
+        <div class="kpi-grid" id="overview-kpis"></div>
+
+        <div class="split-2">
+          <div class="card">
+            <div class="card-header">
+              <h2>Launch Workflow Job</h2>
+              <span class="muted small">Streams milestones via SSE</span>
+            </div>
+            <div class="form-grid">
+              <label>
+                <span>Action</span>
+                <select id="job-kind">
+                  <option value="pipeline">pipeline (end-to-end)</option>
+                  <option value="work">work (fast / refine)</option>
+                  <option value="run">run (Harness² sweep)</option>
+                  <option value="judge">judge (post-hoc verify)</option>
+                  <option value="check">check (verify readiness)</option>
+                </select>
+              </label>
+              <label>
+                <span>Suite</span>
+                <select id="job-suite"></select>
+              </label>
+              <label id="wrap-job-stages" class="stages-picker-wrap">
+                <span>Pipeline Stages</span>
+                <button type="button" id="stages-picker-btn" class="picker-trigger">
+                  <span id="stages-picker-summary" class="mono small">check → run → judge → eval → promote</span>
+                  <span class="picker-caret">▾</span>
+                </button>
+                <div id="stages-popup" class="picker-popup hidden">
+                  <div class="picker-popup-header">
+                    <strong>Select Pipeline Stages</strong>
+                    <div class="picker-presets">
+                      <button type="button" class="btn btn-ghost btn-sm" data-stage-preset="check,run,judge,eval,promote">Full Sweep</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-stage-preset="check,work,judge,eval">Fast Work</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-stage-preset="judge,eval,promote">Post-Hoc</button>
+                    </div>
+                  </div>
+                  <div id="stages-checklist" class="picker-checklist">
+                    <label class="picker-option"><input type="checkbox" value="check" checked /><span><strong>check</strong> — verify harness &amp; bundles</span></label>
+                    <label class="picker-option"><input type="checkbox" value="run" checked /><span><strong>run</strong> — Harness² refinement sweep</span></label>
+                    <label class="picker-option"><input type="checkbox" value="work" /><span><strong>work</strong> — daily-driver fast/refine batch</span></label>
+                    <label class="picker-option"><input type="checkbox" value="judge" checked /><span><strong>judge</strong> — post-hoc tests, vet, CI, cov%</span></label>
+                    <label class="picker-option"><input type="checkbox" value="eval" checked /><span><strong>eval</strong> — compare runs &amp; extract lessons</span></label>
+                    <label class="picker-option"><input type="checkbox" value="promote" checked /><span><strong>promote</strong> — stage lessons to base harness</span></label>
+                    <label class="picker-option"><input type="checkbox" value="verify-fast" /><span><strong>verify-fast</strong> — post-promotion fast re-check</span></label>
+                  </div>
+                  <div class="picker-popup-footer">
+                    <span id="stages-count-label" class="muted small">5 stages selected</span>
+                    <button type="button" id="btn-stages-done" class="btn btn-primary btn-sm">Done</button>
+                  </div>
+                </div>
+              </label>
+              <label>
+                <span>Tag (optional)</span>
+                <input id="job-tag" type="text" placeholder="e.g. helium" />
+              </label>
+              <label>
+                <span>Work Dir (for work / judge --work-dir)</span>
+                <input id="job-workdir" type="text" placeholder="optional path" />
+              </label>
+              <label>
+                <span>Workers</span>
+                <input id="job-workers" type="number" min="1" value="2" />
+              </label>
+            </div>
+            <div class="checkbox-row">
+              <label class="inline-check"><input id="job-offline" type="checkbox" /> <span>--offline</span></label>
+              <label class="inline-check"><input id="job-dryrun" type="checkbox" /> <span>--dry-run</span></label>
+              <label class="inline-check"><input id="job-bases" type="checkbox" /> <span>--bases</span></label>
+              <label class="inline-check"><input id="job-autoapply" type="checkbox" /> <span>--auto-apply</span></label>
+            </div>
+            <div class="btn-row">
+              <button id="btn-launch-job" class="btn btn-primary">Launch Job</button>
+              <button id="btn-quick-check" class="btn btn-secondary">Quick Check (--offline)</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Job History</h2>
+              <button id="btn-reload-jobs" class="btn btn-ghost btn-sm">Reload</button>
+            </div>
+            <div id="jobs-list" class="scroll-list"></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-header">
+            <h2 id="job-log-title">Live Job Console</h2>
+            <div class="btn-row" style="margin:0">
+              <span id="job-log-status" class="pill">idle</span>
+              <button id="btn-cancel-job" class="btn btn-danger btn-sm hidden">Cancel Job</button>
+            </div>
+          </div>
+          <pre id="job-log-output" class="console">Select or launch a job to stream output…</pre>
+        </div>
+      </section>
+
+      <!-- VIEW 2: CONFIG & SUITES -->
+      <section class="view" id="view-config">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Project Configuration (<span id="cfg-path-label" class="mono">charness.json</span>)</h2>
+              <div class="muted small">Versioned JSON defaults layered under CLI flags and HARNESS2_* env vars</div>
+            </div>
+            <div class="btn-row" style="margin:0">
+              <button id="btn-cfg-tab-form" class="btn btn-sm btn-secondary">Form</button>
+              <button id="btn-cfg-tab-json" class="btn btn-sm btn-ghost">Raw JSON</button>
+              <button id="btn-cfg-validate" class="btn btn-sm btn-secondary">Validate</button>
+              <button id="btn-cfg-save" class="btn btn-sm btn-primary">Save charness.json</button>
+            </div>
+          </div>
+
+          <div id="cfg-validation-banner" class="banner hidden"></div>
+
+          <div id="cfg-form-pane">
+            <div class="section-label">Runtime &amp; Models</div>
+            <div class="form-grid-3">
+              <label><span>Runs Dir</span><input id="cfg-runs-dir" type="text" /></label>
+              <label><span>Base Harness</span><input id="cfg-base-harness" type="text" /></label>
+              <label><span>Max Concurrency</span><input id="cfg-max-conc" type="number" min="1" /></label>
+              <label><span>Solver Model</span><input id="cfg-model-solver" type="text" /></label>
+              <label><span>Proposer Model</span><input id="cfg-model-proposer" type="text" /></label>
+              <label><span>Selector Model</span><input id="cfg-model-selector" type="text" /></label>
+            </div>
+            <div class="checkbox-row">
+              <label class="inline-check"><input id="cfg-goproxy-off" type="checkbox" /> <span>GOPROXY=off</span></label>
+              <label class="inline-check"><input id="cfg-agy-sandbox" type="checkbox" /> <span>agy --sandbox</span></label>
+            </div>
+
+            <div class="section-label">Verification &amp; Eval Guardrails</div>
+            <div class="form-grid-3">
+              <label><span>Verify Timeout (s)</span><input id="cfg-verify-timeout" type="number" min="1" /></label>
+              <label><span>Min Coverage (%)</span><input id="cfg-eval-mincov" type="number" min="0" max="100" step="0.5" /></label>
+              <label><span>Max Score Regression (%)</span><input id="cfg-eval-maxreg" type="number" min="0" max="100" step="0.1" /></label>
+            </div>
+            <div class="checkbox-row">
+              <label class="inline-check"><input id="cfg-verify-race" type="checkbox" /> <span>-race</span></label>
+              <label class="inline-check"><input id="cfg-verify-vet" type="checkbox" /> <span>go vet</span></label>
+              <label class="inline-check"><input id="cfg-verify-lint" type="checkbox" /> <span>golangci-lint</span></label>
+              <label class="inline-check"><input id="cfg-verify-ci" type="checkbox" /> <span>scripts/ci.sh</span></label>
+              <label class="inline-check"><input id="cfg-verify-cov" type="checkbox" /> <span>collect coverage</span></label>
+            </div>
+
+            <div class="section-label">Work &amp; Delivery (gem-apply)</div>
+            <div class="form-grid-3">
+              <label>
+                <span>Work Mode</span>
+                <select id="cfg-work-mode"><option value="fast">fast</option><option value="refine">refine</option></select>
+              </label>
+              <label><span>Default Workers</span><input id="cfg-work-workers" type="number" min="1" /></label>
+              <label><span>Export Gem Out Dir</span><input id="cfg-deliv-out" type="text" placeholder="optional" /></label>
+            </div>
+            <div class="checkbox-row">
+              <label class="inline-check"><input id="cfg-work-reqver" type="checkbox" /> <span>require_verified</span></label>
+              <label class="inline-check"><input id="cfg-deliv-apply" type="checkbox" /> <span>gem_apply</span></label>
+              <label class="inline-check"><input id="cfg-deliv-nopush" type="checkbox" /> <span>no_push</span></label>
+              <label class="inline-check"><input id="cfg-deliv-merge" type="checkbox" /> <span>merge</span></label>
+              <label class="inline-check"><input id="cfg-deliv-pack" type="checkbox" /> <span>pack</span></label>
+            </div>
+
+            <div class="section-label">Lesson Promotion Policy</div>
+            <div class="form-grid-3">
+              <label><span>Target Harness</span><input id="cfg-promo-target" type="text" /></label>
+              <label>
+                <span>Default Mode</span>
+                <select id="cfg-promo-mode"><option value="direct">direct (deterministic)</option><option value="curator">curator (AI synthesis)</option></select>
+              </label>
+              <label><span>Curator Model</span><input id="cfg-promo-curator" type="text" /></label>
+              <label><span>Min Score Frac (0–1)</span><input id="cfg-promo-minscore" type="number" min="0" max="1" step="0.01" /></label>
+              <label>
+                <span>Min Confidence</span>
+                <select id="cfg-promo-minconf"><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select>
+              </label>
+              <label><span>Always-On Budget (bytes)</span><input id="cfg-promo-budget" type="number" min="1" max="24000" /></label>
+            </div>
+            <div class="checkbox-row">
+              <label class="inline-check"><input id="cfg-promo-reqci" type="checkbox" /> <span>require_ci_pass</span></label>
+            </div>
+          </div>
+
+          <div id="cfg-json-pane" class="hidden">
+            <textarea id="cfg-json-editor" class="code-editor" rows="24" spellcheck="false"></textarea>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-header">
+            <h2>Configured Suites</h2>
+            <span class="muted small">Inspect tasks, prompts, and verify bundles</span>
+          </div>
+          <div id="suites-container"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: RUNS & EVAL COMPARE -->
+      <section class="view" id="view-eval">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Discovered Runs &amp; Work Batches</h2>
+              <div class="muted small">Check 2 or more runs to generate a side-by-side comparison matrix</div>
+            </div>
+            <div class="btn-row" style="margin:0">
+              <label class="inline-check"><input id="eval-save-toggle" type="checkbox" checked /> <span>Save report</span></label>
+              <button id="btn-compare-runs" class="btn btn-primary btn-sm">Compare Selected</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:32px"></th>
+                  <th>ID</th>
+                  <th>Kind</th>
+                  <th>Mode</th>
+                  <th>Model</th>
+                  <th>Graded</th>
+                  <th>Mean Score</th>
+                  <th>Duration</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="runs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="eval-result-card" class="card hidden" style="margin-top:16px">
+          <div class="card-header">
+            <h2 id="eval-result-title">Comparison Matrix</h2>
+            <div class="btn-row" style="margin:0">
+              <button id="btn-copy-eval-md" class="btn btn-secondary btn-sm">Copy Markdown</button>
+            </div>
+          </div>
+          <div id="eval-regressions"></div>
+          <div id="eval-matrix-wrap" class="table-wrap"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-header">
+            <h2>Saved Eval Reports</h2>
+          </div>
+          <div id="saved-evals-list"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: LESSONS & PROMOTE -->
+      <section class="view" id="view-promote">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Learned Library Lessons</h2>
+              <div class="muted small">Extracted from EXPERIENCE.md &amp; joined with post-hoc judge scores</div>
+            </div>
+            <div class="btn-row" style="margin:0">
+              <label class="inline-check"><input id="promo-include-confounded" type="checkbox" /> <span>Include confounded</span></label>
+              <label class="inline-check"><input id="promo-show-dismissed" type="checkbox" /> <span>Show dismissed</span></label>
+              <button id="btn-stage-direct" class="btn btn-primary btn-sm">Stage Direct</button>
+              <button id="btn-stage-curator" class="btn btn-secondary btn-sm">Stage AI Curator</button>
+            </div>
+          </div>
+          <div id="lessons-container"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-header">
+            <div>
+              <h2>Prune / Remove Unwanted Rules</h2>
+              <div class="muted small">Remove obsolete rule lines or whole skills/scripts via a validated, reversible removal proposal</div>
+            </div>
+            <div class="btn-row" style="margin:0">
+              <button id="btn-prune-tab-lines" class="btn btn-sm btn-secondary">Rule Lines</button>
+              <button id="btn-prune-tab-files" class="btn btn-sm btn-ghost">Harness Files</button>
+              <span id="prune-selected-badge" class="pill">0 selected</span>
+              <button id="btn-stage-prune" class="btn btn-danger btn-sm">Stage Removal</button>
+            </div>
+          </div>
+          <div id="prune-lines-pane">
+            <div class="form-grid" style="margin-bottom:10px">
+              <label>
+                <span>Inspect Target Harness File</span>
+                <select id="prune-file-select"></select>
+              </label>
+              <label>
+                <span>Removal Rationale (optional)</span>
+                <input id="prune-rationale" type="text" placeholder="e.g. Remove obsolete nolint guidance" />
+              </label>
+            </div>
+            <div id="prune-lines-list" class="rule-lines-list"></div>
+          </div>
+          <div id="prune-files-pane" class="hidden">
+            <div class="muted small" style="margin-bottom:8px">Select non-always-on files (skills, subagents, scripts) to remove from target harness:</div>
+            <div id="prune-files-list" class="scroll-list"></div>
+          </div>
+        </div>
+
+        <div class="split-2" style="margin-top:16px">
+          <div class="card">
+            <div class="card-header">
+              <h2>Staged &amp; Past Promotions</h2>
+              <button id="btn-reload-promos" class="btn btn-ghost btn-sm">Reload</button>
+            </div>
+            <div id="promotions-list" class="scroll-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 id="promo-detail-title">Promotion Inspector</h2>
+              <div class="btn-row" style="margin:0">
+                <button id="btn-apply-promo" class="btn btn-primary btn-sm hidden">Apply to Base Harness</button>
+                <button id="btn-rollback-promo" class="btn btn-danger btn-sm hidden">Rollback</button>
+              </div>
+            </div>
+            <div id="promo-detail-body" class="muted small">Select or stage a promotion to inspect diffs, Always-On budget, and validation results.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: HARNESSES -->
+      <section class="view" id="view-harnesses">
+        <div class="split-sidebar">
+          <div class="card">
+            <div class="card-header">
+              <h2>Base Harnesses</h2>
+            </div>
+            <div id="harnesses-selector"></div>
+            <div class="section-label" style="margin-top:14px">Files</div>
+            <div id="harness-files-list" class="file-tree"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 id="harness-editor-title">Select a harness file</h2>
+                <div id="harness-budget-meta" class="muted small mono"></div>
+              </div>
+              <div class="btn-row" style="margin:0">
+                <button id="btn-validate-harness" class="btn btn-secondary btn-sm">Validate Harness</button>
+                <button id="btn-delete-harness-file" class="btn btn-danger btn-sm hidden">Delete File</button>
+                <button id="btn-save-harness-file" class="btn btn-primary btn-sm">Save File</button>
+              </div>
+            </div>
+            <div class="budget-bar-wrap">
+              <div id="harness-budget-bar" class="budget-bar"></div>
+            </div>
+            <div id="harness-val-banner" class="banner hidden"></div>
+            <textarea id="harness-file-editor" class="code-editor" rows="24" spellcheck="false" placeholder="Select a file on the left to inspect or edit…"></textarea>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL FOR PATCH / PROMPT PREVIEW -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="card-header">
+        <h2 id="modal-title">Preview</h2>
+        <button id="btn-close-modal" class="btn btn-ghost btn-sm">Close</button>
+      </div>
+      <pre id="modal-body" class="diff-view"></pre>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
