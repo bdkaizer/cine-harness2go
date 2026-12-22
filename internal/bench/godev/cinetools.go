@@ -1,0 +1,362 @@
+package godev
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/bdkaizer/cine-harness2go/internal/fsx"
+	"github.com/bdkaizer/cine-harness2go/internal/procx"
+)
+
+const gemTimestampLayout = "20060102-150405Z"
+
+var rxGemUnsafeSlug = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// GemMetadata mirrors `cine-tools/internal/patchpkg.Metadata` (`<stem>.meta.json`)
+// so exported patches drop straight into `gem-apply` (`~/gdrive/gem/git/out`).
+type GemMetadata struct {
+	Version      int       `json:"version"`
+	Repo         string    `json:"repo"`
+	Branch       string    `json:"branch,omitempty"`
+	BaseSHA      string    `json:"base_sha,omitempty"`
+	PRTitle      string    `json:"pr_title,omitempty"`
+	PRBody       string    `json:"pr_body,omitempty"`
+	CIPassed     bool      `json:"ci_passed"`
+	CreatedAtUTC time.Time `json:"created_at_utc,omitempty"`
+}
+
+// GemExportOptions configures exporting a finished rollout to a `gem-apply`
+// inbox directory (`<repo>__<YYYYMMDD-HHMMSSZ>__<sha7>__<slug>.patch` + `.meta.json`).
+type GemExportOptions struct {
+	OutDir          string
+	RepoName        string
+	Branch          string
+	BaseSHA         string
+	FormatPatchPath string
+	PRTitle         string
+	PRBody          string
+	CIPassed        bool
+	Timestamp       time.Time // 0 defaults to time.Now().UTC()
+}
+
+// ExportGemPatch writes a `gem-apply`-compatible `.meta.json` sidecar and
+// mailbox `.patch` package into `opts.OutDir` atomically (sidecar first, then
+// `.patch`), returning `(patchPath, metaPath, nil)`.
+func ExportGemPatch(opts GemExportOptions) (string, string, error) {
+	if strings.TrimSpace(opts.OutDir) == "" {
+		return "", "", errors.New("godev gem-export: out_dir is required")
+	}
+	repo := strings.TrimSpace(opts.RepoName)
+	if repo == "" {
+		return "", "", errors.New("godev gem-export: repo_name is required")
+	}
+	if strings.ContainsAny(repo, `/\`) || strings.Contains(repo, "..") {
+		return "", "", fmt.Errorf("godev gem-export: invalid repo name %q", repo)
+	}
+	sha := strings.ToLower(strings.TrimSpace(opts.BaseSHA))
+	if len(sha) < 7 {
+		return "", "", fmt.Errorf("godev gem-export: base_sha %q must be at least 7 hex chars", opts.BaseSHA)
+	}
+	shortSHA := sha
+	if len(shortSHA) > 7 {
+		shortSHA = shortSHA[:7]
+	}
+	branch := strings.TrimSpace(opts.Branch)
+	if branch == "" {
+		branch = "worker/patch"
+	}
+	slug := formatGemBranchSlug(branch)
+
+	patchRaw, err := os.ReadFile(opts.FormatPatchPath)
+	if err != nil {
+		return "", "", fmt.Errorf("godev gem-export: read format.patch %s: %w", opts.FormatPatchPath, err)
+	}
+	if len(strings.TrimSpace(string(patchRaw))) == 0 {
+		return "", "", errors.New("godev gem-export: format.patch is empty")
+	}
+
+	ts := opts.Timestamp.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	stem := fmt.Sprintf("%s__%s__%s__%s", repo, ts.Format(gemTimestampLayout), shortSHA, slug)
+	patchPath := filepath.Join(opts.OutDir, stem+".patch")
+	metaPath := filepath.Join(opts.OutDir, stem+".meta.json")
+
+	meta := GemMetadata{
+		Version:      1,
+		Repo:         repo,
+		Branch:       branch,
+		BaseSHA:      sha,
+		PRTitle:      strings.TrimSpace(opts.PRTitle),
+		PRBody:       strings.TrimSpace(opts.PRBody),
+		CIPassed:     opts.CIPassed,
+		CreatedAtUTC: ts,
+	}
+	metaBytes, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return "", "", err
+	}
+	// Write sidecar before `.patch` so any directory watcher sees complete metadata.
+	if err := fsx.AtomicWrite(metaPath, append(metaBytes, '\n'), 0o644); err != nil {
+		return "", "", err
+	}
+	if err := fsx.AtomicWrite(patchPath, patchRaw, 0o644); err != nil {
+		_ = os.Remove(metaPath)
+		return "", "", err
+	}
+	return patchPath, metaPath, nil
+}
+
+func formatGemBranchSlug(branch string) string {
+	s := strings.TrimPrefix(strings.TrimSpace(branch), "refs/heads/")
+	s = strings.ReplaceAll(s, "/", "-")
+	s = rxGemUnsafeSlug.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-._")
+	if s == "" {
+		return "patch"
+	}
+	if len(s) > 100 {
+		s = strings.TrimRight(s[:100], "-._")
+	}
+	return s
+}
+
+type gemPackManifest struct {
+	Repos []struct {
+		Name       string `json:"name"`
+		BundleFile string `json:"bundle_file"`
+		HeadSHA    string `json:"head_sha"`
+	} `json:"repos"`
+}
+
+// ExtractBundleFromWorkspaceTar extracts `<repoName>.bundle` from a `gem-pack`
+// rolling workspace archive (`cine-workspace.tar.gz`) atomically into destBundle
+// and returns the repo's recorded HeadSHA (if present in `manifest.json`).
+func ExtractBundleFromWorkspaceTar(tarGzPath, repoName, destBundle string) (string, error) {
+	if strings.TrimSpace(tarGzPath) == "" || strings.TrimSpace(repoName) == "" {
+		return "", errors.New("godev: workspace tar path and repo name are required")
+	}
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return "", fmt.Errorf("godev: open workspace archive %s: %w", tarGzPath, err)
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return "", fmt.Errorf("godev: gzip open %s: %w", tarGzPath, err)
+	}
+	defer func() {
+		_ = gzr.Close()
+	}()
+
+	wantBundle := repoName + ".bundle"
+	var (
+		foundBundle bool
+		manifestRaw []byte
+	)
+	tr := tar.NewReader(gzr)
+	for {
+		hdr, nextErr := tr.Next()
+		if errors.Is(nextErr, io.EOF) {
+			break
+		}
+		if nextErr != nil {
+			return "", fmt.Errorf("godev: read tar %s: %w", tarGzPath, nextErr)
+		}
+		name := filepath.Base(hdr.Name)
+		switch name {
+		case "manifest.json":
+			manifestRaw, _ = io.ReadAll(tr)
+		case wantBundle:
+			data, rErr := io.ReadAll(tr)
+			if rErr != nil {
+				return "", fmt.Errorf("godev: read %s from %s: %w", wantBundle, tarGzPath, rErr)
+			}
+			if wErr := fsx.AtomicWrite(destBundle, data, 0o644); wErr != nil {
+				return "", wErr
+			}
+			foundBundle = true
+		}
+	}
+	if !foundBundle {
+		return "", fmt.Errorf("godev: %s not found in workspace archive %s", wantBundle, tarGzPath)
+	}
+
+	headSHA := ""
+	if len(manifestRaw) > 0 {
+		var m gemPackManifest
+		if json.Unmarshal(manifestRaw, &m) == nil {
+			for _, r := range m.Repos {
+				if r.Name == repoName {
+					headSHA = strings.TrimSpace(r.HeadSHA)
+					break
+				}
+			}
+		}
+	}
+	return headSHA, nil
+}
+
+// HistoryEntry records one completed worker run as a compact single-line TSV
+// record in an append-only `history.log` (`O_APPEND`), matching `~/cine/.log/history.log`.
+type HistoryEntry struct {
+	Timestamp time.Time
+	Repo      string
+	IssueID   string
+	Domain    string
+	Mode      string
+	Branch    string
+	BaseSHA   string
+	Status    string
+	Artifact  string
+}
+
+// AppendHistoryLog appends one tab-separated line to logPath via `O_APPEND`.
+func AppendHistoryLog(logPath string, entry HistoryEntry) error {
+	if strings.TrimSpace(logPath) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+	ts := entry.Timestamp.UTC()
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	clean := func(s string) string {
+		s = strings.ReplaceAll(s, "\t", " ")
+		s = strings.ReplaceAll(s, "\n", " ")
+		s = strings.ReplaceAll(s, "\r", " ")
+		return strings.TrimSpace(s)
+	}
+	sha := clean(entry.BaseSHA)
+	if len(sha) > 7 {
+		sha = sha[:7]
+	}
+	line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		ts.Format(time.RFC3339),
+		clean(entry.Repo),
+		clean(entry.IssueID),
+		clean(entry.Domain),
+		clean(entry.Mode),
+		clean(entry.Branch),
+		sha,
+		clean(entry.Status),
+		clean(entry.Artifact),
+	)
+	_, err = io.WriteString(f, line)
+	return err
+}
+
+// GemApplyOptions configures invoking `cine-tools`'s `gem-apply` binary after
+// exporting a verified `.patch` + `.meta.json` package.
+type GemApplyOptions struct {
+	Bin        string // optional override; defaults to PATH `gem-apply` or `~/cine/.bin/gem-apply`
+	OutDir     string // `--inbox` directory holding exported `.patch` + `.meta.json`
+	ReposRoot  string // `--repos` parent directory containing `<repo>`
+	RepoName   string // `--repo` filter
+	LogPath    string // optional `--log` override for gem-apply's own history log
+	NoPush     bool
+	KeepPatch  bool
+	Merge      bool
+	Pack       bool
+	SkipCI     bool
+	RunCI      bool
+	DryRun     bool
+	TimeoutSec int
+}
+
+// ResolveGemApplyBin locates `gem-apply` via explicit override, `$PATH`, or `~/cine/.bin/gem-apply`.
+func ResolveGemApplyBin(explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s
+	}
+	if found, err := exec.LookPath("gem-apply"); err == nil && found != "" {
+		return found
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cand := filepath.Join(home, "cine", ".bin", "gem-apply")
+		if st, stErr := os.Stat(cand); stErr == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return "gem-apply"
+}
+
+// RunGemApply invokes `gem-apply` to apply, conditionally verify, push, and
+// optionally squash-merge exported worker patches.
+func RunGemApply(ctx context.Context, opts GemApplyOptions) (string, error) {
+	bin := ResolveGemApplyBin(opts.Bin)
+	args := []string{}
+	if opts.OutDir != "" {
+		args = append(args, "--inbox", opts.OutDir)
+	}
+	if opts.ReposRoot != "" {
+		args = append(args, "--repos", opts.ReposRoot)
+	}
+	if opts.RepoName != "" {
+		args = append(args, "--repo", opts.RepoName)
+	}
+	if opts.LogPath != "" {
+		args = append(args, "--log", opts.LogPath)
+	}
+	if opts.DryRun {
+		args = append(args, "--dry-run")
+	}
+	if opts.NoPush {
+		args = append(args, "--no-push")
+	}
+	if opts.KeepPatch {
+		args = append(args, "--keep")
+	}
+	if opts.Merge {
+		args = append(args, "--merge")
+	}
+	if opts.Pack {
+		args = append(args, "--pack")
+	}
+	if opts.SkipCI {
+		args = append(args, "--skip-ci")
+	} else if opts.RunCI {
+		args = append(args, "--run-ci")
+	}
+
+	timeout := time.Duration(opts.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	res, err := procx.Run(ctx, procx.Spec{
+		Bin:     bin,
+		Args:    args,
+		Timeout: timeout,
+	})
+	combined := strings.TrimSpace(res.Stdout + "\n" + res.Stderr)
+	if err != nil {
+		return combined, fmt.Errorf("godev gem-apply: %w (%s)", err, combined)
+	}
+	if res.ExitCode != 0 {
+		return combined, fmt.Errorf("godev gem-apply exited %d: %s", res.ExitCode, combined)
+	}
+	return combined, nil
+}

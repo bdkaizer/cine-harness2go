@@ -1,0 +1,130 @@
+{
+  "cases": [
+    {
+      "error": "",
+      "input": "systemprompt.md",
+      "ok": true,
+      "output": "systemprompt.md"
+    },
+    {
+      "error": "",
+      "input": "  guardrails.md  ",
+      "ok": true,
+      "output": "guardrails.md"
+    },
+    {
+      "error": "",
+      "input": "./scripts/check_ledger.py",
+      "ok": true,
+      "output": "scripts/check_ledger.py"
+    },
+    {
+      "error": "",
+      "input": "././skills/tax-audit/SKILL.md/",
+      "ok": true,
+      "output": "skills/tax-audit/SKILL.md"
+    },
+    {
+      "error": "",
+      "input": "skills\\tax-audit\\SKILL.md",
+      "ok": true,
+      "output": "skills/tax-audit/SKILL.md"
+    },
+    {
+      "error": "",
+      "input": "skills/tax-audit/scripts/run.py",
+      "ok": true,
+      "output": "skills/tax-audit/scripts/run.py"
+    },
+    {
+      "error": "",
+      "input": "",
+      "ok": true,
+      "output": ""
+    },
+    {
+      "error": "",
+      "input": ".",
+      "ok": true,
+      "output": "."
+    },
+    {
+      "error": "",
+      "input": "./",
+      "ok": true,
+      "output": ""
+    },
+    {
+      "error": "",
+      "input": "...hidden/file.md",
+      "ok": true,
+      "output": "...hidden/file.md"
+    },
+    {
+      "error": "",
+      "input": "skills/..name/SKILL.md",
+      "ok": true,
+      "output": "skills/..name/SKILL.md"
+    },
+    {
+      "error": "",
+      "input": "a/./b.md",
+      "ok": true,
+      "output": "a/./b.md"
+    },
+    {
+      "error": "",
+      "input": "a//b.md",
+      "ok": true,
+      "output": "a//b.md"
+    },
+    {
+      "error": "path escapes the harness: '/etc/passwd'",
+      "input": "/etc/passwd",
+      "ok": false,
+      "output": ""
+    },
+    {
+      "error": "path escapes the harness: '\\\\abs\\\\win'",
+      "input": "\\abs\\win",
+      "ok": false,
+      "output": ""
+    },
+    {
+      "error": "path escapes the harness: '..'",
+      "input": "..",
+      "ok": false,
+      "output": ""
+    },
+    {
+      "error": "path escapes the harness: '../secret.txt'",
+      "input": "../secret.txt",
+      "ok": false,
+      "output": ""
+    },
+    {
+      "error": "path escapes the harness: 'skills/../../secret.txt'",
+      "input": "skills/../../secret.txt",
+      "ok": false,
+      "output": ""
+    },
+    {
+      "error": "path escapes the harness: 'skills/tax/../other/SKILL.md'",
+      "input": "skills/tax/../other/SKILL.md",
+      "ok": false,
+      "output": ""
+    },
+    {
+      "error": "path escapes the harness: './../escape.md'",
+      "input": "./../escape.md",
+      "ok": false,
+      "output": ""
+    },
+    {
+      "error": "path escapes the harness: 'scripts/ok.py/..'",
+      "input": "scripts/ok.py/..",
+      "ok": false,
+      "output": ""
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "issues": [
+    {
+      "id": "fx1-coords",
+      "domain": "fx-math",
+      "repo": "../../../cine-fx",
+      "branch": "feat/fx1-coords",
+      "pr_title": "feat(coords): add StageSpace <-> UE5/Blender and Attitude <-> Quat package",
+      "prompt_file": "prompts/fx1-coords.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx2-geopose",
+      "domain": "fx-math",
+      "repo": "../../../cine-fx",
+      "branch": "feat/fx2-geopose",
+      "pr_title": "feat(geopose): add GeoOrigin <-> ENU and WGS-84 ECEF conversions",
+      "prompt_file": "prompts/fx2-geopose.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx3-vcam",
+      "domain": "fx-bridge",
+      "repo": "../../../cine-fx",
+      "branch": "feat/fx3-vcam",
+      "pr_title": "feat(vcam): add Ensemble virtual camera binder and rational-FPS sampler",
+      "prompt_file": "prompts/fx3-vcam.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx4-export-cli",
+      "domain": "wire-codecs",
+      "repo": "../../../cine-fx",
+      "branch": "feat/fx4-export-cli",
+      "pr_title": "feat(cli): add schema-strict cine-fx-export CLI for Blender and UE5",
+      "prompt_file": "prompts/fx4-export-cli.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

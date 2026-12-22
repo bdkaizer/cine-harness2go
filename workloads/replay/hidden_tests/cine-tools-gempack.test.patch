@@ -1,0 +1,199 @@
+diff --git a/cmd/gem-pack/main_test.go b/cmd/gem-pack/main_test.go
+new file mode 100644
+index 0000000..6b86699
+--- /dev/null
++++ b/cmd/gem-pack/main_test.go
+@@ -0,0 +1,166 @@
++package main
++
++import (
++	"archive/tar"
++	"compress/gzip"
++	"encoding/json"
++	"io"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-tools/internal/bundle"
++)
++
++func TestRunReposListDefaultsAndOverrides(t *testing.T) {
++	tmp := t.TempDir()
++	reposRoot := filepath.Join(tmp, "cine")
++
++	// Seed all 6 cine-family repos plus 2 adjacent non-cine repos.
++	for _, name := range bundle.DefaultCineFamilyRepos() {
++		initGitRepo(t, filepath.Join(reposRoot, name))
++	}
++	initGitRepo(t, filepath.Join(reposRoot, "adjacent-one"))
++	initGitRepo(t, filepath.Join(reposRoot, "adjacent-two"))
++
++	tests := []struct {
++		name      string
++		envList   string
++		extraArgs []string
++		wantRepos []string
++		wantErr   bool
++	}{
++		{
++			name:      "default packs only cine-family repos",
++			wantRepos: bundle.DefaultCineFamilyRepos(),
++		},
++		{
++			name:      "explicit flag packs subset",
++			extraArgs: []string{"--repos-list", "cine-tools,cine-dock"},
++			wantRepos: []string{"cine-dock", "cine-tools"},
++		},
++		{
++			name:      "empty flag packs all git repos under root",
++			extraArgs: []string{"--repos-list", ""},
++			wantRepos: []string{
++				"adjacent-one",
++				"adjacent-two",
++				"cine-dock",
++				"cine-domain",
++				"cine-fx",
++				"cine-tools",
++				"staged",
++				"staged-tools",
++			},
++		},
++		{
++			name:      "GEM_REPOS_LIST overrides default",
++			envList:   "cine-dock,adjacent-one",
++			wantRepos: []string{"adjacent-one", "cine-dock"},
++		},
++		{
++			name:      "explicit flag overrides GEM_REPOS_LIST",
++			envList:   "adjacent-one",
++			extraArgs: []string{"--repos-list", "cine-tools"},
++			wantRepos: []string{"cine-tools"},
++		},
++		{
++			name:      "missing repo fails fast",
++			extraArgs: []string{"--repos-list", "cine-dock,does-not-exist"},
++			wantErr:   true,
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Setenv("GEM_REPOS_LIST", tc.envList)
++			outPath := filepath.Join(t.TempDir(), "cine-workspace.tar.gz")
++
++			args := append([]string{"--repos", reposRoot, "--out", outPath, "--no-fetch"}, tc.extraArgs...)
++			err := run(args)
++			if tc.wantErr {
++				if err == nil {
++					t.Fatalf("run(%v) = nil, want error", args)
++				}
++				return
++			}
++			if err != nil {
++				t.Fatalf("run(%v) unexpected error: %v", args, err)
++			}
++
++			gotRepos := readArchiveRepoNames(t, outPath)
++			if !reflect.DeepEqual(gotRepos, tc.wantRepos) {
++				t.Errorf("packed repos = %v, want %v", gotRepos, tc.wantRepos)
++			}
++		})
++	}
++}
++
++func initGitRepo(t *testing.T, dir string) {
++	t.Helper()
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		t.Fatalf("mkdir %s: %v", dir, err)
++	}
++	mustGit(t, dir, "init", "-b", "main")
++	mustGit(t, dir, "config", "user.email", "test@local")
++	mustGit(t, dir, "config", "user.name", "tester")
++	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644); err != nil {
++		t.Fatalf("write README: %v", err)
++	}
++	mustGit(t, dir, "add", "README.md")
++	mustGit(t, dir, "commit", "-m", "initial")
++}
++
++func mustGit(t *testing.T, dir string, args ...string) {
++	t.Helper()
++	cmd := exec.Command("git", args...)
++	cmd.Dir = dir
++	if out, err := cmd.CombinedOutput(); err != nil {
++		t.Fatalf("git %s in %s: %v\n%s", strings.Join(args, " "), dir, err, string(out))
++	}
++}
++
++func readArchiveRepoNames(t *testing.T, archivePath string) []string {
++	t.Helper()
++	f, err := os.Open(archivePath)
++	if err != nil {
++		t.Fatalf("open %s: %v", archivePath, err)
++	}
++	defer func() { _ = f.Close() }()
++
++	gzr, err := gzip.NewReader(f)
++	if err != nil {
++		t.Fatalf("gzip reader: %v", err)
++	}
++	defer func() { _ = gzr.Close() }()
++
++	tr := tar.NewReader(gzr)
++	for {
++		hdr, err := tr.Next()
++		if err == io.EOF {
++			t.Fatalf("manifest.json not found in %s", archivePath)
++		}
++		if err != nil {
++			t.Fatalf("tar next: %v", err)
++		}
++		if hdr.Name != "manifest.json" {
++			continue
++		}
++		raw, err := io.ReadAll(tr)
++		if err != nil {
++			t.Fatalf("read manifest.json: %v", err)
++		}
++		var m bundle.Manifest
++		if err := json.Unmarshal(raw, &m); err != nil {
++			t.Fatalf("unmarshal manifest.json: %v", err)
++		}
++		names := make([]string, 0, len(m.Repos))
++		for _, r := range m.Repos {
++			names = append(names, r.Name)
++		}
++		return names
++	}
++}
+diff --git a/internal/bundle/bundle_test.go b/internal/bundle/bundle_test.go
+index 6db09b2..4c81d3a 100644
+--- a/internal/bundle/bundle_test.go
++++ b/internal/bundle/bundle_test.go
+@@ -245,3 +245,22 @@ func mustRun(t *testing.T, dir, name string, args ...string) string {
+ 	}
+ 	return string(out)
+ }
++
++func TestDefaultCineFamilyRepos(t *testing.T) {
++	t.Parallel()
++	got := DefaultCineFamilyRepos()
++	want := []string{"cine-dock", "cine-domain", "cine-fx", "cine-tools", "staged", "staged-tools"}
++	if len(got) != len(want) {
++		t.Fatalf("len(DefaultCineFamilyRepos()) = %d, want %d", len(got), len(want))
++	}
++	for i := range want {
++		if got[i] != want[i] {
++			t.Errorf("DefaultCineFamilyRepos()[%d] = %q, want %q", i, got[i], want[i])
++		}
++	}
++	// Mutating the returned slice must not affect subsequent calls.
++	got[0] = "mutated"
++	if again := DefaultCineFamilyRepos(); again[0] != "cine-dock" {
++		t.Errorf("DefaultCineFamilyRepos()[0] after mutation = %q, want cine-dock", again[0])
++	}
++}

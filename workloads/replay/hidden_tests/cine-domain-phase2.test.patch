@@ -1,0 +1,606 @@
+diff --git a/pkg/cine/lean_phase2_vectors_test.go b/pkg/cine/lean_phase2_vectors_test.go
+new file mode 100644
+index 0000000..b747efe
+--- /dev/null
++++ b/pkg/cine/lean_phase2_vectors_test.go
+@@ -0,0 +1,283 @@
++package cine_test
++
++import (
++	"bufio"
++	"encoding/json"
++	"errors"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++)
++
++type syncLeanVector struct {
++	Name          string `json:"name"`
++	Op            string `json:"op"`
++	Num           uint32 `json:"num"`
++	Den           uint32 `json:"den"`
++	Hours         uint8  `json:"hours"`
++	Minutes       uint8  `json:"minutes"`
++	Seconds       uint8  `json:"seconds"`
++	Frames        uint8  `json:"frames"`
++	DropFrame     bool   `json:"drop_frame"`
++	CaptureNum    uint32 `json:"capture_num"`
++	CaptureDen    uint32 `json:"capture_den"`
++	PlaybackNum   uint32 `json:"playback_num"`
++	PlaybackDen   uint32 `json:"playback_den"`
++	Want          uint32 `json:"want"`
++	WantNum       uint32 `json:"want_num"`
++	WantDen       uint32 `json:"want_den"`
++	WantCount     uint8  `json:"want_count"`
++	WantSupported bool   `json:"want_supported"`
++	WantValid     bool   `json:"want_valid"`
++	WantError     string `json:"want_error"`
++	WantKind      string `json:"want_kind"`
++}
++
++func assertTimecodeErrorMatches(t *testing.T, caseName string, err error, wantErr string) {
++	t.Helper()
++	switch wantErr {
++	case "":
++		if err != nil {
++			t.Fatalf("case %q: unexpected error %v, want nil", caseName, err)
++		}
++	case "ErrInvalidFrameRate":
++		if !errors.Is(err, cine.ErrInvalidFrameRate) {
++			t.Fatalf("case %q: error = %v, want %v", caseName, err, cine.ErrInvalidFrameRate)
++		}
++	case "ErrInvalidTimecodeHours":
++		if !errors.Is(err, cine.ErrInvalidTimecodeHours) {
++			t.Fatalf("case %q: error = %v, want %v", caseName, err, cine.ErrInvalidTimecodeHours)
++		}
++	case "ErrInvalidTimecodeMinutes":
++		if !errors.Is(err, cine.ErrInvalidTimecodeMinutes) {
++			t.Fatalf("case %q: error = %v, want %v", caseName, err, cine.ErrInvalidTimecodeMinutes)
++		}
++	case "ErrInvalidTimecodeSeconds":
++		if !errors.Is(err, cine.ErrInvalidTimecodeSeconds) {
++			t.Fatalf("case %q: error = %v, want %v", caseName, err, cine.ErrInvalidTimecodeSeconds)
++		}
++	case "ErrInvalidTimecodeFrames":
++		if !errors.Is(err, cine.ErrInvalidTimecodeFrames) {
++			t.Fatalf("case %q: error = %v, want %v", caseName, err, cine.ErrInvalidTimecodeFrames)
++		}
++	case "ErrUnsupportedDropFrame":
++		if !errors.Is(err, cine.ErrUnsupportedDropFrame) {
++			t.Fatalf("case %q: error = %v, want %v", caseName, err, cine.ErrUnsupportedDropFrame)
++		}
++	case "ErrDroppedFrameNumber":
++		if !errors.Is(err, cine.ErrDroppedFrameNumber) {
++			t.Fatalf("case %q: error = %v, want %v", caseName, err, cine.ErrDroppedFrameNumber)
++		}
++	default:
++		t.Fatalf("case %q: unknown want_error %q", caseName, wantErr)
++	}
++}
++
++func TestSyncDomainGoldenVectorsReplay(t *testing.T) {
++	t.Parallel()
++	path := filepath.Join("testdata", "lean_vectors", "sync_domain.jsonl")
++	f, err := os.Open(path)
++	if err != nil {
++		t.Fatalf("open %s: %v", path, err)
++	}
++	defer func() { _ = f.Close() }()
++
++	scanner := bufio.NewScanner(f)
++	count := 0
++	for scanner.Scan() {
++		line := strings.TrimSpace(scanner.Text())
++		if line == "" {
++			continue
++		}
++		var vec syncLeanVector
++		if err := json.Unmarshal([]byte(line), &vec); err != nil {
++			t.Fatalf("parse vector line %d: %v", count+1, err)
++		}
++		count++
++
++		switch vec.Op {
++		case "reduce_frame_rate":
++			got := (cine.FrameRate{Num: vec.Num, Den: vec.Den}).Reduce()
++			if got.Num != vec.WantNum || got.Den != vec.WantDen {
++				t.Fatalf("case %q: Reduce() = %d/%d, want %d/%d", vec.Name, got.Num, got.Den, vec.WantNum, vec.WantDen)
++			}
++		case "nominal_fps":
++			got := (cine.FrameRate{Num: vec.Num, Den: vec.Den}).NominalFPS()
++			if got != vec.Want {
++				t.Fatalf("case %q: NominalFPS() = %d, want %d", vec.Name, got, vec.Want)
++			}
++		case "drop_frame_count":
++			r := cine.FrameRate{Num: vec.Num, Den: vec.Den}
++			if got := r.DropFrameCount(); got != vec.WantCount {
++				t.Fatalf("case %q: DropFrameCount() = %d, want %d", vec.Name, got, vec.WantCount)
++			}
++			if got := r.SupportsDropFrame(); got != vec.WantSupported {
++				t.Fatalf("case %q: SupportsDropFrame() = %v, want %v", vec.Name, got, vec.WantSupported)
++			}
++		case "validate_timecode":
++			tc := cine.SMPTETimecode{
++				Hours:     vec.Hours,
++				Minutes:   vec.Minutes,
++				Seconds:   vec.Seconds,
++				Frames:    vec.Frames,
++				DropFrame: vec.DropFrame,
++				Rate:      cine.FrameRate{Num: vec.Num, Den: vec.Den},
++			}
++			err := tc.Validate()
++			if (err == nil) != vec.WantValid {
++				t.Fatalf("case %q: valid = %v (err=%v), want %v", vec.Name, err == nil, err, vec.WantValid)
++			}
++			assertTimecodeErrorMatches(t, vec.Name, err, vec.WantError)
++		case "speed_ratio_classify":
++			sr := cine.SpeedRatio{
++				CaptureFPS:  cine.FrameRate{Num: vec.CaptureNum, Den: vec.CaptureDen},
++				PlaybackFPS: cine.FrameRate{Num: vec.PlaybackNum, Den: vec.PlaybackDen},
++			}
++			err := sr.Validate()
++			if (err == nil) != vec.WantValid {
++				t.Fatalf("case %q: valid = %v (err=%v), want %v", vec.Name, err == nil, err, vec.WantValid)
++			}
++			gotKind := "realtime"
++			if sr.IsOvercrank() {
++				gotKind = "overcrank"
++			} else if sr.IsUndercrank() {
++				gotKind = "undercrank"
++			} else if !sr.IsRealTime() {
++				t.Fatalf("case %q: speed ratio trichotomy violated", vec.Name)
++			}
++			if gotKind != vec.WantKind {
++				t.Fatalf("case %q: kind = %q, want %q", vec.Name, gotKind, vec.WantKind)
++			}
++		default:
++			t.Fatalf("case %q: unsupported op %q", vec.Name, vec.Op)
++		}
++	}
++	if err := scanner.Err(); err != nil {
++		t.Fatalf("scan %s: %v", path, err)
++	}
++	if count == 0 {
++		t.Fatalf("%s contained zero vectors", path)
++	}
++}
++
++type panSweepLeanVector struct {
++	Name      string `json:"name"`
++	Op        string `json:"op"`
++	Delta     int32  `json:"delta"`
++	StartPan  int32  `json:"start_pan"`
++	Pan       int32  `json:"pan"`
++	Tilt      int32  `json:"tilt"`
++	Roll      int32  `json:"roll"`
++	XMM       int32  `json:"x_mm"`
++	YMM       int32  `json:"y_mm"`
++	ZMM       int32  `json:"z_mm"`
++	FromXMM   int32  `json:"from_x_mm"`
++	FromYMM   int32  `json:"from_y_mm"`
++	FromZMM   int32  `json:"from_z_mm"`
++	ToXMM     int32  `json:"to_x_mm"`
++	ToYMM     int32  `json:"to_y_mm"`
++	ToZMM     int32  `json:"to_z_mm"`
++	Want      int32  `json:"want"`
++	WantPan   int32  `json:"want_pan"`
++	WantTilt  int32  `json:"want_tilt"`
++	WantRoll  int32  `json:"want_roll"`
++	WantDXMM  int32  `json:"want_dx_mm"`
++	WantDYMM  int32  `json:"want_dy_mm"`
++	WantDZMM  int32  `json:"want_dz_mm"`
++	WantValid bool   `json:"want_valid"`
++	WantError string `json:"want_error"`
++}
++
++func TestPanSweepGoldenVectorsReplay(t *testing.T) {
++	t.Parallel()
++	path := filepath.Join("testdata", "lean_vectors", "pan_sweep.jsonl")
++	f, err := os.Open(path)
++	if err != nil {
++		t.Fatalf("open %s: %v", path, err)
++	}
++	defer func() { _ = f.Close() }()
++
++	scanner := bufio.NewScanner(f)
++	count := 0
++	for scanner.Scan() {
++		line := strings.TrimSpace(scanner.Text())
++		if line == "" {
++			continue
++		}
++		var vec panSweepLeanVector
++		if err := json.Unmarshal([]byte(line), &vec); err != nil {
++			t.Fatalf("parse vector line %d: %v", count+1, err)
++		}
++		count++
++
++		switch vec.Op {
++		case "validate_pan_sweep":
++			err := (cine.PanSweep{DeltaDeciDeg: vec.Delta}).Validate()
++			if (err == nil) != vec.WantValid {
++				t.Fatalf("case %q: valid = %v (err=%v), want %v", vec.Name, err == nil, err, vec.WantValid)
++			}
++			if vec.WantError == "ErrPanSweepOutOfRange" && !errors.Is(err, cine.ErrPanSweepOutOfRange) {
++				t.Fatalf("case %q: error = %v, want %v", vec.Name, err, cine.ErrPanSweepOutOfRange)
++			}
++		case "sweep_target_pan":
++			got := int32((cine.PanSweep{DeltaDeciDeg: vec.Delta}).TargetPan(cine.DeciDegree(vec.StartPan)))
++			if got != vec.Want {
++				t.Fatalf("case %q: TargetPan(%d) = %d, want %d", vec.Name, vec.StartPan, got, vec.Want)
++			}
++		case "sweep_target_attitude":
++			start := cine.Attitude{
++				Pan:  cine.DeciDegree(vec.Pan),
++				Tilt: cine.DeciDegree(vec.Tilt),
++				Roll: cine.DeciDegree(vec.Roll),
++			}
++			got := (cine.PanSweep{DeltaDeciDeg: vec.Delta}).TargetAttitude(start)
++			if int32(got.Pan) != vec.WantPan || int32(got.Tilt) != vec.WantTilt || int32(got.Roll) != vec.WantRoll {
++				t.Fatalf("case %q: TargetAttitude() = %+v, want (%d, %d, %d)", vec.Name, got, vec.WantPan, vec.WantTilt, vec.WantRoll)
++			}
++		case "sweep_revolutions":
++			got := (cine.PanSweep{DeltaDeciDeg: vec.Delta}).Revolutions()
++			if got != vec.Want {
++				t.Fatalf("case %q: Revolutions() = %d, want %d", vec.Name, got, vec.Want)
++			}
++		case "validate_stage_coord_mm":
++			c := cine.StageCoordMM{
++				XMM: cine.Millimeter(vec.XMM),
++				YMM: cine.Millimeter(vec.YMM),
++				ZMM: cine.Millimeter(vec.ZMM),
++			}
++			err := c.Validate()
++			if (err == nil) != vec.WantValid {
++				t.Fatalf("case %q: valid = %v (err=%v), want %v", vec.Name, err == nil, err, vec.WantValid)
++			}
++			if vec.WantError == "ErrStageCoordMMOutOfRange" && !errors.Is(err, cine.ErrStageCoordMMOutOfRange) {
++				t.Fatalf("case %q: error = %v, want %v", vec.Name, err, cine.ErrStageCoordMMOutOfRange)
++			}
++		case "stage_displacement_mm":
++			from := cine.StageCoordMM{
++				XMM: cine.Millimeter(vec.FromXMM),
++				YMM: cine.Millimeter(vec.FromYMM),
++				ZMM: cine.Millimeter(vec.FromZMM),
++			}
++			to := cine.StageCoordMM{
++				XMM: cine.Millimeter(vec.ToXMM),
++				YMM: cine.Millimeter(vec.ToYMM),
++				ZMM: cine.Millimeter(vec.ToZMM),
++			}
++			got := from.DisplacementTo(to)
++			if int32(got.XMM) != vec.WantDXMM || int32(got.YMM) != vec.WantDYMM || int32(got.ZMM) != vec.WantDZMM {
++				t.Fatalf("case %q: DisplacementTo() = %+v, want (%d, %d, %d)", vec.Name, got, vec.WantDXMM, vec.WantDYMM, vec.WantDZMM)
++			}
++		default:
++			t.Fatalf("case %q: unsupported op %q", vec.Name, vec.Op)
++		}
++	}
++	if err := scanner.Err(); err != nil {
++		t.Fatalf("scan %s: %v", path, err)
++	}
++	if count == 0 {
++		t.Fatalf("%s contained zero vectors", path)
++	}
++}
+diff --git a/pkg/cine/phase2_test.go b/pkg/cine/phase2_test.go
+new file mode 100644
+index 0000000..30bc626
+--- /dev/null
++++ b/pkg/cine/phase2_test.go
+@@ -0,0 +1,265 @@
++package cine_test
++
++import (
++	"encoding/json"
++	"errors"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++)
++
++func TestSyncDomainStringAndValidation(t *testing.T) {
++	t.Parallel()
++
++	if got := cine.FrameRate23976.String(); got != "24000/1001" {
++		t.Fatalf("FrameRate23976.String() = %q, want 24000/1001", got)
++	}
++	tcNDF := cine.SMPTETimecode{Hours: 1, Minutes: 2, Seconds: 3, Frames: 4, Rate: cine.FrameRate24}
++	if got := tcNDF.String(); got != "01:02:03:04" {
++		t.Fatalf("NDF String() = %q, want 01:02:03:04", got)
++	}
++	tcDF := cine.SMPTETimecode{Hours: 1, Minutes: 2, Seconds: 3, Frames: 4, DropFrame: true, Rate: cine.FrameRate2997}
++	if got := tcDF.String(); got != "01:02:03;04" {
++		t.Fatalf("DF String() = %q, want 01:02:03;04", got)
++	}
++
++	if err := (cine.AudioSampleClock{SampleRateHz: 48000, SampleCount: 192000}).Validate(); err != nil {
++		t.Fatalf("valid AudioSampleClock rejected: %v", err)
++	}
++	if err := (cine.AudioSampleClock{SampleRateHz: 0}).Validate(); !errors.Is(err, cine.ErrInvalidAudioSampleRate) {
++		t.Fatalf("zero sample_rate_hz error = %v, want %v", err, cine.ErrInvalidAudioSampleRate)
++	}
++
++	if err := (cine.MusicalTime{BPMHundredths: 12000, Bar: 1, Beat: 1, Subdivision: 2}).Validate(); err != nil {
++		t.Fatalf("valid MusicalTime rejected: %v", err)
++	}
++	if err := (cine.MusicalTime{BPMHundredths: 0, Bar: 1, Beat: 1}).Validate(); !errors.Is(err, cine.ErrInvalidMusicalBPM) {
++		t.Fatalf("zero BPM error = %v, want %v", err, cine.ErrInvalidMusicalBPM)
++	}
++	if err := (cine.MusicalTime{BPMHundredths: 100000, Bar: 1, Beat: 1}).Validate(); !errors.Is(err, cine.ErrInvalidMusicalBPM) {
++		t.Fatalf("above-max BPM error = %v, want %v", err, cine.ErrInvalidMusicalBPM)
++	}
++	if err := (cine.MusicalTime{BPMHundredths: 12000, Bar: 0, Beat: 1}).Validate(); !errors.Is(err, cine.ErrInvalidMusicalBar) {
++		t.Fatalf("zero Bar error = %v, want %v", err, cine.ErrInvalidMusicalBar)
++	}
++	if err := (cine.MusicalTime{BPMHundredths: 12000, Bar: 1, Beat: 0}).Validate(); !errors.Is(err, cine.ErrInvalidMusicalBeat) {
++		t.Fatalf("zero Beat error = %v, want %v", err, cine.ErrInvalidMusicalBeat)
++	}
++
++	if err := (cine.SpeedRatio{CaptureFPS: cine.FrameRate24, PlaybackFPS: cine.FrameRate{}}).Validate(); !errors.Is(err, cine.ErrInvalidFrameRate) {
++		t.Fatalf("invalid playback_fps error = %v, want %v", err, cine.ErrInvalidFrameRate)
++	}
++}
++
++func TestSyncReferenceStrictJSONAndValidation(t *testing.T) {
++	t.Parallel()
++
++	full := cine.SyncReference{
++		Opaque: "tentacle_01",
++		Timecode: &cine.SMPTETimecode{
++			Hours: 1, Minutes: 10, Seconds: 0, Frames: 0, DropFrame: true, Rate: cine.FrameRate2997,
++		},
++		SpeedRatio: &cine.SpeedRatio{
++			CaptureFPS:  cine.FrameRate60,
++			PlaybackFPS: cine.FrameRate24,
++		},
++		WallClock:   "2026-12-16T22:45:00.123456789Z",
++		AudioSample: &cine.AudioSampleClock{SampleRateHz: 48000, SampleCount: 960000},
++		Beat:        &cine.MusicalTime{BPMHundredths: 12800, Bar: 4, Beat: 1, Subdivision: 0},
++	}
++	if err := full.Validate(); err != nil {
++		t.Fatalf("full SyncReference.Validate() failed: %v", err)
++	}
++	raw, err := json.Marshal(full)
++	if err != nil {
++		t.Fatalf("marshal SyncReference: %v", err)
++	}
++	var decoded cine.SyncReference
++	if err := json.Unmarshal(raw, &decoded); err != nil {
++		t.Fatalf("unmarshal SyncReference: %v", err)
++	}
++	if err := decoded.Validate(); err != nil {
++		t.Fatalf("round-tripped SyncReference.Validate() failed: %v", err)
++	}
++
++	// Null and unknown-field rejections
++	badJSONs := []string{
++		`null`,
++		`{"unknown":1}`,
++		`{"opaque":null}`,
++		`{"timecode":null}`,
++		`{"speed_ratio":null}`,
++		`{"wall_clock":null}`,
++		`{"wall_clock":""}`,
++		`{"audio_sample":null}`,
++		`{"beat":null}`,
++	}
++	for _, payload := range badJSONs {
++		var r cine.SyncReference
++		if err := json.Unmarshal([]byte(payload), &r); err == nil {
++			t.Fatalf("SyncReference.UnmarshalJSON(%s) unexpectedly succeeded", payload)
++		}
++	}
++
++	// Validation error paths on each sub-clock
++	if err := (cine.SyncReference{WallClock: "not-a-timestamp"}).Validate(); !errors.Is(err, cine.ErrInvalidWallClock) {
++		t.Fatalf("invalid wall_clock error = %v, want %v", err, cine.ErrInvalidWallClock)
++	}
++	if err := (cine.SyncReference{Timecode: &cine.SMPTETimecode{Hours: 25, Rate: cine.FrameRate24}}).Validate(); !errors.Is(err, cine.ErrInvalidTimecodeHours) {
++		t.Fatalf("invalid timecode error = %v, want %v", err, cine.ErrInvalidTimecodeHours)
++	}
++	if err := (cine.SyncReference{SpeedRatio: &cine.SpeedRatio{CaptureFPS: cine.FrameRate{}, PlaybackFPS: cine.FrameRate24}}).Validate(); !errors.Is(err, cine.ErrInvalidFrameRate) {
++		t.Fatalf("invalid speed_ratio error = %v, want %v", err, cine.ErrInvalidFrameRate)
++	}
++	if err := (cine.SyncReference{AudioSample: &cine.AudioSampleClock{SampleRateHz: 0}}).Validate(); !errors.Is(err, cine.ErrInvalidAudioSampleRate) {
++		t.Fatalf("invalid audio_sample error = %v, want %v", err, cine.ErrInvalidAudioSampleRate)
++	}
++	if err := (cine.SyncReference{Beat: &cine.MusicalTime{BPMHundredths: 0, Bar: 1, Beat: 1}}).Validate(); !errors.Is(err, cine.ErrInvalidMusicalBPM) {
++		t.Fatalf("invalid beat error = %v, want %v", err, cine.ErrInvalidMusicalBPM)
++	}
++
++	// Take.Validate propagates SyncRef validation errors
++	badTake := cine.Take{
++		TakeNumber: 1,
++		SceneID:    "scene_01",
++		Completed:  true,
++		SyncRef:    &cine.SyncReference{WallClock: "bad-clock"},
++	}
++	if err := badTake.Validate(); !errors.Is(err, cine.ErrInvalidWallClock) {
++		t.Fatalf("Take.Validate() error = %v, want %v", err, cine.ErrInvalidWallClock)
++	}
++}
++
++func TestStageSpotRigMoveAndSceneReferentialIntegrity(t *testing.T) {
++	t.Parallel()
++
++	if !cine.SpotID("spot_a").IsValid() || cine.SpotID("bad-spot").IsValid() {
++		t.Fatalf("SpotID.IsValid() mismatch")
++	}
++
++	spotA := cine.StageSpot{
++		ID:          "spot_a",
++		Label:       "Dolly Start",
++		Position:    cine.StageCoordMM{XMM: 0, YMM: 0, ZMM: 1500},
++		BaseHeading: 0,
++		Height:      cine.EyeLevel,
++	}
++	spotB := cine.StageSpot{
++		ID:          "spot_b",
++		Label:       "Dolly End",
++		Position:    cine.StageCoordMM{XMM: 4000, YMM: 1500, ZMM: 1600},
++		BaseHeading: 900,
++		Height:      cine.HighAngle,
++	}
++
++	scene := cine.Scene{
++		ID:    "scene_stage",
++		Name:  "Dolly Sweep Scene",
++		Space: cine.StageSpace{Name: "Stage 1"},
++		Spots: []cine.StageSpot{spotA, spotB},
++		Cues: []cine.Cue{
++			{
++				ID:   "cue_dolly_spin",
++				Name: "Dolly A to B with 2-turn pan",
++				Transition: cine.TransitionSpec{
++					DurationMS: 4000,
++					Curve:      cine.EasingInOut,
++					PanSweep:   &cine.PanSweep{DeltaDeciDeg: 7200},
++				},
++				RigMove: &cine.RigMove{
++					FromSpot:   "spot_a",
++					ToSpot:     "spot_b",
++					Transition: cine.TransitionSpec{DurationMS: 4000, Curve: cine.EasingInOut},
++					PanSweep:   &cine.PanSweep{DeltaDeciDeg: -3600},
++				},
++				SyncRef: &cine.SyncReference{
++					WallClock: "2026-12-16T22:50:00Z",
++				},
++			},
++		},
++	}
++	if err := scene.Validate(); err != nil {
++		t.Fatalf("valid Scene with Spots, RigMove, PanSweep, SyncRef rejected: %v", err)
++	}
++
++	// Duplicate SpotID rejected
++	dupScene := scene
++	dupScene.Spots = []cine.StageSpot{spotA, spotA}
++	if err := dupScene.Validate(); !errors.Is(err, cine.ErrDuplicateSpotID) {
++		t.Fatalf("duplicate SpotID error = %v, want %v", err, cine.ErrDuplicateSpotID)
++	}
++
++	// Unknown from_spot / to_spot rejected on Scene
++	unknownFrom := scene
++	unknownFrom.Cues = []cine.Cue{{
++		ID:      "cue_bad_from",
++		Name:    "Bad From",
++		RigMove: &cine.RigMove{FromSpot: "missing_spot", ToSpot: "spot_b"},
++	}}
++	if err := unknownFrom.Validate(); !errors.Is(err, cine.ErrUnknownSpotID) {
++		t.Fatalf("unknown from_spot error = %v, want %v", err, cine.ErrUnknownSpotID)
++	}
++
++	unknownTo := scene
++	unknownTo.Cues = []cine.Cue{{
++		ID:      "cue_bad_to",
++		Name:    "Bad To",
++		RigMove: &cine.RigMove{FromSpot: "spot_a", ToSpot: "missing_spot"},
++	}}
++	if err := unknownTo.Validate(); !errors.Is(err, cine.ErrUnknownSpotID) {
++		t.Fatalf("unknown to_spot error = %v, want %v", err, cine.ErrUnknownSpotID)
++	}
++
++	// ShotPlan.ValidateAgainstScene checks cue rig_move spot references
++	plan := cine.ShotPlan{
++		SceneID: "scene_stage",
++		Shots:   []cine.ShotSpec{},
++		Cues: []cine.Cue{{
++			ID:      "cue_plan_bad_spot",
++			Name:    "Plan Bad Spot",
++			RigMove: &cine.RigMove{FromSpot: "spot_a", ToSpot: "nonexistent"},
++		}},
++	}
++	if err := plan.ValidateAgainstScene(scene); !errors.Is(err, cine.ErrUnknownSpotID) {
++		t.Fatalf("ShotPlan.ValidateAgainstScene unknown spot error = %v, want %v", err, cine.ErrUnknownSpotID)
++	}
++
++	// Out-of-range StageSpot fields & RigMove fields
++	if err := (cine.StageSpot{ID: "", Position: cine.StageCoordMM{}}).Validate(); !errors.Is(err, cine.ErrEmptySpotID) {
++		t.Fatalf("empty spot id error = %v", err)
++	}
++	if err := (cine.StageSpot{ID: "s1", Position: cine.StageCoordMM{XMM: cine.MaxStageCoordMM + 1}}).Validate(); !errors.Is(err, cine.ErrStageCoordMMOutOfRange) {
++		t.Fatalf("coord out of range error = %v", err)
++	}
++	if err := (cine.StageSpot{ID: "s1", BaseHeading: -1800}).Validate(); !errors.Is(err, cine.ErrBaseHeadingOutOfRange) {
++		t.Fatalf("base_heading out of range error = %v", err)
++	}
++	if err := (cine.StageSpot{ID: "s1", Height: "BadHeight"}).Validate(); !errors.Is(err, cine.ErrInvalidMountHeight) {
++		t.Fatalf("invalid height error = %v", err)
++	}
++	if err := (cine.RigMove{FromSpot: "", ToSpot: "spot_b"}).Validate(); !errors.Is(err, cine.ErrEmptySpotID) {
++		t.Fatalf("empty from_spot error = %v", err)
++	}
++	if err := (cine.RigMove{FromSpot: "spot_a", ToSpot: ""}).Validate(); !errors.Is(err, cine.ErrEmptySpotID) {
++		t.Fatalf("empty to_spot error = %v", err)
++	}
++	if err := (cine.RigMove{FromSpot: "spot_a", ToSpot: "spot_b", Transition: cine.TransitionSpec{DurationMS: 100, Curve: "Bad"}}).Validate(); !errors.Is(err, cine.ErrInvalidEasingCurve) {
++		t.Fatalf("bad rig_move transition error = %v", err)
++	}
++	if err := (cine.RigMove{FromSpot: "spot_a", ToSpot: "spot_b", PanSweep: &cine.PanSweep{DeltaDeciDeg: 360001}}).Validate(); !errors.Is(err, cine.ErrPanSweepOutOfRange) {
++		t.Fatalf("bad rig_move pan_sweep error = %v", err)
++	}
++	if err := (cine.TransitionSpec{DurationMS: 500, Curve: cine.EasingLinear, PanSweep: &cine.PanSweep{DeltaDeciDeg: -360001}}).Validate(); !errors.Is(err, cine.ErrPanSweepOutOfRange) {
++		t.Fatalf("bad transition pan_sweep error = %v", err)
++	}
++
++	// Cue.Validate propagates RigMove and SyncRef errors
++	badCueRig := cine.Cue{ID: "c1", Name: "Bad Rig", RigMove: &cine.RigMove{FromSpot: "", ToSpot: "spot_b"}}
++	if err := badCueRig.Validate(); !errors.Is(err, cine.ErrEmptySpotID) {
++		t.Fatalf("Cue.Validate bad rig_move error = %v", err)
++	}
++	badCueSync := cine.Cue{ID: "c1", Name: "Bad Sync", SyncRef: &cine.SyncReference{WallClock: "nope"}}
++	if err := badCueSync.Validate(); !errors.Is(err, cine.ErrInvalidWallClock) {
++		t.Fatalf("Cue.Validate bad sync_ref error = %v", err)
++	}
++}
+diff --git a/pkg/cine/schema_contract_test.go b/pkg/cine/schema_contract_test.go
+index 5da320a..c8a3b04 100644
+--- a/pkg/cine/schema_contract_test.go
++++ b/pkg/cine/schema_contract_test.go
+@@ -295,7 +295,15 @@ func TestJSONSchemasMatchGoStructFieldsDefsAndRequiredProperties(t *testing.T) {
+ 		{"LookProfile", reflect.TypeFor[cine.LookProfile](), nil},
+ 		{"Keyframe", reflect.TypeFor[cine.Keyframe](), []string{"id", "attitude"}},
+ 		{"ShotSpec", reflect.TypeFor[cine.ShotSpec](), []string{"id", "role"}},
++		{"PanSweep", reflect.TypeFor[cine.PanSweep](), []string{"delta_deci_deg"}},
+ 		{"TransitionSpec", reflect.TypeFor[cine.TransitionSpec](), []string{"duration_ms", "curve"}},
++		{"RigMove", reflect.TypeFor[cine.RigMove](), []string{"from_spot", "to_spot"}},
++		{"FrameRate", reflect.TypeFor[cine.FrameRate](), []string{"num", "den"}},
++		{"SpeedRatio", reflect.TypeFor[cine.SpeedRatio](), []string{"capture_fps", "playback_fps"}},
++		{"SMPTETimecode", reflect.TypeFor[cine.SMPTETimecode](), []string{"hours", "minutes", "seconds", "frames", "rate"}},
++		{"AudioSampleClock", reflect.TypeFor[cine.AudioSampleClock](), []string{"sample_rate_hz", "sample_count"}},
++		{"MusicalTime", reflect.TypeFor[cine.MusicalTime](), []string{"bpm_hundredths", "bar", "beat"}},
++		{"SyncReference", reflect.TypeFor[cine.SyncReference](), nil},
+ 		{"Cue", reflect.TypeFor[cine.Cue](), []string{"id", "name"}},
+ 	}
+ 
+@@ -315,6 +323,8 @@ func TestJSONSchemasMatchGoStructFieldsDefsAndRequiredProperties(t *testing.T) {
+ 		{"CameraSlot", reflect.TypeFor[cine.CameraSlot](), []string{"id"}},
+ 		{"Ensemble", reflect.TypeFor[cine.Ensemble](), nil},
+ 		{"Subject", reflect.TypeFor[cine.Subject](), []string{"id", "name"}},
++		{"StageCoordMM", reflect.TypeFor[cine.StageCoordMM](), []string{"x_mm", "y_mm", "z_mm"}},
++		{"StageSpot", reflect.TypeFor[cine.StageSpot](), []string{"id", "position"}},
+ 		{"ParallelPair", reflect.TypeFor[cine.ParallelPair](), []string{"live_shot_spec", "anim_shot_spec"}},
+ 	}
+ 
+@@ -348,8 +358,14 @@ func TestJSONSchemasMatchGoStructFieldsDefsAndRequiredProperties(t *testing.T) {
+ 	if got := schemaDefNames(productionSchema); !slices.Equal(got, wantProductionDefs) {
+ 		t.Errorf("production.schema.json $defs keys = %v, want %v", got, wantProductionDefs)
+ 	}
+-	if got := schemaDefNames(takeSchema); !slices.Equal(got, []string{"SyncReference"}) {
+-		t.Errorf("take.schema.json $defs keys = %v, want [SyncReference]", got)
++	wantTakeDefs := []string{"AudioSampleClock", "FrameRate", "MusicalTime", "SMPTETimecode", "SpeedRatio", "SyncReference"}
++	if got := schemaDefNames(takeSchema); !slices.Equal(got, wantTakeDefs) {
++		t.Errorf("take.schema.json $defs keys = %v, want %v", got, wantTakeDefs)
++	}
++	for _, defName := range wantTakeDefs {
++		if !reflect.DeepEqual(takeSchema.Defs[defName], sceneSchema.Defs[defName]) {
++			t.Errorf("shared $defs.%s drifted between take.schema.json and scene.schema.json", defName)
++		}
+ 	}
+ 	if got := schemaDefNames(lensSchema); len(got) != 0 {
+ 		t.Errorf("lens_profile.schema.json $defs keys = %v, want empty", got)
