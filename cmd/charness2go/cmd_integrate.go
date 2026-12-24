@@ -1,0 +1,153 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/bdkaizer/cine-harness2go/internal/bench/godev"
+	"github.com/bdkaizer/cine-harness2go/internal/config"
+)
+
+func runIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("charness2go integrate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	cfgPath := fs.String("config", "", "Path to charness.json")
+	suiteName := fs.String("suite", "", "Optional suite name from charness.json (resolves --repo)")
+	workDir := fs.String("work-dir", "", "Completed work batch directory containing work_summary.json")
+	repoDir := fs.String("repo", "", "Target local git repository holding worker branches")
+	baseRef := fs.String("base-ref", "HEAD", "Base git ref for the integration branch")
+	branch := fs.String("branch", "", "Target integration branch name (required)")
+	branchesCSV := fs.String("branches", "", "Optional comma-separated explicit branch names (overrides --work-dir)")
+	skipCI := fs.Bool("skip-ci", false, "Skip running scripts/ci.sh after cherry-picking")
+	packAfter := fs.Bool("pack-workspace", false, "Invoke gem-pack after successful integration and CI")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	projCfg, baseDir, _, err := loadCLIProjectConfig(*cfgPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if strings.TrimSpace(*suiteName) != "" {
+		sc, sErr := projCfg.ResolveSuite(strings.TrimSpace(*suiteName), baseDir)
+		if sErr != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", sErr)
+			return 1
+		}
+		if strings.TrimSpace(*repoDir) == "" {
+			*repoDir = sc.Repo
+		}
+	}
+
+	res, err := godev.IntegrateWorkBatch(ctx, godev.IntegrateOptions{
+		WorkDir:      strings.TrimSpace(*workDir),
+		RepoDir:      strings.TrimSpace(*repoDir),
+		BaseRef:      strings.TrimSpace(*baseRef),
+		Branch:       strings.TrimSpace(*branch),
+		OnlyBranches: parseCSV(*branchesCSV),
+		SkipCI:       *skipCI,
+		GoProxyOff:   projCfg.Runtime.GoProxyOff,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	if *packAfter {
+		deliv := projCfg.Work.Delivery
+		out, pErr := godev.RunGemPack(ctx, godev.GemPackOptions{
+			Bin:       deliv.GemPackBin,
+			ReposRoot: config.ResolveConfigPath(baseDir, deliv.ReposRoot),
+			OutPath:   config.ResolveConfigPath(baseDir, deliv.GemPackOut),
+			ReposList: deliv.GemPackReposList,
+			NoFetch:   deliv.GemPackNoFetch,
+		})
+		if pErr != nil {
+			_, _ = fmt.Fprintf(stderr, "error: pack-workspace after integrate: %v\n", pErr)
+			return 1
+		}
+		if !*asJSON && out != "" {
+			_, _ = fmt.Fprintln(stdout, out)
+		}
+	}
+
+	if *asJSON {
+		enc, _ := json.MarshalIndent(res, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(enc))
+		return 0
+	}
+	_, _ = fmt.Fprintf(stdout, "Integrated %d branch(es) onto %s (%s) in %s (ci_ran=%v, ci_passed=%v)\n",
+		len(res.Merged), res.Branch, res.HeadSHA, res.RepoDir, res.CIRan, res.CIPassed)
+	for _, b := range res.Merged {
+		_, _ = fmt.Fprintf(stdout, "  - %s\n", b)
+	}
+	return 0
+}
+
+func runPackWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("charness2go pack-workspace", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	cfgPath := fs.String("config", "", "Path to charness.json")
+	binPath := fs.String("bin", "", "Path to gem-pack binary (default PATH or ~/cine/.bin/gem-pack)")
+	reposRoot := fs.String("repos", "", "Parent directory of cine repos (default gem-pack ~/cine)")
+	outPath := fs.String("out", "", "Output archive path (default ~/gdrive/gem/git/in/cine-workspace.tar.gz)")
+	reposList := fs.String("repos-list", "", "Optional comma-separated repo list override")
+	noFetch := fs.Bool("no-fetch", false, "Skip git fetch origin before packing")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	visited := visitedFlags(fs)
+	projCfg, baseDir, _, err := loadCLIProjectConfig(*cfgPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	deliv := projCfg.Work.Delivery
+	if !visited["bin"] && deliv.GemPackBin != "" {
+		*binPath = deliv.GemPackBin
+	}
+	if !visited["repos"] && deliv.ReposRoot != "" {
+		*reposRoot = config.ResolveConfigPath(baseDir, deliv.ReposRoot)
+	}
+	if !visited["out"] && deliv.GemPackOut != "" {
+		*outPath = config.ResolveConfigPath(baseDir, deliv.GemPackOut)
+	}
+	if !visited["repos-list"] && deliv.GemPackReposList != "" {
+		*reposList = deliv.GemPackReposList
+	}
+	if !visited["no-fetch"] {
+		*noFetch = deliv.GemPackNoFetch
+	}
+
+	out, err := godev.RunGemPack(ctx, godev.GemPackOptions{
+		Bin:       *binPath,
+		ReposRoot: *reposRoot,
+		OutPath:   *outPath,
+		ReposList: *reposList,
+		NoFetch:   *noFetch,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if out != "" {
+		_, _ = fmt.Fprintln(stdout, out)
+	}
+	return 0
+}

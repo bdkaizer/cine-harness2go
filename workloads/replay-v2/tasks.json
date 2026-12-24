@@ -1,0 +1,78 @@
+{
+  "name": "cine-replay-v2",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "staged-tools-duml-codec",
+      "domain": "binary-protocols",
+      "bundle": "bundles/staged-tools-duml.bundle",
+      "prompt_file": "prompts/staged-tools-duml.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/staged-tools-duml.test.patch",
+        "go_test_packages": ["./internal/protocol/duml/..."],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "staged-tools-blackmagic-rest",
+      "domain": "http-adapters",
+      "bundle": "bundles/staged-tools-blackmagic.bundle",
+      "prompt_file": "prompts/staged-tools-blackmagic.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/staged-tools-blackmagic.test.patch",
+        "go_test_packages": ["./internal/adapters/camera/...", "./internal/rigcfg/...", "./cmd/rs5-rigd/..."],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-tools-pocket4-atomic-pt",
+      "domain": "device-drivers",
+      "bundle": "bundles/staged-tools-pocket4-pt.bundle",
+      "prompt_file": "prompts/staged-tools-pocket4-pt.md",
+      "timeout_sec": 900,
+      "verify": {
+        "test_patch": "hidden_tests/staged-tools-pocket4-pt.test.patch",
+        "go_test_packages": ["./internal/adapters/pocket4/..."],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-tools-main-sync",
+      "domain": "cli-tools",
+      "bundle": "bundles/cine-tools-mainsync.bundle",
+      "prompt_file": "prompts/cine-tools-mainsync.md",
+      "timeout_sec": 900,
+      "verify": {
+        "test_patch": "hidden_tests/cine-tools-mainsync.test.patch",
+        "go_test_packages": ["./internal/applier/...", "./internal/bundle/..."],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "cine-dock-docs-pdf",
+      "domain": "cli-tools",
+      "bundle": "bundles/cine-dock-pdf.bundle",
+      "prompt_file": "prompts/cine-dock-pdf.md",
+      "timeout_sec": 900,
+      "verify": {
+        "test_patch": "hidden_tests/cine-dock-pdf.test.patch",
+        "go_test_packages": ["./cmd/dock/..."],
+        "test_skip": "^TestDocsEndToEndPdflatex$",
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

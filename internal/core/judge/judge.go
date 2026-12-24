@@ -18,7 +18,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/bench"
 	"github.com/bdkaizer/cine-harness2go/internal/core/selection"
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
-	"golang.org/x/sync/errgroup"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 // DefaultParallel is the default bounded concurrency for post-hoc judging.
@@ -117,7 +117,7 @@ func Selections(
 		parallel = DefaultParallel
 	}
 	out := make([]Scored, len(sels))
-	var g errgroup.Group
+	var g syncx.Group
 	g.SetLimit(parallel)
 
 	for i, sel := range sels {

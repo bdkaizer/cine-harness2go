@@ -179,6 +179,7 @@ func (s *Server) registerRoutes() {
 	// Runs & Patches
 	s.mux.HandleFunc("GET /api/runs", s.handleListRuns)
 	s.mux.HandleFunc("GET /api/runs/{kind}/{id}", s.handleGetRun)
+	s.mux.HandleFunc("GET /api/runs/{kind}/{id}/diagnose", s.handleDiagnoseRun)
 	s.mux.HandleFunc("GET /api/runs/{kind}/{id}/patch/{taskID}", s.handleGetTaskPatch)
 
 	// Jobs & SSE streaming

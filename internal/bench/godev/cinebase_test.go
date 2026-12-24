@@ -38,7 +38,7 @@ func TestCineBaseHarnessValidatesAndHooksEnforceFences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cine-base failed validation: %v", err)
 	}
-	if census.Subagents != 3 || census.Skills != 6 || census.Scripts != 4 || census.Hooks != 1 {
+	if census.Subagents != 3 || census.Skills != 7 || census.Scripts != 4 || census.Hooks != 1 {
 		t.Fatalf("unexpected cine-base census: %+v", census)
 	}
 
@@ -298,7 +298,9 @@ func TestCineWorkloadsLoadAndValidate(t *testing.T) {
 		wantTasks int
 	}{
 		{filepath.Join("..", "..", "..", "workloads", "replay", "tasks.json"), 5},
+		{filepath.Join("..", "..", "..", "workloads", "replay-v2", "tasks.json"), 5},
 		{filepath.Join("..", "..", "..", "workloads", "cine-fx", "tasks.json"), 4},
+		{filepath.Join("..", "..", "..", "workloads", "cine-fx-v2", "tasks.json"), 4},
 	} {
 		absPath, err := filepath.Abs(tc.rel)
 		if err != nil {
@@ -321,16 +323,21 @@ func TestCineWorkloadsLoadAndValidate(t *testing.T) {
 		}
 	}
 
-	issuesPath, err := filepath.Abs(filepath.Join("..", "..", "..", "workloads", "cine-fx", "issues.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	issues, err := godev.LoadIssuesFile(issuesPath)
-	if err != nil {
-		t.Fatalf("LoadIssuesFile(cine-fx/issues.json) failed: %v", err)
-	}
-	if len(issues) != 4 {
-		t.Fatalf("expected 4 cine-fx issues, got %d", len(issues))
+	for _, issuesRel := range []string{
+		filepath.Join("..", "..", "..", "workloads", "cine-fx", "issues.json"),
+		filepath.Join("..", "..", "..", "workloads", "cine-fx-v2", "issues.json"),
+	} {
+		issuesPath, err := filepath.Abs(issuesRel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		issues, err := godev.LoadIssuesFile(issuesPath)
+		if err != nil {
+			t.Fatalf("LoadIssuesFile(%s) failed: %v", issuesRel, err)
+		}
+		if len(issues) != 4 {
+			t.Fatalf("expected 4 issues in %s, got %d", issuesRel, len(issues))
+		}
 	}
 }
 
@@ -400,6 +407,112 @@ func TestReplayOracles(t *testing.T) {
 				t.Fatalf("expected reference solution to PASS %s, got %+v", oc.id, passRes)
 			}
 			t.Logf("%s oracle PASSED (%v/%v, vet=%v, ci=%v)", oc.id, passRes["n_passed"], passRes["n_criteria"], passRes["vet_ok"], passRes["ci_ok"])
+		})
+	}
+}
+
+func TestReplayV2Oracles(t *testing.T) {
+	if os.Getenv("CINE_VERIFY_REPLAY") != "1" {
+		t.Skip("set CINE_VERIFY_REPLAY=1 to run full Suite A2 oracle verification against sibling staged/staged-tools/cine-dock repos")
+	}
+
+	ctx := context.Background()
+	manifestPath, err := filepath.Abs(filepath.Join("..", "..", "..", "workloads", "replay-v2", "tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tasks, _, err := godev.LoadManifest(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]godev.ResolvedTask, len(tasks))
+	for _, ts := range tasks {
+		byID[ts.ID] = ts
+	}
+
+	oracles := []struct {
+		id        string
+		repo      string
+		baseRef   string
+		headRef   string
+		pathSpecs []string
+	}{
+		{
+			id:        "staged-tools-duml-codec",
+			repo:      "/home/wdk/cine/staged-tools",
+			baseRef:   "eb67e39~1",
+			headRef:   "eb67e39",
+			pathSpecs: []string{"internal/protocol/duml/", ":!*_test.go"},
+		},
+		{
+			id:        "staged-tools-blackmagic-rest",
+			repo:      "/home/wdk/cine/staged-tools",
+			baseRef:   "4735941~1",
+			headRef:   "4735941",
+			pathSpecs: []string{"internal/adapters/camera/", "internal/rigcfg/", "cmd/rs5-rigd/", ":!*_test.go"},
+		},
+		{
+			id:        "staged-tools-pocket4-atomic-pt",
+			repo:      "/home/wdk/cine/staged-tools",
+			baseRef:   "a95a870~1",
+			headRef:   "a95a870",
+			pathSpecs: []string{"internal/adapters/pocket4/", ":!*_test.go"},
+		},
+		{
+			id:        "cine-tools-main-sync",
+			repo:      "/home/wdk/cine/cine-tools",
+			baseRef:   "d5b7f62~1",
+			headRef:   "d5b7f62",
+			pathSpecs: []string{"internal/applier/", "internal/bundle/", ":!*_test.go"},
+		},
+		{
+			id:        "cine-dock-docs-pdf",
+			repo:      "/home/wdk/cine/cine-dock",
+			baseRef:   "5156434~1",
+			headRef:   "5156434",
+			pathSpecs: []string{"cmd/dock/", "scripts/ci.sh", ":!*_test.go"},
+		},
+	}
+
+	for _, oc := range oracles {
+		ts, ok := byID[oc.id]
+		if !ok {
+			t.Fatalf("missing task %s", oc.id)
+		}
+		t.Run(oc.id, func(t *testing.T) {
+			if _, stErr := os.Stat(ts.AbsBundle); stErr != nil {
+				t.Skipf("skipping oracle %s: workload bundle not present (%s)", oc.id, ts.AbsBundle)
+			}
+			if _, stErr := os.Stat(oc.repo); stErr != nil {
+				t.Skipf("skipping oracle %s: reference repo not present (%s)", oc.id, oc.repo)
+			}
+			emptyRes, err := godev.VerifyPatch(ctx, ts, nil, true)
+			if err != nil {
+				t.Fatalf("empty VerifyPatch error: %v", err)
+			}
+			if emptyRes["n_passed"] == emptyRes["n_criteria"] {
+				t.Fatalf("expected empty patch to FAIL %s, but it passed: %+v", oc.id, emptyRes)
+			}
+			t.Logf("%s empty patch failed as expected (%v/%v)", oc.id, emptyRes["n_passed"], emptyRes["n_criteria"])
+
+			args := append([]string{"diff", oc.baseRef, oc.headRef, "--"}, oc.pathSpecs...)
+			diffRes, err := procx.Run(ctx, procx.Spec{
+				Bin:     "git",
+				Args:    args,
+				Dir:     oc.repo,
+				Timeout: 30 * time.Second,
+			})
+			if err != nil || diffRes.ExitCode != 0 {
+				t.Fatalf("git diff %s..%s failed: (%+v, %v)", oc.baseRef, oc.headRef, diffRes, err)
+			}
+			passRes, err := godev.VerifyPatch(ctx, ts, []byte(diffRes.Stdout), true)
+			if err != nil {
+				t.Fatalf("oracle VerifyPatch error: %v", err)
+			}
+			if passRes["n_passed"] != passRes["n_criteria"] {
+				t.Fatalf("expected reference solution to PASS %s, got %+v", oc.id, passRes)
+			}
+			t.Logf("%s oracle PASSED (%v/%v, vet=%v, ci=%v, cov=%v%%)", oc.id, passRes["n_passed"], passRes["n_criteria"], passRes["vet_ok"], passRes["ci_ok"], passRes["coverage_pct"])
 		})
 	}
 }

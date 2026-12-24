@@ -238,8 +238,10 @@
           kind,
           suite: $("job-suite").value,
           stages,
+          only_tasks: $("job-only-tasks").value.trim(),
           tag: $("job-tag").value.trim(),
           work_dir: $("job-workdir").value.trim(),
+          integrate_branch: $("job-int-branch").value.trim(),
           workers: Number($("job-workers").value) || 0,
           offline: $("job-offline").checked,
           dry_run: $("job-dryrun").checked,
@@ -495,6 +497,7 @@
         <td class="mono">${fmtDur(r.duration_sec)}</td>
         <td>
           <button class="btn btn-ghost btn-sm" data-inspect-run="${idx}">Inspect</button>
+          <button class="btn btn-ghost btn-sm" data-diagnose-run="${idx}">Diagnose</button>
           ${r.kind === "work" ? `<button class="btn btn-ghost btn-sm" data-judge-work="${esc(r.path)}">Re-Judge</button>` : ""}
         </td>
       </tr>`).join("");
@@ -515,6 +518,26 @@
           })),
           regressions: [],
         }, "");
+      });
+    });
+    tb.querySelectorAll("[data-diagnose-run]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const r = state.runs[Number(b.dataset.diagnoseRun)];
+        const d = await api(`/api/runs/${encodeURIComponent(r.kind)}/${encodeURIComponent(r.id)}/diagnose`);
+        const list = d.diagnostics || [];
+        if (!list.length) {
+          toast(`No failures or prompt gaps in ${r.id}`);
+          return;
+        }
+        const text = list.map((x) =>
+          `[${x.category.toUpperCase()}] ${x.task_id} (${x.score_summary})\n  Detail: ${x.detail}\n  Action: ${x.suggested_action}\n`
+        ).join("\n");
+        const failedIDs = list.filter((x) => x.rerun_recommended).map((x) => x.task_id).join(",");
+        if (failedIDs) {
+          $("job-only-tasks").value = failedIDs;
+          if (d.suite) $("job-suite").value = d.suite;
+        }
+        openModal(`Diagnostics — ${r.id} (pre-filled Only Tasks: ${failedIDs || "none"})`, text, false);
       });
     });
     tb.querySelectorAll("[data-judge-work]").forEach((b) => {

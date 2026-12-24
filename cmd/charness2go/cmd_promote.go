@@ -17,7 +17,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/proposer"
 	"github.com/bdkaizer/cine-harness2go/internal/core/spec"
 	"github.com/bdkaizer/cine-harness2go/internal/quota"
-	"golang.org/x/sync/semaphore"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -119,7 +119,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 			if curatorModel == "" {
 				curatorModel = rt.ProposerModel
 			}
-			sem := semaphore.NewWeighted(int64(max(1, rt.MaxConcurrency)))
+			sem := syncx.NewWeighted(int64(max(1, rt.MaxConcurrency)))
 			var onSession func(context.Context) error
 			if !*offline {
 				qMon := quota.NewMonitor(quota.MonitorOptions{AgyBin: rt.AgyBin, Models: []string{curatorModel}})

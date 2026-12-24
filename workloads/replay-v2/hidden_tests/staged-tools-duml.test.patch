@@ -1,0 +1,254 @@
+diff --git a/internal/protocol/duml/duml_test.go b/internal/protocol/duml/duml_test.go
+new file mode 100644
+index 0000000..8af096a
+--- /dev/null
++++ b/internal/protocol/duml/duml_test.go
+@@ -0,0 +1,248 @@
++package duml
++
++import (
++	"bytes"
++	"errors"
++	"testing"
++)
++
++// bitwiseCRC8 mirrors the reference bit-by-bit DUML CRC-8 algorithm
++// (init=0x77, reflected poly=0x8C) to independently verify crc8Table.
++func bitwiseCRC8(data []byte) byte {
++	c := byte(0x77)
++	for _, b := range data {
++		c ^= b
++		for range 8 {
++			if c&1 != 0 {
++				c = (c >> 1) ^ 0x8C
++			} else {
++				c >>= 1
++			}
++		}
++	}
++	return c
++}
++
++// bitwiseCRC16 mirrors the reference bit-by-bit DUML CRC-16 algorithm
++// (init=0x3692, reflected poly=0x8408) to independently verify crc16Table.
++func bitwiseCRC16(data []byte) uint16 {
++	c := uint16(0x3692)
++	for _, b := range data {
++		c ^= uint16(b)
++		for range 8 {
++			if c&1 != 0 {
++				c = (c >> 1) ^ 0x8408
++			} else {
++				c >>= 1
++			}
++		}
++	}
++	return c
++}
++
++func TestCRCMatchesBitwiseReference(t *testing.T) {
++	t.Parallel()
++
++	vectors := [][]byte{
++		{},
++		{0x55, 0x0D, 0x04},
++		{0x55, 0x14, 0x04, 0x00, 0x02, 0x04, 0x01, 0x00, 0x40, 0x04, 0x05},
++		{0x00, 0xFF, 0xAA, 0x55, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0},
++	}
++	for i, vec := range vectors {
++		if got, want := ChecksumCRC8(vec), bitwiseCRC8(vec); got != want {
++			t.Errorf("vec[%d] ChecksumCRC8 = 0x%02x, want 0x%02x", i, got, want)
++		}
++		if got, want := ChecksumCRC16(vec), bitwiseCRC16(vec); got != want {
++			t.Errorf("vec[%d] ChecksumCRC16 = 0x%04x, want 0x%04x", i, got, want)
++		}
++	}
++}
++
++func TestEncodeDecodeRoundTrip(t *testing.T) {
++	t.Parallel()
++
++	cases := []struct {
++		name  string
++		frame Frame
++		wantV uint8
++	}{
++		{
++			name: "empty_payload_default_version",
++			frame: Frame{
++				Sender:   0x02,
++				Receiver: 0x04,
++				SeqNum:   0x1234,
++				CmdType:  0x40,
++				CmdSet:   CmdSetGimbal,
++				CmdID:    0x05,
++			},
++			wantV: DefaultVersion,
++		},
++		{
++			name: "non_empty_payload_explicit_version",
++			frame: Frame{
++				Version:  2,
++				Sender:   0x02,
++				Receiver: 0x01,
++				SeqNum:   0x0007,
++				CmdType:  0x00,
++				CmdSet:   CmdSetCamera,
++				CmdID:    0x01,
++				Payload:  []byte{0x01, 0x02, 0x03, 0x55},
++			},
++			wantV: 2,
++		},
++		{
++			name: "max_payload_size",
++			frame: Frame{
++				Version:  1,
++				Sender:   0x02,
++				Receiver: 0x05,
++				SeqNum:   0xFFFF,
++				CmdType:  0x80,
++				CmdSet:   CmdSetBattery,
++				CmdID:    0x06,
++				Payload:  bytes.Repeat([]byte{0xA5}, MaxPayloadLen),
++			},
++			wantV: 1,
++		},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			wire, err := Encode(tc.frame)
++			if err != nil {
++				t.Fatalf("Encode: %v", err)
++			}
++			got, err := Decode(wire)
++			if err != nil {
++				t.Fatalf("Decode: %v", err)
++			}
++			if got.Version != tc.wantV || got.Sender != tc.frame.Sender || got.Receiver != tc.frame.Receiver ||
++				got.SeqNum != tc.frame.SeqNum || got.CmdType != tc.frame.CmdType ||
++				got.CmdSet != tc.frame.CmdSet || got.CmdID != tc.frame.CmdID {
++				t.Fatalf("decoded header mismatch: got %+v, want %+v", got, tc.frame)
++			}
++			if !bytes.Equal(got.Payload, tc.frame.Payload) {
++				t.Fatalf("decoded payload mismatch: got %x, want %x", got.Payload, tc.frame.Payload)
++			}
++			// Mutating wire must not mutate decoded Payload.
++			if len(got.Payload) > 0 {
++				wire[HeaderLen] ^= 0xFF
++				if !bytes.Equal(got.Payload, tc.frame.Payload) {
++					t.Fatal("Decode aliased input buffer in Payload")
++				}
++			}
++		})
++	}
++}
++
++func TestEncodeAndDecodeErrors(t *testing.T) {
++	t.Parallel()
++
++	if _, err := Encode(Frame{Version: MaxVersion + 1}); !errors.Is(err, ErrInvalidVersion) {
++		t.Fatalf("Encode bad version err = %v, want ErrInvalidVersion", err)
++	}
++	if _, err := Encode(Frame{Payload: make([]byte, MaxPayloadLen+1)}); !errors.Is(err, ErrFrameTooLong) {
++		t.Fatalf("Encode oversized payload err = %v, want ErrFrameTooLong", err)
++	}
++
++	valid, err := Encode(Frame{Sender: 2, Receiver: 4, SeqNum: 1, CmdSet: CmdSetGimbal, CmdID: 5, Payload: []byte{1, 2}})
++	if err != nil {
++		t.Fatalf("Encode: %v", err)
++	}
++
++	if _, err := Decode(valid[:MinFrameLen-1]); !errors.Is(err, ErrFrameTooShort) {
++		t.Fatalf("Decode short err = %v, want ErrFrameTooShort", err)
++	}
++	if _, err := Decode(make([]byte, MaxFrameLen+1)); !errors.Is(err, ErrFrameTooLong) {
++		t.Fatalf("Decode long err = %v, want ErrFrameTooLong", err)
++	}
++
++	badSOF := append([]byte(nil), valid...)
++	badSOF[0] = 0xAA
++	if _, err := Decode(badSOF); !errors.Is(err, ErrInvalidSOF) {
++		t.Fatalf("Decode bad SOF err = %v, want ErrInvalidSOF", err)
++	}
++
++	badCRC8 := append([]byte(nil), valid...)
++	badCRC8[3] ^= 0xFF
++	if _, err := Decode(badCRC8); !errors.Is(err, ErrHeaderCRC8Invalid) {
++		t.Fatalf("Decode bad CRC8 err = %v, want ErrHeaderCRC8Invalid", err)
++	}
++
++	badCRC16 := append([]byte(nil), valid...)
++	badCRC16[len(badCRC16)-1] ^= 0xFF
++	if _, err := Decode(badCRC16); !errors.Is(err, ErrFrameCRC16Invalid) {
++		t.Fatalf("Decode bad CRC16 err = %v, want ErrFrameCRC16Invalid", err)
++	}
++
++	if _, err := Decode(append(append([]byte(nil), valid...), 0x00)); !errors.Is(err, ErrLengthMismatch) {
++		t.Fatalf("Decode extra trailing byte err = %v, want ErrLengthMismatch", err)
++	}
++
++	// Declared length < MinFrameLen with valid header CRC-8 must be rejected.
++	shortDecl := make([]byte, MinFrameLen)
++	shortDecl[0] = SOF
++	shortDecl[1] = 5
++	shortDecl[2] = 0x04
++	shortDecl[3] = ChecksumCRC8(shortDecl[:3])
++	if _, err := Decode(shortDecl); !errors.Is(err, ErrFrameTooShort) {
++		t.Fatalf("Decode declaredLen<MinFrameLen err = %v, want ErrFrameTooShort", err)
++	}
++	if frames, rem := ExtractFrames(append(shortDecl, SOF, 0x0D)); len(frames) != 0 || !bytes.Equal(rem, []byte{SOF, 0x0D}) {
++		t.Fatalf("ExtractFrames shortDecl+trailingSOF = (%+v, %x), want 0 frames and trailing 2-byte SOF prefix", frames, rem)
++	}
++}
++
++func TestExtractFramesResyncAndPartialTail(t *testing.T) {
++	t.Parallel()
++
++	f1, err := Encode(Frame{Sender: 0x04, Receiver: 0x02, SeqNum: 10, CmdSet: CmdSetGimbal, CmdID: 0x05, Payload: []byte{0x11, 0x22}})
++	if err != nil {
++		t.Fatalf("Encode f1: %v", err)
++	}
++	f2, err := Encode(Frame{Sender: 0x05, Receiver: 0x02, SeqNum: 11, CmdSet: CmdSetBattery, CmdID: 0x06, Payload: []byte{0x5A}})
++	if err != nil {
++		t.Fatalf("Encode f2: %v", err)
++	}
++	f3, err := Encode(Frame{Sender: 0x01, Receiver: 0x02, SeqNum: 12, CmdSet: CmdSetCamera, CmdID: 0x80, Payload: []byte{0x01, 0x02, 0x03}})
++	if err != nil {
++		t.Fatalf("Encode f3: %v", err)
++	}
++
++	// Simulate an 8-byte UDP datalink wrapper with decoy 0x55 bytes, a corrupt
++	// frame in the middle, two valid frames, and a truncated trailing frame.
++	corrupt := append([]byte(nil), f1...)
++	corrupt[len(corrupt)-1] ^= 0x55
++
++	var stream []byte
++	stream = append(stream, 0x00, 0x08, 0x55, 0xDE, 0xAD, 0xBE, 0xEF, 0x01)
++	stream = append(stream, f1...)
++	stream = append(stream, corrupt...)
++	stream = append(stream, f2...)
++	partial := f3[:7]
++	stream = append(stream, partial...)
++
++	frames, rem := ExtractFrames(stream)
++	if len(frames) != 2 {
++		t.Fatalf("ExtractFrames len = %d, want 2 (%+v)", len(frames), frames)
++	}
++	if frames[0].CmdSet != CmdSetGimbal || frames[0].CmdID != 0x05 || frames[0].SeqNum != 10 {
++		t.Fatalf("frames[0] = %+v, want gimbal 04/05 seq 10", frames[0])
++	}
++	if frames[1].CmdSet != CmdSetBattery || frames[1].CmdID != 0x06 || frames[1].SeqNum != 11 {
++		t.Fatalf("frames[1] = %+v, want battery 05/06 seq 11", frames[1])
++	}
++	if !bytes.Equal(rem, partial) {
++		t.Fatalf("remaining = %x, want partial tail %x", rem, partial)
++	}
++
++	// Appending the rest of f3 completes the third frame cleanly.
++	frames2, rem2 := ExtractFrames(append(rem, f3[7:]...))
++	if len(frames2) != 1 || frames2[0].SeqNum != 12 || len(rem2) != 0 {
++		t.Fatalf("second ExtractFrames = (%+v, %x), want 1 frame seq 12 and empty rem", frames2, rem2)
++	}
++}

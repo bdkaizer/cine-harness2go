@@ -20,7 +20,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/tree"
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 	"github.com/bdkaizer/cine-harness2go/internal/substrate/agy"
-	"golang.org/x/sync/errgroup"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 // WorkIssue describes one live code-development issue to dispatch to a worker.
@@ -255,7 +255,7 @@ func RunWorkBatch(ctx context.Context, issues []WorkIssue, opts WorkOptions) ([]
 
 	batchStart := time.Now().UTC()
 	results := make([]WorkResult, len(issues))
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := syncx.WithContext(ctx)
 	g.SetLimit(workers)
 
 	for i, iss := range issues {

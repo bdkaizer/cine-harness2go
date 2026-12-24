@@ -12,37 +12,44 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bdkaizer/cine-harness2go/internal/bench/godev"
 	"github.com/bdkaizer/cine-harness2go/internal/config"
 	"github.com/bdkaizer/cine-harness2go/internal/core/eval"
 	"github.com/bdkaizer/cine-harness2go/internal/core/promote"
+	"github.com/bdkaizer/cine-harness2go/internal/core/proposer"
+	"github.com/bdkaizer/cine-harness2go/internal/core/spec"
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
+	"github.com/bdkaizer/cine-harness2go/internal/quota"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 // PipelineRecord captures the end-to-end execution of `charness2go pipeline`.
 type PipelineRecord struct {
-	ID          string            `json:"id"`
-	Suite       string            `json:"suite"`
-	ConfigPath  string            `json:"config_path,omitempty"`
-	Stages      []string          `json:"stages"`
-	AutoApply   bool              `json:"auto_apply"`
-	StartedAt   string            `json:"started_at"`
-	FinishedAt  string            `json:"finished_at"`
-	DurationSec float64           `json:"duration_sec"`
-	OK          bool              `json:"ok"`
-	Error       string            `json:"error,omitempty"`
-	Steps       []PipelineStep    `json:"steps"`
-	Artifacts   map[string]string `json:"artifacts,omitempty"`
+	ID             string            `json:"id"`
+	Suite          string            `json:"suite"`
+	ConfigPath     string            `json:"config_path,omitempty"`
+	Stages         []string          `json:"stages"`
+	AutoApply      bool              `json:"auto_apply"`
+	StartedAt      string            `json:"started_at"`
+	FinishedAt     string            `json:"finished_at"`
+	DurationSec    float64           `json:"duration_sec"`
+	OK             bool              `json:"ok"`
+	Error          string            `json:"error,omitempty"`
+	TotalResources PhaseResources    `json:"total_resources"`
+	Steps          []PipelineStep    `json:"steps"`
+	Artifacts      map[string]string `json:"artifacts,omitempty"`
 }
 
-// PipelineStep logs the outcome and timing of one pipeline stage.
+// PipelineStep logs the outcome, timing, and resource usage of one pipeline stage.
 type PipelineStep struct {
-	Stage       string  `json:"stage"`
-	StartedAt   string  `json:"started_at"`
-	FinishedAt  string  `json:"finished_at"`
-	DurationSec float64 `json:"duration_sec"`
-	OK          bool    `json:"ok"`
-	Summary     string  `json:"summary,omitempty"`
-	Error       string  `json:"error,omitempty"`
+	Stage       string         `json:"stage"`
+	StartedAt   string         `json:"started_at"`
+	FinishedAt  string         `json:"finished_at"`
+	DurationSec float64        `json:"duration_sec"`
+	OK          bool           `json:"ok"`
+	Summary     string         `json:"summary,omitempty"`
+	Error       string         `json:"error,omitempty"`
+	Resources   PhaseResources `json:"resources"`
 }
 
 func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -51,8 +58,12 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	suiteName := fs.String("suite", "", "Suite name from charness.json (required)")
-	stagesCSV := fs.String("stages", "check,run,judge,eval,promote", "Comma-separated stages: check,run,work,judge,eval,promote,verify-fast")
+	stagesCSV := fs.String("stages", "check,run,judge,eval,promote", "Comma-separated stages: check,run,work,judge,eval,diagnose,promote,promote-curate,integrate,verify-fast,pack-workspace")
+	onlyTasks := fs.String("only-tasks", "", "Optional comma-separated task IDs restricting run stage (for targeted fix reruns)")
 	baselineRun := fs.String("baseline", "", "Optional baseline run/work directory for eval compare")
+	workDirFlag := fs.String("work-dir", "", "Optional explicit work directory for work/integrate stages")
+	integrateBranch := fs.String("integrate-branch", "", "Target git branch name for integrate stage (defaults to feat/integrated-<suite>-<stamp>)")
+	integrateBase := fs.String("integrate-base", "HEAD", "Base git ref for integrate stage")
 	promoteMode := fs.String("promote-mode", "", "Override promote staging mode (direct|curator)")
 	autoApply := fs.Bool("auto-apply", false, "Automatically apply a valid staged promotion proposal (default: stage only)")
 	offline := fs.Bool("offline", false, "Pass --offline where supported (dry/local tests)")
@@ -107,8 +118,10 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		commonCfgArgs = append(commonCfgArgs, "--config", loadedPath)
 	}
 	commonCfgArgs = append(commonCfgArgs, "--suite", *suiteName)
+
+	runTagArgs := slices.Clone(commonCfgArgs)
 	if suiteCfg.Tag != "" {
-		commonCfgArgs = append(commonCfgArgs, "--tag", suiteCfg.Tag)
+		runTagArgs = append(runTagArgs, "--tag", suiteCfg.Tag)
 	}
 
 	// Infer run namespace directory & library directory for downstream eval/promote.
@@ -122,7 +135,10 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		variant += "-" + suiteCfg.Tag
 	}
 	libDir := filepath.Join(rt.RunsDir, "library", *suiteName, fmt.Sprintf("k%d-%s", max(1, suiteCfg.K), variant))
-	workDir := filepath.Join(rt.RunsDir, "work-"+*suiteName+"-"+now.Format("20060102T150405Z"))
+	workDir := strings.TrimSpace(*workDirFlag)
+	if workDir == "" {
+		workDir = filepath.Join(rt.RunsDir, "work-"+*suiteName+"-"+now.Format("20060102T150405Z"))
+	}
 
 	var primaryRunRef string
 	var stagedPromoID string
@@ -133,12 +149,25 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		rec.DurationSec = end.Sub(now).Seconds()
 		rec.OK = ok
 		rec.Error = errMsg
-		outPath := filepath.Join(rt.RunsDir, "pipelines", pipeID, "pipeline_run.json")
+		var totals PhaseResources
+		for _, st := range rec.Steps {
+			totals.add(st.Resources)
+		}
+		rec.TotalResources = totals
+
+		pipeDir := filepath.Join(rt.RunsDir, "pipelines", pipeID)
+		summaryMD := RenderPipelineSummary(rec)
+		summaryPath := filepath.Join(pipeDir, "pipeline_summary.md")
+		if err := fsx.AtomicWrite(summaryPath, []byte(summaryMD), 0o644); err == nil {
+			rec.Artifacts["summary_md"] = summaryPath
+		}
+		outPath := filepath.Join(pipeDir, "pipeline_run.json")
 		if enc, mErr := json.MarshalIndent(rec, "", "  "); mErr == nil {
 			_ = fsx.AtomicWrite(outPath, append(enc, '\n'), 0o644)
 		}
-		_, _ = fmt.Fprintf(stderr, "[pipeline] %s DONE ok=%v elapsed=%s record=%s\n",
-			pipeID, ok, end.Sub(now).Round(time.Second), outPath)
+		_, _ = fmt.Fprint(stdout, summaryMD)
+		_, _ = fmt.Fprintf(stderr, "[pipeline] %s DONE ok=%v elapsed=%s record=%s summary=%s\n",
+			pipeID, ok, end.Sub(now).Round(time.Second), outPath, summaryPath)
 		if !ok {
 			return 1
 		}
@@ -147,6 +176,7 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	for _, stage := range stages {
 		stStart := time.Now().UTC()
+		ruBefore := captureRusage()
 		_, _ = fmt.Fprintf(stderr, "[pipeline] STAGE START: %s (suite=%s)\n", stage, *suiteName)
 		step := PipelineStep{
 			Stage:     stage,
@@ -154,6 +184,7 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 
 		var stageErr error
+		var extraRes PhaseResources
 		switch strings.ToLower(stage) {
 		case "check":
 			cArgs := slices.Clone(commonCfgArgs)
@@ -167,7 +198,10 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			}
 
 		case "run":
-			rArgs := slices.Clone(commonCfgArgs)
+			rArgs := slices.Clone(runTagArgs)
+			if strings.TrimSpace(*onlyTasks) != "" {
+				rArgs = append(rArgs, "--only-tasks", strings.TrimSpace(*onlyTasks))
+			}
 			if *offline {
 				rArgs = append(rArgs, "--offline")
 			}
@@ -178,6 +212,8 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 				rec.Artifacts["run_dir"] = runNSDir
 				rec.Artifacts["library_dir"] = libDir
 				step.Summary = "sweep completed: " + runNS
+				extraRes = collectRunPhaseUsage(rt.RunsDir, runNSDir)
+				extraRes.ArtifactsBytes += dirSizeBytes(libDir)
 			}
 
 		case "work":
@@ -195,10 +231,11 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 				primaryRunRef = workDir
 				rec.Artifacts["work_dir"] = workDir
 				step.Summary = "work batch completed: " + workDir
+				extraRes = collectWorkPhaseUsage(workDir)
 			}
 
 		case "judge":
-			jArgs := slices.Clone(commonCfgArgs)
+			jArgs := slices.Clone(runTagArgs)
 			if primaryRunRef == workDir {
 				jArgs = append(jArgs, "--work-dir", workDir)
 			}
@@ -209,8 +246,10 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 				if primaryRunRef == workDir {
 					target = workDir
 				}
-				rec.Artifacts["judged_json"] = filepath.Join(target, "judged.json")
-				step.Summary = "judged: " + filepath.Join(target, "judged.json")
+				judgedPath := filepath.Join(target, "judged.json")
+				rec.Artifacts["judged_json"] = judgedPath
+				step.Summary = "judged: " + judgedPath
+				extraRes.ArtifactsBytes = fileSizeBytes(judgedPath)
 			}
 
 		case "eval":
@@ -248,9 +287,31 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			rec.Artifacts["eval_json"] = jp
 			rec.Artifacts["eval_md"] = mp
 			step.Summary = fmt.Sprintf("eval saved (%d task(s), %d regression(s)): %s", len(rep.TaskOrder), len(rep.Regressions), mp)
+			extraRes.ArtifactsBytes = fileSizeBytes(jp) + fileSizeBytes(mp)
 
-		case "promote":
-			pol := policyFromConfig(projCfg, baseDir, "", *promoteMode, false, nil, nil)
+		case "diagnose":
+			targetRef := primaryRunRef
+			if targetRef == "" {
+				targetRef = runNSDir
+			}
+			snap, lErr := eval.LoadRunSnapshot(targetRef, "")
+			if lErr != nil {
+				stageErr = fmt.Errorf("diagnose load %s: %w", targetRef, lErr)
+				break
+			}
+			diags := eval.DiagnoseRun(snap)
+			for _, d := range diags {
+				_, _ = fmt.Fprintf(stdout, "[diagnose] [%s] %s (%s): %s -> %s\n",
+					d.Category, d.TaskID, d.ScoreSummary, d.Detail, d.SuggestedAction)
+			}
+			step.Summary = fmt.Sprintf("diagnosed %d issue(s) across %d task(s)", len(diags), len(snap.TaskOrder))
+
+		case "promote", "promote-curate":
+			effPromoteMode := strings.TrimSpace(*promoteMode)
+			if strings.EqualFold(stage, "promote-curate") {
+				effPromoteMode = "curator"
+			}
+			pol := policyFromConfig(projCfg, baseDir, "", effPromoteMode, false, nil, nil)
 			judged := filepath.Join(runNSDir, "judged.json")
 			cands, cErr := collectLessonsForPromote(projCfg, baseDir, libDir, judged, pol)
 			if cErr != nil {
@@ -263,10 +324,40 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 				break
 			}
 			promoRoot := filepath.Join(rt.RunsDir, "promotions")
+			var curatorCh proposer.Channel
+			if pol.Mode == "curator" {
+				curatorModel := projCfg.Promote.CuratorModel
+				if curatorModel == "" {
+					curatorModel = rt.ProposerModel
+				}
+				sem := syncx.NewWeighted(int64(max(1, rt.MaxConcurrency)))
+				var onSession func(context.Context) error
+				if !*offline {
+					qMon := quota.NewMonitor(quota.MonitorOptions{AgyBin: rt.AgyBin, Models: []string{curatorModel}})
+					onSession = qMon.OnSession
+				}
+				ch, chErr := proposer.NewAgyChannel(proposer.AgyOptions{
+					Spec:              spec.ChannelSpec{Kind: "agy", Model: curatorModel, Effort: "high", Timeout: 1800},
+					AuditDir:          filepath.Join(promoRoot, "_audit"),
+					AgyBin:            rt.AgyBin,
+					OAuthTokenPath:    defaultOAuthTokenPath(),
+					RequireOAuth:      !*offline,
+					Sandbox:           rt.AgySandbox,
+					EnforceModelMatch: !*offline,
+					Sem:               sem,
+					OnSession:         onSession,
+				})
+				if chErr != nil {
+					stageErr = chErr
+					break
+				}
+				curatorCh = ch
+			}
 			prop, sErr := promote.StageProposal(ctx, promote.StageOptions{
 				PromotionsRoot: promoRoot,
 				Policy:         pol,
 				Candidates:     filtered.Eligible,
+				Curator:        curatorCh,
 			})
 			if sErr != nil {
 				stageErr = sErr
@@ -275,7 +366,11 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			stagedPromoID = prop.ID
 			rec.Artifacts["promotion_id"] = prop.ID
 			rec.Artifacts["promotion_diff"] = prop.DiffPath
-			step.Summary = fmt.Sprintf("staged %s (%d files, valid=%v)", prop.ID, len(prop.Diffs), prop.Validation.Valid)
+			step.Summary = fmt.Sprintf("staged %s (mode=%s, %d files, valid=%v)", prop.ID, prop.Mode, len(prop.Diffs), prop.Validation.Valid)
+			if pol.Mode == "curator" {
+				extraRes = collectCuratorAuditUsage(filepath.Join(promoRoot, "_audit"), stStart)
+			}
+			extraRes.ArtifactsBytes += dirSizeBytes(filepath.Join(promoRoot, prop.ID))
 			if *autoApply {
 				if !prop.Validation.Valid {
 					stageErr = fmt.Errorf("auto-apply blocked: validation failed: %s", strings.Join(prop.Validation.Errors, "; "))
@@ -288,6 +383,49 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 				}
 				step.Summary = fmt.Sprintf("applied %s to %s", applied.ID, applied.TargetHarness)
 			}
+
+		case "integrate":
+			targetBranch := strings.TrimSpace(*integrateBranch)
+			if targetBranch == "" {
+				targetBranch = fmt.Sprintf("feat/integrated-%s-%s", *suiteName, now.Format("20060102T150405Z"))
+			}
+			iRes, iErr := godev.IntegrateWorkBatch(ctx, godev.IntegrateOptions{
+				WorkDir:    workDir,
+				RepoDir:    suiteCfg.Repo,
+				BaseRef:    strings.TrimSpace(*integrateBase),
+				Branch:     targetBranch,
+				GoProxyOff: projCfg.Runtime.GoProxyOff,
+			})
+			if iErr != nil {
+				stageErr = iErr
+				break
+			}
+			rec.Artifacts["integrated_branch"] = iRes.Branch
+			rec.Artifacts["integrated_sha"] = iRes.HeadSHA
+			step.Summary = fmt.Sprintf("integrated %d branch(es) onto %s (ci_passed=%v)", len(iRes.Merged), iRes.Branch, iRes.CIPassed)
+
+		case "pack-workspace":
+			deliv := projCfg.Work.Delivery
+			pOut, pErr := godev.RunGemPack(ctx, godev.GemPackOptions{
+				Bin:       deliv.GemPackBin,
+				ReposRoot: config.ResolveConfigPath(baseDir, deliv.ReposRoot),
+				OutPath:   config.ResolveConfigPath(baseDir, deliv.GemPackOut),
+				ReposList: deliv.GemPackReposList,
+				NoFetch:   deliv.GemPackNoFetch || *offline,
+			})
+			if pErr != nil {
+				stageErr = pErr
+				break
+			}
+			if pOut != "" {
+				_, _ = fmt.Fprintln(stdout, pOut)
+			}
+			outTar := config.ResolveConfigPath(baseDir, deliv.GemPackOut)
+			if outTar != "" {
+				rec.Artifacts["workspace_tar_gz"] = outTar
+				extraRes.ArtifactsBytes = fileSizeBytes(outTar)
+			}
+			step.Summary = "gem-pack synced cine-workspace.tar.gz"
 
 		case "verify-fast":
 			vWorkDir := filepath.Join(rt.RunsDir, "work-"+*suiteName+"-verify-"+now.Format("20060102T150405Z"))
@@ -304,6 +442,7 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			} else {
 				rec.Artifacts["verify_work_dir"] = vWorkDir
 				step.Summary = fmt.Sprintf("post-promotion fast verification passed (%s, promo=%s)", vWorkDir, stagedPromoID)
+				extraRes = collectWorkPhaseUsage(vWorkDir)
 			}
 
 		default:
@@ -311,6 +450,10 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 
 		stEnd := time.Now().UTC()
+		ruAfter := captureRusage()
+		stepRes := diffRusage(ruBefore, ruAfter)
+		stepRes.add(extraRes)
+		step.Resources = stepRes
 		step.FinishedAt = stEnd.Format(time.RFC3339)
 		step.DurationSec = stEnd.Sub(stStart).Seconds()
 		if stageErr != nil {
@@ -322,8 +465,8 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 		step.OK = true
 		rec.Steps = append(rec.Steps, step)
-		_, _ = fmt.Fprintf(stderr, "[pipeline] STAGE DONE:  %s (%s, elapsed=%s)\n",
-			stage, step.Summary, stEnd.Sub(stStart).Round(time.Second))
+		_, _ = fmt.Fprintf(stderr, "[pipeline] STAGE DONE:  %s (%s, elapsed=%s, cpu=%.1fs)\n",
+			stage, step.Summary, stEnd.Sub(stStart).Round(time.Second), step.Resources.CPUTotalSec)
 	}
 
 	return finishRec(true, "")

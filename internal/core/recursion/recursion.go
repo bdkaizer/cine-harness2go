@@ -25,7 +25,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/proposer"
 	"github.com/bdkaizer/cine-harness2go/internal/core/spec"
 	"github.com/bdkaizer/cine-harness2go/internal/core/tree"
-	"golang.org/x/sync/errgroup"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 // Core retry and concurrency bounds matching `recursion.py`.
@@ -865,7 +865,7 @@ func boundedMapE[T any, R any](width int, items []T, fn func(T) (R, error)) ([]R
 		}
 		return out, nil
 	}
-	var g errgroup.Group
+	var g syncx.Group
 	g.SetLimit(n)
 	for i, it := range items {
 		g.Go(func() error {
