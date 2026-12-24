@@ -97,7 +97,9 @@
       "no_push": true,
       "repos_root": "..",
       "gem_pack_bin": "/home/wdk/cine/.bin/gem-pack",
-      "gem_pack_out": "/home/wdk/gdrive/gem/git/in/cine-workspace.tar.gz"
+      "gem_pack_out": "/home/wdk/gdrive/gem/git/in/cine-workspace.tar.gz",
+      "gem_pack_scip_out": "/home/wdk/gdrive/gem/git/in/cine-scip.tar.xz",
+      "graph_sync_bin": "/home/wdk/cine/.bin/cine-graph-sync"
     }
   },
   "eval": {

@@ -413,12 +413,16 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 
 		case "pack-workspace":
 			deliv := projCfg.Work.Delivery
+			reposRoot := config.ResolveConfigPath(baseDir, deliv.ReposRoot)
+			outTar := config.ResolveConfigPath(baseDir, deliv.GemPackOut)
+			scipTar := config.ResolveConfigPath(baseDir, deliv.GemPackScipOut)
 			pOut, pErr := godev.RunGemPack(ctx, godev.GemPackOptions{
-				Bin:       deliv.GemPackBin,
-				ReposRoot: config.ResolveConfigPath(baseDir, deliv.ReposRoot),
-				OutPath:   config.ResolveConfigPath(baseDir, deliv.GemPackOut),
-				ReposList: deliv.GemPackReposList,
-				NoFetch:   deliv.GemPackNoFetch || *offline,
+				Bin:         deliv.GemPackBin,
+				ReposRoot:   reposRoot,
+				OutPath:     outTar,
+				ScipOutPath: scipTar,
+				ReposList:   deliv.GemPackReposList,
+				NoFetch:     deliv.GemPackNoFetch || *offline,
 			})
 			if pErr != nil {
 				stageErr = pErr
@@ -427,12 +431,43 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			if pOut != "" {
 				_, _ = fmt.Fprintln(stdout, pOut)
 			}
-			outTar := config.ResolveConfigPath(baseDir, deliv.GemPackOut)
 			if outTar != "" {
 				rec.Artifacts["workspace_tar_gz"] = outTar
-				extraRes.ArtifactsBytes = fileSizeBytes(outTar)
+				extraRes.ArtifactsBytes += fileSizeBytes(outTar)
 			}
-			step.Summary = "gem-pack synced cine-workspace.tar.gz"
+			if scipTar != "" {
+				rec.Artifacts["scip_tar_xz"] = scipTar
+				extraRes.ArtifactsBytes += fileSizeBytes(scipTar)
+			}
+			syncedGraph := false
+			if strings.TrimSpace(deliv.GraphSyncBin) != "" {
+				gOut, gErr := godev.RunGraphSync(ctx, godev.GraphSyncOptions{
+					Bin:       deliv.GraphSyncBin,
+					ReposRoot: reposRoot,
+					ScipTar:   scipTar,
+					ReposList: deliv.GemPackReposList,
+					GraphDir:  rt.SpannerCGProjectPath,
+				})
+				if gErr != nil {
+					stageErr = gErr
+					break
+				}
+				if gOut != "" {
+					_, _ = fmt.Fprintln(stdout, gOut)
+				}
+				if rt.SpannerCGProjectPath != "" {
+					rec.Artifacts["sqlite_graph_dir"] = rt.SpannerCGProjectPath
+				}
+				syncedGraph = true
+			}
+			switch {
+			case scipTar != "" && syncedGraph:
+				step.Summary = "gem-pack synced cine-workspace.tar.gz + cine-scip.tar.xz and refreshed local SQLite graph"
+			case scipTar != "":
+				step.Summary = "gem-pack synced cine-workspace.tar.gz + cine-scip.tar.xz"
+			default:
+				step.Summary = "gem-pack synced cine-workspace.tar.gz"
+			}
 
 		case "verify-fast":
 			vWorkDir := filepath.Join(rt.RunsDir, "work-"+*suiteName+"-verify-"+now.Format("20060102T150405Z"))

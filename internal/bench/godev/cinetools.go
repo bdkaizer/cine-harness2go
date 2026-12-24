@@ -362,15 +362,16 @@ func RunGemApply(ctx context.Context, opts GemApplyOptions) (string, error) {
 }
 
 // GemPackOptions configures invoking `cine-tools`'s `gem-pack` binary to build
-// a full-family rolling `cine-workspace.tar.gz` bundle archive (for Google Drive
-// / Gemini VM hydration).
+// a full-family rolling `cine-workspace.tar.gz` bundle archive (and optional
+// `cine-scip.tar.xz` SCIP index archive) for Google Drive / Gemini VM hydration.
 type GemPackOptions struct {
-	Bin        string // optional override; defaults to PATH `gem-pack` or `~/cine/.bin/gem-pack`
-	ReposRoot  string // optional `--repos` parent directory (defaults to gem-pack's ~/cine)
-	OutPath    string // optional `--out` path (defaults to ~/gdrive/gem/git/in/cine-workspace.tar.gz)
-	ReposList  string // optional `--repos-list` comma list (empty uses gem-pack canonical cine-family list)
-	NoFetch    bool   // pass `--no-fetch` (offline/local pack without hitting origin)
-	TimeoutSec int
+	Bin         string // optional override; defaults to PATH `gem-pack` or `~/cine/.bin/gem-pack`
+	ReposRoot   string // optional `--repos` parent directory (defaults to gem-pack's ~/cine)
+	OutPath     string // optional `--out` path (defaults to ~/gdrive/gem/git/in/cine-workspace.tar.gz)
+	ScipOutPath string // optional `--scip-out` path (e.g. ~/gdrive/gem/git/in/cine-scip.tar.xz)
+	ReposList   string // optional `--repos-list` comma list (empty uses gem-pack canonical cine-family list)
+	NoFetch     bool   // pass `--no-fetch` (offline/local pack without hitting origin)
+	TimeoutSec  int
 }
 
 // ResolveGemPackBin locates `gem-pack` via explicit override, `$PATH`, or `~/cine/.bin/gem-pack`.
@@ -401,6 +402,9 @@ func RunGemPack(ctx context.Context, opts GemPackOptions) (string, error) {
 	if strings.TrimSpace(opts.OutPath) != "" {
 		args = append(args, "--out", strings.TrimSpace(opts.OutPath))
 	}
+	if strings.TrimSpace(opts.ScipOutPath) != "" {
+		args = append(args, "--scip-out", strings.TrimSpace(opts.ScipOutPath))
+	}
 	if strings.TrimSpace(opts.ReposList) != "" {
 		args = append(args, "--repos-list", strings.TrimSpace(opts.ReposList))
 	}
@@ -423,6 +427,72 @@ func RunGemPack(ctx context.Context, opts GemPackOptions) (string, error) {
 	}
 	if res.ExitCode != 0 {
 		return combined, fmt.Errorf("godev gem-pack exited %d: %s", res.ExitCode, combined)
+	}
+	return combined, nil
+}
+
+// GraphSyncOptions configures invoking `cine-graph-sync` to rebuild the local
+// unified SQLite SpannerCG code graph after `gem-pack` refreshes repos & SCIP.
+type GraphSyncOptions struct {
+	Bin        string // optional override; defaults to PATH `cine-graph-sync` or `~/cine/.bin/cine-graph-sync`
+	ReposRoot  string // optional `--repos-dir` parent directory
+	ScipTar    string // optional `--scip-tar` path to cine-scip.tar.xz
+	ReposList  string // optional `--repos` comma-separated repo list
+	GraphDir   string // optional `--graph-dir` local SQLite shadow workspace
+	TimeoutSec int
+}
+
+// ResolveGraphSyncBin locates `cine-graph-sync` via explicit override, `$PATH`,
+// or `~/cine/.bin/cine-graph-sync`.
+func ResolveGraphSyncBin(explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s
+	}
+	if found, err := exec.LookPath("cine-graph-sync"); err == nil && found != "" {
+		return found
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cand := filepath.Join(home, "cine", ".bin", "cine-graph-sync")
+		if st, stErr := os.Stat(cand); stErr == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return "cine-graph-sync"
+}
+
+// RunGraphSync invokes `cine-graph-sync` to refresh the local unified SQLite
+// SpannerCG code graph using live repos and the freshly built SCIP archive.
+func RunGraphSync(ctx context.Context, opts GraphSyncOptions) (string, error) {
+	bin := ResolveGraphSyncBin(opts.Bin)
+	var args []string
+	if strings.TrimSpace(opts.ReposRoot) != "" {
+		args = append(args, "--repos-dir", strings.TrimSpace(opts.ReposRoot))
+	}
+	if strings.TrimSpace(opts.ScipTar) != "" {
+		args = append(args, "--scip-tar", strings.TrimSpace(opts.ScipTar))
+	}
+	if strings.TrimSpace(opts.ReposList) != "" {
+		args = append(args, "--repos", strings.TrimSpace(opts.ReposList))
+	}
+	if strings.TrimSpace(opts.GraphDir) != "" {
+		args = append(args, "--graph-dir", strings.TrimSpace(opts.GraphDir))
+	}
+
+	timeout := time.Duration(opts.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 3 * time.Minute
+	}
+	res, err := procx.Run(ctx, procx.Spec{
+		Bin:     bin,
+		Args:    args,
+		Timeout: timeout,
+	})
+	combined := strings.TrimSpace(res.Stdout + "\n" + res.Stderr)
+	if err != nil {
+		return combined, fmt.Errorf("godev cine-graph-sync: %w (%s)", err, combined)
+	}
+	if res.ExitCode != 0 {
+		return combined, fmt.Errorf("godev cine-graph-sync exited %d: %s", res.ExitCode, combined)
 	}
 	return combined, nil
 }

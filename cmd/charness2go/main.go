@@ -132,7 +132,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  promote   Filter, stage, validate, apply, or rollback lesson promotions")
 	_, _ = fmt.Fprintln(w, "  pipeline        Run end-to-end check -> run/work -> judge -> eval -> promote -> integrate -> pack-workspace")
 	_, _ = fmt.Fprintln(w, "  integrate       Merge verified work-batch branches onto one integration branch and run scripts/ci.sh")
-	_, _ = fmt.Fprintln(w, "  pack-workspace  Invoke cine-tools gem-pack to refresh full-family cine-workspace.tar.gz for Gemini VM")
+	_, _ = fmt.Fprintln(w, "  pack-workspace  Run gem-pack (bundles + SCIP) and refresh local SQLite SpannerCG graph")
 	_, _ = fmt.Fprintln(w, "  web             Launch local web UI for config, jobs, eval comparison, and promotion")
 }
 

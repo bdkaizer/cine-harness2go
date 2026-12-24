@@ -126,8 +126,10 @@ type DeliveryConfig struct {
 	RunCI            bool   `json:"run_ci"`
 	GemPackBin       string `json:"gem_pack_bin,omitempty"`
 	GemPackOut       string `json:"gem_pack_out,omitempty"`
+	GemPackScipOut   string `json:"gem_pack_scip_out,omitempty"`
 	GemPackReposList string `json:"gem_pack_repos_list,omitempty"`
 	GemPackNoFetch   bool   `json:"gem_pack_no_fetch,omitempty"`
+	GraphSyncBin     string `json:"graph_sync_bin,omitempty"`
 }
 
 // EvalConfig configures comparison reports and regression guardrails.
@@ -750,8 +752,10 @@ func ProjectConfigJSONSchema() map[string]any {
 							"run_ci":              map[string]any{"type": "boolean"},
 							"gem_pack_bin":        map[string]any{"type": "string"},
 							"gem_pack_out":        map[string]any{"type": "string"},
+							"gem_pack_scip_out":   map[string]any{"type": "string"},
 							"gem_pack_repos_list": map[string]any{"type": "string"},
 							"gem_pack_no_fetch":   map[string]any{"type": "boolean"},
+							"graph_sync_bin":      map[string]any{"type": "string"},
 						},
 					},
 				},

@@ -66,12 +66,16 @@ func runIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.Write
 
 	if *packAfter {
 		deliv := projCfg.Work.Delivery
+		reposRoot := config.ResolveConfigPath(baseDir, deliv.ReposRoot)
+		outTar := config.ResolveConfigPath(baseDir, deliv.GemPackOut)
+		scipTar := config.ResolveConfigPath(baseDir, deliv.GemPackScipOut)
 		out, pErr := godev.RunGemPack(ctx, godev.GemPackOptions{
-			Bin:       deliv.GemPackBin,
-			ReposRoot: config.ResolveConfigPath(baseDir, deliv.ReposRoot),
-			OutPath:   config.ResolveConfigPath(baseDir, deliv.GemPackOut),
-			ReposList: deliv.GemPackReposList,
-			NoFetch:   deliv.GemPackNoFetch,
+			Bin:         deliv.GemPackBin,
+			ReposRoot:   reposRoot,
+			OutPath:     outTar,
+			ScipOutPath: scipTar,
+			ReposList:   deliv.GemPackReposList,
+			NoFetch:     deliv.GemPackNoFetch,
 		})
 		if pErr != nil {
 			_, _ = fmt.Fprintf(stderr, "error: pack-workspace after integrate: %v\n", pErr)
@@ -79,6 +83,23 @@ func runIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 		if !*asJSON && out != "" {
 			_, _ = fmt.Fprintln(stdout, out)
+		}
+		if strings.TrimSpace(deliv.GraphSyncBin) != "" {
+			rt := projCfg.ToRuntime(baseDir)
+			gOut, gErr := godev.RunGraphSync(ctx, godev.GraphSyncOptions{
+				Bin:       deliv.GraphSyncBin,
+				ReposRoot: reposRoot,
+				ScipTar:   scipTar,
+				ReposList: deliv.GemPackReposList,
+				GraphDir:  rt.SpannerCGProjectPath,
+			})
+			if gErr != nil {
+				_, _ = fmt.Fprintf(stderr, "error: cine-graph-sync after integrate: %v\n", gErr)
+				return 1
+			}
+			if !*asJSON && gOut != "" {
+				_, _ = fmt.Fprintln(stdout, gOut)
+			}
 		}
 	}
 
@@ -103,8 +124,11 @@ func runPackWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.W
 	binPath := fs.String("bin", "", "Path to gem-pack binary (default PATH or ~/cine/.bin/gem-pack)")
 	reposRoot := fs.String("repos", "", "Parent directory of cine repos (default gem-pack ~/cine)")
 	outPath := fs.String("out", "", "Output archive path (default ~/gdrive/gem/git/in/cine-workspace.tar.gz)")
+	scipOutPath := fs.String("scip-out", "", "Optional output tar.xz path for pre-built <repo>.scip indexes")
 	reposList := fs.String("repos-list", "", "Optional comma-separated repo list override")
 	noFetch := fs.Bool("no-fetch", false, "Skip git fetch origin before packing")
+	graphSyncBin := fs.String("graph-sync-bin", "", "Optional path to cine-graph-sync to refresh local SQLite SpannerCG index after packing")
+	noGraphSync := fs.Bool("no-graph-sync", false, "Skip running cine-graph-sync after gem-pack")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -128,19 +152,26 @@ func runPackWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.W
 	if !visited["out"] && deliv.GemPackOut != "" {
 		*outPath = config.ResolveConfigPath(baseDir, deliv.GemPackOut)
 	}
+	if !visited["scip-out"] && deliv.GemPackScipOut != "" {
+		*scipOutPath = config.ResolveConfigPath(baseDir, deliv.GemPackScipOut)
+	}
 	if !visited["repos-list"] && deliv.GemPackReposList != "" {
 		*reposList = deliv.GemPackReposList
 	}
 	if !visited["no-fetch"] {
 		*noFetch = deliv.GemPackNoFetch
 	}
+	if !visited["graph-sync-bin"] && deliv.GraphSyncBin != "" {
+		*graphSyncBin = deliv.GraphSyncBin
+	}
 
 	out, err := godev.RunGemPack(ctx, godev.GemPackOptions{
-		Bin:       *binPath,
-		ReposRoot: *reposRoot,
-		OutPath:   *outPath,
-		ReposList: *reposList,
-		NoFetch:   *noFetch,
+		Bin:         *binPath,
+		ReposRoot:   *reposRoot,
+		OutPath:     *outPath,
+		ScipOutPath: *scipOutPath,
+		ReposList:   *reposList,
+		NoFetch:     *noFetch,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -148,6 +179,23 @@ func runPackWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.W
 	}
 	if out != "" {
 		_, _ = fmt.Fprintln(stdout, out)
+	}
+	if !*noGraphSync && strings.TrimSpace(*graphSyncBin) != "" {
+		rt := projCfg.ToRuntime(baseDir)
+		gOut, gErr := godev.RunGraphSync(ctx, godev.GraphSyncOptions{
+			Bin:       *graphSyncBin,
+			ReposRoot: *reposRoot,
+			ScipTar:   *scipOutPath,
+			ReposList: *reposList,
+			GraphDir:  rt.SpannerCGProjectPath,
+		})
+		if gErr != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", gErr)
+			return 1
+		}
+		if gOut != "" {
+			_, _ = fmt.Fprintln(stdout, gOut)
+		}
 	}
 	return 0
 }
