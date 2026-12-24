@@ -27,12 +27,13 @@ const DefaultSpannerCGMaxResponseChars = 9400
 // rollout's isolated `$HOME/.gemini/config/mcp_config.json`.
 // Disabled by default to prevent time-travel answer leakage on replay suites.
 type SpannerCGOptions struct {
-	Enabled  bool
-	Backend  string // "omni" (default) or "cloud"
-	Endpoint string // default "127.0.0.1:15000" when Backend == "omni"
-	Bin      string // optional path to spannercg CLI; auto-detected when empty
-	MaxFiles int    // caps spannercg_explore maxFiles (default 2) so responses stay under agy's 10KB cap
-	ProxyBin string // optional path to charness2go binary for `_mcp-spannercg` proxy (defaults to os.Executable())
+	Enabled     bool
+	Backend     string // "sqlite" (default), "omni", or "cloud"
+	Endpoint    string // default "127.0.0.1:15000" when Backend == "omni"
+	ProjectPath string // local SQLite graph workspace (default ~/.local/share/cine-graph-all when Backend == "sqlite")
+	Bin         string // optional path to spannercg CLI; auto-detected when empty
+	MaxFiles    int    // caps spannercg_explore maxFiles (default 2) so responses stay under agy's 10KB cap
+	ProxyBin    string // optional path to charness2go binary for `_mcp-spannercg` proxy (defaults to os.Executable())
 }
 
 type agyMCPConfig struct {
@@ -104,18 +105,35 @@ func InstallSpannerCGMCP(isolatedHome string, cfg SpannerCGOptions) error {
 	}
 	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
 	if backend == "" {
-		backend = "omni"
-	}
-	endpoint := strings.TrimSpace(cfg.Endpoint)
-	if endpoint == "" && backend == "omni" {
-		endpoint = "127.0.0.1:15000"
+		backend = "sqlite"
 	}
 
-	envMap := map[string]string{
-		"SPANNERCG_SPANNER_BACKEND": backend,
-	}
-	if endpoint != "" {
-		envMap["SPANNERCG_SPANNER_ENDPOINT"] = endpoint
+	envMap := map[string]string{}
+	projectPath := strings.TrimSpace(cfg.ProjectPath)
+	if backend == "sqlite" {
+		if projectPath == "" {
+			if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+				projectPath = filepath.Join(home, ".local", "share", "cine-graph-all")
+			}
+		}
+		if projectPath == "" {
+			return fmt.Errorf("agy: spannercg sqlite backend requires project_path")
+		}
+		if _, stErr := os.Stat(filepath.Join(projectPath, ".spannercg")); stErr != nil {
+			return fmt.Errorf("agy: spannercg sqlite index not found at %s/.spannercg (run cine-graph-sync first): %w", projectPath, stErr)
+		}
+		// Point XDG_CONFIG_HOME to the isolated home so spannercg never reads
+		// a host-level Omni/Cloud config.json when running in pure SQLite mode.
+		envMap["XDG_CONFIG_HOME"] = filepath.Join(isolatedHome, ".config")
+	} else {
+		endpoint := strings.TrimSpace(cfg.Endpoint)
+		if endpoint == "" && backend == "omni" {
+			endpoint = "127.0.0.1:15000"
+		}
+		envMap["SPANNERCG_SPANNER_BACKEND"] = backend
+		if endpoint != "" {
+			envMap["SPANNERCG_SPANNER_ENDPOINT"] = endpoint
+		}
 	}
 	// Prepend the bin's directory to PATH so `#!/usr/bin/env node` inside
 	// nvm-installed spannercg always resolves the matching Node 22+ runtime.
@@ -131,8 +149,11 @@ func InstallSpannerCGMCP(isolatedHome string, cfg SpannerCGOptions) error {
 
 	cmdBin := bin
 	cmdArgs := []string{"serve", "--mcp", "--no-watch"}
+	if backend == "sqlite" && projectPath != "" {
+		cmdArgs = append(cmdArgs, "-p", projectPath)
+	}
 	maxFiles := cfg.MaxFiles
-	if maxFiles > 0 {
+	if maxFiles > 0 || backend == "sqlite" {
 		proxyBin := strings.TrimSpace(cfg.ProxyBin)
 		if proxyBin == "" {
 			if exe, eErr := os.Executable(); eErr == nil && exe != "" {
@@ -142,6 +163,9 @@ func InstallSpannerCGMCP(isolatedHome string, cfg SpannerCGOptions) error {
 		if proxyBin != "" {
 			cmdBin = proxyBin
 			cmdArgs = []string{"_mcp-spannercg", strconv.Itoa(maxFiles), bin}
+			if backend == "sqlite" && projectPath != "" {
+				cmdArgs = append(cmdArgs, projectPath)
+			}
 		}
 	}
 
@@ -175,7 +199,8 @@ func InstallSpannerCGMCP(isolatedHome string, cfg SpannerCGOptions) error {
 // when absent) and hides any newly created file via `.git/info/exclude` so it
 // never appears in `git status` or harvested patches.
 func SeedWorkspaceSpannerCG(wsDir string, cfg SpannerCGOptions) error {
-	if !cfg.Enabled || strings.TrimSpace(wsDir) == "" {
+	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
+	if !cfg.Enabled || strings.TrimSpace(wsDir) == "" || backend == "" || backend == "sqlite" {
 		return nil
 	}
 	cfgPath := filepath.Join(wsDir, "spannercg.json")
@@ -219,9 +244,11 @@ func inferRepoIDFromGoMod(goModPath string) string {
 // ClampSpannerCGExploreRequest rewrites a single JSON-RPC request line so any
 // `tools/call` targeting `spannercg_explore` has `arguments.maxFiles` bounded
 // to [1, maxFiles] (keeping responses under agy CLI's 10 KB inline tool cap).
-// Non-matching lines are returned unchanged.
-func ClampSpannerCGExploreRequest(line []byte, maxFiles int) []byte {
-	if maxFiles <= 0 || !bytes.Contains(line, []byte("spannercg_explore")) {
+// When sqliteProjectPath is non-empty, it also strips any remote `repo` field
+// and pins `projectPath` to sqliteProjectPath so queries always hit the local
+// unified SQLite graph cleanly. Non-matching lines are returned unchanged.
+func ClampSpannerCGExploreRequest(line []byte, maxFiles int, sqliteProjectPath string) []byte {
+	if (maxFiles <= 0 && sqliteProjectPath == "") || !bytes.Contains(line, []byte("spannercg_explore")) {
 		return line
 	}
 	var msg map[string]any
@@ -243,9 +270,15 @@ func ClampSpannerCGExploreRequest(line []byte, maxFiles int) []byte {
 		args = map[string]any{}
 		params["arguments"] = args
 	}
-	cur, hasCur := args["maxFiles"].(float64)
-	if !hasCur || cur <= 0 || int(cur) > maxFiles {
-		args["maxFiles"] = maxFiles
+	if maxFiles > 0 {
+		cur, hasCur := args["maxFiles"].(float64)
+		if !hasCur || cur <= 0 || int(cur) > maxFiles {
+			args["maxFiles"] = maxFiles
+		}
+	}
+	if sqliteProjectPath != "" {
+		delete(args, "repo")
+		args["projectPath"] = sqliteProjectPath
 	}
 	out, err := json.Marshal(msg)
 	if err != nil {
@@ -332,12 +365,29 @@ func trimExploreText(text string, maxChars int) string {
 	return cut + footer
 }
 
-// RunSpannerCGMCPProxy runs `spannercgBin serve --mcp --no-watch` as a child
-// stdio MCP server, transparently clamping `spannercg_explore` `maxFiles` to
-// maxFiles and trimming oversized text responses below `agy`'s 10 KB inline cap.
-func RunSpannerCGMCPProxy(maxFiles int, spannercgBin string, stdin io.Reader, stdout, stderr io.Writer) int {
-	cmd := exec.Command(spannercgBin, "serve", "--mcp", "--no-watch")
+// RunSpannerCGMCPProxy runs `spannercgBin serve --mcp --no-watch` (plus `-p sqliteProjectPath`
+// when running in local SQLite mode) as a child stdio MCP server, transparently
+// clamping `spannercg_explore` `maxFiles` and trimming oversized text responses
+// below `agy`'s 10 KB inline cap.
+func RunSpannerCGMCPProxy(maxFiles int, spannercgBin, sqliteProjectPath string, stdin io.Reader, stdout, stderr io.Writer) int {
+	args := []string{"serve", "--mcp", "--no-watch"}
+	if strings.TrimSpace(sqliteProjectPath) != "" {
+		args = append(args, "-p", strings.TrimSpace(sqliteProjectPath))
+	}
+	cmd := exec.Command(spannercgBin, args...)
 	cmd.Stderr = stderr
+	if strings.TrimSpace(sqliteProjectPath) != "" {
+		// Strip any remote SPANNERCG_SPANNER_* env vars so child stays pure SQLite.
+		filtered := make([]string, 0, len(os.Environ()))
+		for _, kv := range os.Environ() {
+			k, _, _ := strings.Cut(kv, "=")
+			if strings.HasPrefix(k, "SPANNERCG_SPANNER_") || strings.HasPrefix(k, "SPANNERCG_REGISTRY_") {
+				continue
+			}
+			filtered = append(filtered, kv)
+		}
+		cmd.Env = filtered
+	}
 	childIn, err := cmd.StdinPipe()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: stdin pipe: %v\n", err)
@@ -370,7 +420,7 @@ func RunSpannerCGMCPProxy(maxFiles int, spannercgBin string, stdin io.Reader, st
 	sc := bufio.NewScanner(stdin)
 	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for sc.Scan() {
-		rewritten := ClampSpannerCGExploreRequest(sc.Bytes(), maxFiles)
+		rewritten := ClampSpannerCGExploreRequest(sc.Bytes(), maxFiles, strings.TrimSpace(sqliteProjectPath))
 		if _, wErr := childIn.Write(append(rewritten, '\n')); wErr != nil {
 			break
 		}

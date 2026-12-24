@@ -72,6 +72,83 @@ func TestInstallSpannerCGMCPWritesWarmStdioConfig(t *testing.T) {
 	}
 }
 
+func TestInstallSpannerCGMCPSQLiteMode(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	fakeBin := filepath.Join(tmp, "bin", "spannercg")
+	if err := os.MkdirAll(filepath.Dir(fakeBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeProxy := filepath.Join(tmp, "bin", "charness2go")
+	if err := os.WriteFile(fakeProxy, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	graphDir := filepath.Join(tmp, "cine-graph-all")
+	// Missing .spannercg should fail clearly.
+	if err := InstallSpannerCGMCP(filepath.Join(tmp, "home-missing"), SpannerCGOptions{
+		Enabled:     true,
+		Backend:     "sqlite",
+		ProjectPath: graphDir,
+		Bin:         fakeBin,
+		ProxyBin:    fakeProxy,
+		MaxFiles:    2,
+	}); err == nil || !strings.Contains(err.Error(), "cine-graph-sync") {
+		t.Fatalf("expected missing index error mentioning cine-graph-sync, got %v", err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(graphDir, ".spannercg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(tmp, "home")
+	err := InstallSpannerCGMCP(home, SpannerCGOptions{
+		Enabled:     true,
+		Backend:     "sqlite",
+		ProjectPath: graphDir,
+		Bin:         fakeBin,
+		ProxyBin:    fakeProxy,
+		MaxFiles:    2,
+	})
+	if err != nil {
+		t.Fatalf("InstallSpannerCGMCP sqlite: %v", err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"))
+	if err != nil {
+		t.Fatalf("read mcp_config.json: %v", err)
+	}
+	var got agyMCPConfig
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal mcp_config.json: %v", err)
+	}
+	srv := got.MCPServers["spannercg"]
+	if srv.Command != fakeProxy {
+		t.Fatalf("expected proxy command %q, got %q", fakeProxy, srv.Command)
+	}
+	wantArgs := []string{"_mcp-spannercg", "2", fakeBin, graphDir}
+	if len(srv.Args) != len(wantArgs) {
+		t.Fatalf("unexpected args: got %v, want %v", srv.Args, wantArgs)
+	}
+	for i := range wantArgs {
+		if srv.Args[i] != wantArgs[i] {
+			t.Fatalf("arg[%d]: got %q, want %q", i, srv.Args[i], wantArgs[i])
+		}
+	}
+	if srv.Env["XDG_CONFIG_HOME"] != filepath.Join(home, ".config") {
+		t.Fatalf("expected isolated XDG_CONFIG_HOME, got %q", srv.Env["XDG_CONFIG_HOME"])
+	}
+	if _, hasOmni := srv.Env["SPANNERCG_SPANNER_BACKEND"]; hasOmni {
+		t.Fatalf("did not expect SPANNERCG_SPANNER_BACKEND in sqlite mode: %+v", srv.Env)
+	}
+	if !srv.Tools["spannercg_explore"].Eager {
+		t.Fatalf("expected spannercg_explore eager=true")
+	}
+}
+
 func TestSeedWorkspaceSpannerCGFromGoModAndExclude(t *testing.T) {
 	t.Parallel()
 
@@ -82,7 +159,7 @@ func TestSeedWorkspaceSpannerCGFromGoModAndExclude(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module github.com/bdkaizer/cine-fx\n\ngo 1.27.3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := SeedWorkspaceSpannerCG(ws, SpannerCGOptions{Enabled: true}); err != nil {
+	if err := SeedWorkspaceSpannerCG(ws, SpannerCGOptions{Enabled: true, Backend: "omni"}); err != nil {
 		t.Fatalf("SeedWorkspaceSpannerCG: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(ws, "spannercg.json"))
@@ -99,6 +176,18 @@ func TestSeedWorkspaceSpannerCGFromGoModAndExclude(t *testing.T) {
 	if !strings.Contains(string(excl), "spannercg.json") {
 		t.Fatalf("expected spannercg.json in .git/info/exclude, got %q", string(excl))
 	}
+
+	// SQLite mode must be a no-op (leaves workspace untouched).
+	wsSQLite := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsSQLite, "go.mod"), []byte("module github.com/bdkaizer/cine-fx\n\ngo 1.27.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SeedWorkspaceSpannerCG(wsSQLite, SpannerCGOptions{Enabled: true, Backend: "sqlite"}); err != nil {
+		t.Fatalf("SeedWorkspaceSpannerCG sqlite: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wsSQLite, "spannercg.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected no spannercg.json in sqlite mode, got err=%v", err)
+	}
 }
 
 func TestClampSpannerCGExploreRequest(t *testing.T) {
@@ -106,30 +195,43 @@ func TestClampSpannerCGExploreRequest(t *testing.T) {
 
 	// 1. Omitted maxFiles gets defaulted to 2.
 	in1 := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spannercg_explore","arguments":{"query":"Foo"}}}`
-	out1 := ClampSpannerCGExploreRequest([]byte(in1), 2)
+	out1 := ClampSpannerCGExploreRequest([]byte(in1), 2, "")
 	if !strings.Contains(string(out1), `"maxFiles":2`) {
 		t.Fatalf("expected maxFiles:2, got %s", string(out1))
 	}
 
 	// 2. Oversized maxFiles gets clamped to 2.
 	in2 := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spannercg_explore","arguments":{"query":"Foo","maxFiles":12}}}`
-	out2 := ClampSpannerCGExploreRequest([]byte(in2), 2)
+	out2 := ClampSpannerCGExploreRequest([]byte(in2), 2, "")
 	if !strings.Contains(string(out2), `"maxFiles":2`) {
 		t.Fatalf("expected clamped maxFiles:2, got %s", string(out2))
 	}
 
 	// 3. Smaller maxFiles (1) is preserved.
 	in3 := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"spannercg_explore","arguments":{"query":"Foo","maxFiles":1}}}`
-	out3 := ClampSpannerCGExploreRequest([]byte(in3), 2)
+	out3 := ClampSpannerCGExploreRequest([]byte(in3), 2, "")
 	if !strings.Contains(string(out3), `"maxFiles":1`) {
 		t.Fatalf("expected preserved maxFiles:1, got %s", string(out3))
 	}
 
 	// 4. Other tools pass through untouched.
 	in4 := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spannercg_list_repos","arguments":{}}}`
-	out4 := ClampSpannerCGExploreRequest([]byte(in4), 2)
+	out4 := ClampSpannerCGExploreRequest([]byte(in4), 2, "")
 	if string(out4) != in4 {
 		t.Fatalf("expected passthrough, got %s", string(out4))
+	}
+
+	// 5. SQLite mode pins projectPath and strips remote repo argument.
+	in5 := `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"spannercg_explore","arguments":{"query":"StageSpot","repo":"cine-domain","maxFiles":8}}}`
+	out5 := ClampSpannerCGExploreRequest([]byte(in5), 2, "/tmp/cine-graph-all")
+	if strings.Contains(string(out5), `"repo"`) {
+		t.Fatalf("expected repo stripped in sqlite mode, got %s", string(out5))
+	}
+	if !strings.Contains(string(out5), `"projectPath":"/tmp/cine-graph-all"`) {
+		t.Fatalf("expected pinned projectPath, got %s", string(out5))
+	}
+	if !strings.Contains(string(out5), `"maxFiles":2`) {
+		t.Fatalf("expected maxFiles:2, got %s", string(out5))
 	}
 }
 

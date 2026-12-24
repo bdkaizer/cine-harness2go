@@ -72,14 +72,18 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return fence.RunFenceCLI(args[1], stdin, stdout)
 	case "_mcp-spannercg":
 		if len(args) < 3 {
-			_, _ = fmt.Fprintln(stderr, "charness2go _mcp-spannercg: <maxFiles> <spannercgBin> required")
+			_, _ = fmt.Fprintln(stderr, "charness2go _mcp-spannercg: <maxFiles> <spannercgBin> [sqliteProjectPath] required")
 			return 2
 		}
 		maxFiles, pErr := strconv.Atoi(args[1])
 		if pErr != nil {
 			maxFiles = 2
 		}
-		return agy.RunSpannerCGMCPProxy(maxFiles, args[2], stdin, stdout, stderr)
+		sqliteProjectPath := ""
+		if len(args) >= 4 {
+			sqliteProjectPath = args[3]
+		}
+		return agy.RunSpannerCGMCPProxy(maxFiles, args[2], sqliteProjectPath, stdin, stdout, stderr)
 	case "pack":
 		return runPackCmd(ctx, args[1:], stdout, stderr)
 	case "run", "run-sweep":
@@ -205,11 +209,12 @@ func openGoDevCell(cf *cellFlags, rt config.Runtime, requireLiveAuth bool) (*ope
 		Sandbox:           cf.agySandbox,
 		EnforceModelMatch: requireLiveAuth,
 		SpannerCG: agy.SpannerCGOptions{
-			Enabled:  cf.spannerCG,
-			Backend:  rt.SpannerCGBackend,
-			Endpoint: rt.SpannerCGEndpoint,
-			Bin:      rt.SpannerCGBin,
-			MaxFiles: rt.SpannerCGMaxFiles,
+			Enabled:     cf.spannerCG,
+			Backend:     rt.SpannerCGBackend,
+			Endpoint:    rt.SpannerCGEndpoint,
+			ProjectPath: rt.SpannerCGProjectPath,
+			Bin:         rt.SpannerCGBin,
+			MaxFiles:    rt.SpannerCGMaxFiles,
 		},
 		Sem:       sem,
 		OnSession: onSession,
@@ -1120,11 +1125,12 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		Sandbox:           *agySandbox,
 		EnforceModelMatch: !*offline,
 		SpannerCG: agy.SpannerCGOptions{
-			Enabled:  *spannerCG,
-			Backend:  rt.SpannerCGBackend,
-			Endpoint: rt.SpannerCGEndpoint,
-			Bin:      rt.SpannerCGBin,
-			MaxFiles: rt.SpannerCGMaxFiles,
+			Enabled:     *spannerCG,
+			Backend:     rt.SpannerCGBackend,
+			Endpoint:    rt.SpannerCGEndpoint,
+			ProjectPath: rt.SpannerCGProjectPath,
+			Bin:         rt.SpannerCGBin,
+			MaxFiles:    rt.SpannerCGMaxFiles,
 		},
 		Sem:       sem,
 		OnSession: onSession,

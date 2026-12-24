@@ -49,11 +49,12 @@ type RuntimeConfig struct {
 // SpannerCGConfig configures optional warm SpannerCG MCP injection into solver rollouts.
 // Disabled by default so time-travel replay benchmarks stay strictly leak-free.
 type SpannerCGConfig struct {
-	Enabled  bool   `json:"enabled"`
-	Backend  string `json:"backend,omitempty"`   // "omni" (default) or "cloud"
-	Endpoint string `json:"endpoint,omitempty"`  // default "127.0.0.1:15000" when backend=="omni"
-	Bin      string `json:"bin,omitempty"`       // optional path to spannercg CLI binary
-	MaxFiles int    `json:"max_files,omitempty"` // default 2 so explore responses fit under agy's 10KB inline tool cap
+	Enabled     bool   `json:"enabled"`
+	Backend     string `json:"backend,omitempty"`      // "sqlite" (default), "omni", or "cloud"
+	Endpoint    string `json:"endpoint,omitempty"`     // default "127.0.0.1:15000" when backend=="omni"
+	ProjectPath string `json:"project_path,omitempty"` // local SQLite graph workspace (default "~/.local/share/cine-graph-all" when backend=="sqlite")
+	Bin         string `json:"bin,omitempty"`          // optional path to spannercg CLI binary
+	MaxFiles    int    `json:"max_files,omitempty"`    // default 2 so explore responses fit under agy's 10KB inline tool cap
 }
 
 // ModelConfig configures the model slugs used by each Harness² role.
@@ -172,10 +173,10 @@ func DefaultProjectConfig() ProjectConfig {
 				Selector: DefaultSelectorModel,
 			},
 			SpannerCG: SpannerCGConfig{
-				Enabled:  false,
-				Backend:  "omni",
-				Endpoint: "127.0.0.1:15000",
-				MaxFiles: 2,
+				Enabled:     false,
+				Backend:     "sqlite",
+				ProjectPath: "~/.local/share/cine-graph-all",
+				MaxFiles:    2,
 			},
 		},
 		Suites: map[string]SuiteConfig{},
@@ -345,6 +346,9 @@ func (c *ProjectConfig) ApplyEnvOverrides() error {
 	if v := Env("HARNESS2_SPANNERCG_ENDPOINT", ""); v != "" {
 		c.Runtime.SpannerCG.Endpoint = v
 	}
+	if v := Env("HARNESS2_SPANNERCG_PROJECT_PATH", ""); v != "" {
+		c.Runtime.SpannerCG.ProjectPath = v
+	}
 	if v := Env("HARNESS2_SPANNERCG_BIN", ""); v != "" {
 		c.Runtime.SpannerCG.Bin = v
 	}
@@ -378,32 +382,39 @@ func (c ProjectConfig) ToRuntime(baseDir string) Runtime {
 	if maxConc < 1 {
 		maxConc = DefaultMaxConcurrency
 	}
-	spBackend := strings.TrimSpace(c.Runtime.SpannerCG.Backend)
+	spBackend := strings.ToLower(strings.TrimSpace(c.Runtime.SpannerCG.Backend))
 	if spBackend == "" {
-		spBackend = "omni"
+		spBackend = "sqlite"
 	}
 	spEndpoint := strings.TrimSpace(c.Runtime.SpannerCG.Endpoint)
 	if spEndpoint == "" && spBackend == "omni" {
 		spEndpoint = "127.0.0.1:15000"
+	}
+	spProjPath := expandHomePath(strings.TrimSpace(c.Runtime.SpannerCG.ProjectPath))
+	if spProjPath == "" && spBackend == "sqlite" {
+		spProjPath = expandHomePath("~/.local/share/cine-graph-all")
+	} else if spProjPath != "" && !filepath.IsAbs(spProjPath) {
+		spProjPath = ResolveConfigPath(baseDir, spProjPath)
 	}
 	spMaxFiles := c.Runtime.SpannerCG.MaxFiles
 	if spMaxFiles <= 0 {
 		spMaxFiles = 2
 	}
 	return Runtime{
-		RunsDir:           runsDir,
-		AgyBin:            agyBin,
-		AgySandbox:        c.Runtime.AgySandbox,
-		MaxConcurrency:    maxConc,
-		ProposerModel:     proposer,
-		SelectorModel:     selector,
-		SolverModel:       solver,
-		JudgeModel:        strings.TrimSpace(c.Runtime.Models.Judge),
-		SpannerCGEnabled:  c.Runtime.SpannerCG.Enabled,
-		SpannerCGBackend:  spBackend,
-		SpannerCGEndpoint: spEndpoint,
-		SpannerCGBin:      strings.TrimSpace(c.Runtime.SpannerCG.Bin),
-		SpannerCGMaxFiles: spMaxFiles,
+		RunsDir:              runsDir,
+		AgyBin:               agyBin,
+		AgySandbox:           c.Runtime.AgySandbox,
+		MaxConcurrency:       maxConc,
+		ProposerModel:        proposer,
+		SelectorModel:        selector,
+		SolverModel:          solver,
+		JudgeModel:           strings.TrimSpace(c.Runtime.Models.Judge),
+		SpannerCGEnabled:     c.Runtime.SpannerCG.Enabled,
+		SpannerCGBackend:     spBackend,
+		SpannerCGEndpoint:    spEndpoint,
+		SpannerCGProjectPath: spProjPath,
+		SpannerCGBin:         strings.TrimSpace(c.Runtime.SpannerCG.Bin),
+		SpannerCGMaxFiles:    spMaxFiles,
 	}
 }
 
@@ -441,6 +452,18 @@ func (c ProjectConfig) ResolveSuite(name, baseDir string) (SuiteConfig, error) {
 		out.Split = "all"
 	}
 	return out, nil
+}
+
+func expandHomePath(p string) string {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
 }
 
 // ResolveConfigPath resolves path relative to baseDir if non-empty and relative.
@@ -482,8 +505,8 @@ func ValidateProjectConfig(cfg ProjectConfig) error {
 	if cfg.Runtime.MaxConcurrency < 1 {
 		return fmt.Errorf("config: runtime.max_concurrency must be >= 1, got %d", cfg.Runtime.MaxConcurrency)
 	}
-	if b := strings.ToLower(strings.TrimSpace(cfg.Runtime.SpannerCG.Backend)); b != "" && b != "omni" && b != "cloud" {
-		return fmt.Errorf("config: runtime.spannercg.backend must be omni or cloud, got %q", cfg.Runtime.SpannerCG.Backend)
+	if b := strings.ToLower(strings.TrimSpace(cfg.Runtime.SpannerCG.Backend)); b != "" && b != "sqlite" && b != "omni" && b != "cloud" {
+		return fmt.Errorf("config: runtime.spannercg.backend must be sqlite, omni, or cloud, got %q", cfg.Runtime.SpannerCG.Backend)
 	}
 	if cfg.Verify.TimeoutSec < 1 {
 		return fmt.Errorf("config: verify.timeout_sec must be >= 1, got %d", cfg.Verify.TimeoutSec)

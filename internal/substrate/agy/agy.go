@@ -888,19 +888,22 @@ func rolloutEnv(model, home, tmpDir, goCache, goModCache, goPath string, goProxy
 	if spannerCG.Enabled {
 		backend := strings.ToLower(strings.TrimSpace(spannerCG.Backend))
 		if backend == "" {
-			backend = "omni"
+			backend = "sqlite"
 		}
-		overrides["SPANNERCG_SPANNER_BACKEND"] = backend
-		if ep := strings.TrimSpace(spannerCG.Endpoint); ep != "" {
-			overrides["SPANNERCG_SPANNER_ENDPOINT"] = ep
-		} else if backend == "omni" {
-			overrides["SPANNERCG_SPANNER_ENDPOINT"] = "127.0.0.1:15000"
+		if backend != "sqlite" {
+			overrides["SPANNERCG_SPANNER_BACKEND"] = backend
+			if ep := strings.TrimSpace(spannerCG.Endpoint); ep != "" {
+				overrides["SPANNERCG_SPANNER_ENDPOINT"] = ep
+			} else if backend == "omni" {
+				overrides["SPANNERCG_SPANNER_ENDPOINT"] = "127.0.0.1:15000"
+			}
 		}
 	}
 	out := make([]string, 0, len(base)+len(overrides))
+	stripRemoteSpanner := !spannerCG.Enabled || strings.ToLower(strings.TrimSpace(spannerCG.Backend)) == "" || strings.ToLower(strings.TrimSpace(spannerCG.Backend)) == "sqlite"
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
-		if !spannerCG.Enabled && strings.HasPrefix(k, "SPANNERCG_") {
+		if stripRemoteSpanner && strings.HasPrefix(k, "SPANNERCG_") {
 			continue
 		}
 		if _, replaced := overrides[k]; !replaced {

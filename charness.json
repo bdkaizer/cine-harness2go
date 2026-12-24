@@ -13,8 +13,8 @@
     },
     "spannercg": {
       "enabled": false,
-      "backend": "omni",
-      "endpoint": "127.0.0.1:15000",
+      "backend": "sqlite",
+      "project_path": "~/.local/share/cine-graph-all",
       "max_files": 2
     }
   },
