@@ -294,13 +294,14 @@ func TestCineWorkloadsLoadAndValidate(t *testing.T) {
 
 	ctx := context.Background()
 	for _, tc := range []struct {
-		rel       string
-		wantTasks int
+		rel              string
+		wantTasks        int
+		bundlesCommitted bool
 	}{
-		{filepath.Join("..", "..", "..", "workloads", "replay", "tasks.json"), 5},
-		{filepath.Join("..", "..", "..", "workloads", "replay-v2", "tasks.json"), 5},
-		{filepath.Join("..", "..", "..", "workloads", "cine-fx", "tasks.json"), 4},
-		{filepath.Join("..", "..", "..", "workloads", "cine-fx-v2", "tasks.json"), 4},
+		{filepath.Join("..", "..", "..", "workloads", "replay", "tasks.json"), 5, true},
+		{filepath.Join("..", "..", "..", "workloads", "replay-v2", "tasks.json"), 5, false},
+		{filepath.Join("..", "..", "..", "workloads", "cine-fx", "tasks.json"), 4, true},
+		{filepath.Join("..", "..", "..", "workloads", "cine-fx-v2", "tasks.json"), 4, false},
 	} {
 		absPath, err := filepath.Abs(tc.rel)
 		if err != nil {
@@ -317,6 +318,12 @@ func TestCineWorkloadsLoadAndValidate(t *testing.T) {
 			t.Fatalf("%s: expected cine-base harness, got %s", tc.rel, baseH)
 		}
 		for _, ts := range tasks {
+			if !tc.bundlesCommitted {
+				if _, stErr := os.Stat(ts.AbsBundle); os.IsNotExist(stErr) {
+					t.Logf("skipping gitignored bundle verification for %s/%s (%s not present)", tc.rel, ts.ID, ts.AbsBundle)
+					continue
+				}
+			}
 			if err := agy.VerifyStandaloneBundle(ctx, ts.AbsBundle); err != nil {
 				t.Fatalf("%s task %s invalid bundle: %v", tc.rel, ts.ID, err)
 			}
