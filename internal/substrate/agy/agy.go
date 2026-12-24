@@ -66,6 +66,7 @@ type Options struct {
 	MaxRetries        int
 	EnforceModelMatch bool
 	KeepSessions      bool
+	SpannerCG         SpannerCGOptions
 	Launcher          substrate.Launcher
 	Sem               *syncx.Weighted
 	OnSession         func(ctx context.Context) error
@@ -569,6 +570,9 @@ func (s *Substrate) runRolloutAttempt(
 	if err := InstallGlobalToolFence(isolatedHome, fenceOpts); err != nil {
 		return RolloutResult{RunDir: rs.RunDir, Error: err.Error()}
 	}
+	if err := InstallSpannerCGMCP(isolatedHome, s.opts.SpannerCG); err != nil {
+		return RolloutResult{RunDir: rs.RunDir, Error: err.Error()}
+	}
 
 	// Initialize workspace from standalone git bundle (preferred) or flat seed directory.
 	var baseSHA string
@@ -597,6 +601,9 @@ func (s *Substrate) runRolloutAttempt(
 			return RolloutResult{RunDir: rs.RunDir, Error: err.Error()}
 		}
 	}
+	if err := SeedWorkspaceSpannerCG(wsDir, s.opts.SpannerCG); err != nil {
+		return RolloutResult{RunDir: rs.RunDir, Error: err.Error()}
+	}
 
 	args := []string{
 		"-p", rs.Prompt,
@@ -613,7 +620,7 @@ func (s *Substrate) runRolloutAttempt(
 		Bin:     s.opts.AgyBin,
 		Args:    args,
 		Dir:     wsDir,
-		Env:     rolloutEnv(s.opts.SolverModel, isolatedHome, tmpSub, goCache, goModCache, goPath, rs.GoProxyOff),
+		Env:     rolloutEnv(s.opts.SolverModel, isolatedHome, tmpSub, goCache, goModCache, goPath, rs.GoProxyOff, s.opts.SpannerCG),
 		Timeout: time.Duration(wallSec+600) * time.Second,
 	})
 	if acquireErr != nil {
@@ -859,7 +866,7 @@ func detectHostGoEnv(key string) string {
 	return strings.TrimSpace(res.Stdout)
 }
 
-func rolloutEnv(model, home, tmpDir, goCache, goModCache, goPath string, goProxyOff bool) []string {
+func rolloutEnv(model, home, tmpDir, goCache, goModCache, goPath string, goProxyOff bool, spannerCG SpannerCGOptions) []string {
 	base := config.ScrubEnv(nil, config.ProviderKeys(model)...)
 	overrides := map[string]string{
 		"HOME":            home,
@@ -878,9 +885,24 @@ func rolloutEnv(model, home, tmpDir, goCache, goModCache, goPath string, goProxy
 	if goProxyOff {
 		overrides["GOPROXY"] = "off"
 	}
+	if spannerCG.Enabled {
+		backend := strings.ToLower(strings.TrimSpace(spannerCG.Backend))
+		if backend == "" {
+			backend = "omni"
+		}
+		overrides["SPANNERCG_SPANNER_BACKEND"] = backend
+		if ep := strings.TrimSpace(spannerCG.Endpoint); ep != "" {
+			overrides["SPANNERCG_SPANNER_ENDPOINT"] = ep
+		} else if backend == "omni" {
+			overrides["SPANNERCG_SPANNER_ENDPOINT"] = "127.0.0.1:15000"
+		}
+	}
 	out := make([]string, 0, len(base)+len(overrides))
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
+		if !spannerCG.Enabled && strings.HasPrefix(k, "SPANNERCG_") {
+			continue
+		}
 		if _, replaced := overrides[k]; !replaced {
 			out = append(out, kv)
 		}

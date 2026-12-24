@@ -1,0 +1,388 @@
+package agy
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/bdkaizer/cine-harness2go/internal/fsx"
+)
+
+// DefaultSpannerCGMaxResponseChars caps `spannercg_explore` MCP text responses
+// safely below `agy` CLI's 10 KB inline tool-output truncation threshold
+// (leaving headroom for `agy`'s timestamp header).
+const DefaultSpannerCGMaxResponseChars = 9400
+
+// SpannerCGOptions configures warm SpannerCG MCP server injection into each
+// rollout's isolated `$HOME/.gemini/config/mcp_config.json`.
+// Disabled by default to prevent time-travel answer leakage on replay suites.
+type SpannerCGOptions struct {
+	Enabled  bool
+	Backend  string // "omni" (default) or "cloud"
+	Endpoint string // default "127.0.0.1:15000" when Backend == "omni"
+	Bin      string // optional path to spannercg CLI; auto-detected when empty
+	MaxFiles int    // caps spannercg_explore maxFiles (default 2) so responses stay under agy's 10KB cap
+	ProxyBin string // optional path to charness2go binary for `_mcp-spannercg` proxy (defaults to os.Executable())
+}
+
+type agyMCPConfig struct {
+	MCPServers map[string]agyMCPServer `json:"mcpServers"`
+}
+
+type agyMCPServer struct {
+	Command  string                   `json:"command"`
+	Args     []string                 `json:"args"`
+	Disabled bool                     `json:"disabled"`
+	Env      map[string]string        `json:"env,omitempty"`
+	Tools    map[string]agyMCPToolCfg `json:"tools,omitempty"`
+}
+
+type agyMCPToolCfg struct {
+	Eager bool `json:"eager,omitempty"`
+}
+
+// ResolveSpannerCGBin locates the local `spannercg` CLI binary so MCP servers
+// boot directly without `npx` network lookups.
+func ResolveSpannerCGBin(explicit string) (string, error) {
+	if p := strings.TrimSpace(explicit); p != "" {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			abs, aErr := filepath.Abs(p)
+			if aErr == nil {
+				return abs, nil
+			}
+			return p, nil
+		}
+		if found, err := exec.LookPath(p); err == nil && found != "" {
+			return found, nil
+		}
+		return "", fmt.Errorf("agy: spannercg binary not found at %q", p)
+	}
+
+	if found, err := exec.LookPath("spannercg"); err == nil && found != "" {
+		return found, nil
+	}
+
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		matches, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "spannercg"))
+		if len(matches) > 0 {
+			slices.Sort(matches)
+			return matches[len(matches)-1], nil
+		}
+		for _, cand := range []string{
+			filepath.Join(home, ".local", "bin", "spannercg"),
+			filepath.Join(home, ".npm-global", "bin", "spannercg"),
+		} {
+			if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+				return cand, nil
+			}
+		}
+	}
+
+	return "", fmt.Errorf("agy: spannercg CLI not found on PATH or ~/.nvm; install with `npm i -g @google-cloud/spannercg` or set runtime.spannercg.bin")
+}
+
+// InstallSpannerCGMCP writes `<isolatedHome>/.gemini/config/mcp_config.json`
+// registering the local warm `spannercg serve --mcp` stdio server with
+// `spannercg_explore` marked eager. When cfg.Enabled is false, this is a no-op.
+func InstallSpannerCGMCP(isolatedHome string, cfg SpannerCGOptions) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	bin, err := ResolveSpannerCGBin(cfg.Bin)
+	if err != nil {
+		return err
+	}
+	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
+	if backend == "" {
+		backend = "omni"
+	}
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if endpoint == "" && backend == "omni" {
+		endpoint = "127.0.0.1:15000"
+	}
+
+	envMap := map[string]string{
+		"SPANNERCG_SPANNER_BACKEND": backend,
+	}
+	if endpoint != "" {
+		envMap["SPANNERCG_SPANNER_ENDPOINT"] = endpoint
+	}
+	// Prepend the bin's directory to PATH so `#!/usr/bin/env node` inside
+	// nvm-installed spannercg always resolves the matching Node 22+ runtime.
+	binDir := filepath.Dir(bin)
+	hostPath := os.Getenv("PATH")
+	if hostPath == "" {
+		envMap["PATH"] = binDir + ":/usr/local/bin:/usr/bin:/bin"
+	} else if !strings.Contains(hostPath, binDir) {
+		envMap["PATH"] = binDir + string(os.PathListSeparator) + hostPath
+	} else {
+		envMap["PATH"] = hostPath
+	}
+
+	cmdBin := bin
+	cmdArgs := []string{"serve", "--mcp", "--no-watch"}
+	maxFiles := cfg.MaxFiles
+	if maxFiles > 0 {
+		proxyBin := strings.TrimSpace(cfg.ProxyBin)
+		if proxyBin == "" {
+			if exe, eErr := os.Executable(); eErr == nil && exe != "" {
+				proxyBin = exe
+			}
+		}
+		if proxyBin != "" {
+			cmdBin = proxyBin
+			cmdArgs = []string{"_mcp-spannercg", strconv.Itoa(maxFiles), bin}
+		}
+	}
+
+	doc := agyMCPConfig{
+		MCPServers: map[string]agyMCPServer{
+			"spannercg": {
+				Command:  cmdBin,
+				Args:     cmdArgs,
+				Disabled: false,
+				Env:      envMap,
+				Tools: map[string]agyMCPToolCfg{
+					"spannercg_explore": {Eager: true},
+				},
+			},
+		},
+	}
+
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("agy: marshal mcp_config.json: %w", err)
+	}
+	dst := filepath.Join(isolatedHome, ".gemini", "config", "mcp_config.json")
+	if err := fsx.AtomicWrite(dst, append(raw, '\n'), 0o600); err != nil {
+		return fmt.Errorf("agy: write %s: %w", dst, err)
+	}
+	return nil
+}
+
+// SeedWorkspaceSpannerCG ensures wsDir has a `spannercg.json` pointing at the
+// workspace's `<owner>/<repo>` (inferred from `go.mod` `module github.com/...`
+// when absent) and hides any newly created file via `.git/info/exclude` so it
+// never appears in `git status` or harvested patches.
+func SeedWorkspaceSpannerCG(wsDir string, cfg SpannerCGOptions) error {
+	if !cfg.Enabled || strings.TrimSpace(wsDir) == "" {
+		return nil
+	}
+	cfgPath := filepath.Join(wsDir, "spannercg.json")
+	if _, err := os.Stat(cfgPath); err == nil {
+		return nil // already committed in repo
+	}
+	repoID := inferRepoIDFromGoMod(filepath.Join(wsDir, "go.mod"))
+	if repoID == "" {
+		return nil
+	}
+	raw, err := json.MarshalIndent(map[string]string{"repoId": repoID}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := fsx.AtomicWrite(cfgPath, append(raw, '\n'), 0o644); err != nil {
+		return fmt.Errorf("agy: seed %s: %w", cfgPath, err)
+	}
+	return HideHarnessOverlay(wsDir, []string{"spannercg.json"})
+}
+
+func inferRepoIDFromGoMod(goModPath string) string {
+	raw, err := os.ReadFile(goModPath)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		ln := strings.TrimSpace(line)
+		if !strings.HasPrefix(ln, "module ") {
+			continue
+		}
+		modPath := strings.Trim(strings.TrimSpace(strings.TrimPrefix(ln, "module ")), `"`)
+		parts := strings.Split(modPath, "/")
+		if len(parts) >= 3 && strings.Contains(parts[0], ".") {
+			return parts[1] + "/" + parts[2]
+		}
+		return ""
+	}
+	return ""
+}
+
+// ClampSpannerCGExploreRequest rewrites a single JSON-RPC request line so any
+// `tools/call` targeting `spannercg_explore` has `arguments.maxFiles` bounded
+// to [1, maxFiles] (keeping responses under agy CLI's 10 KB inline tool cap).
+// Non-matching lines are returned unchanged.
+func ClampSpannerCGExploreRequest(line []byte, maxFiles int) []byte {
+	if maxFiles <= 0 || !bytes.Contains(line, []byte("spannercg_explore")) {
+		return line
+	}
+	var msg map[string]any
+	if err := json.Unmarshal(line, &msg); err != nil {
+		return line
+	}
+	if m, _ := msg["method"].(string); m != "tools/call" {
+		return line
+	}
+	params, ok := msg["params"].(map[string]any)
+	if !ok {
+		return line
+	}
+	if name, _ := params["name"].(string); name != "spannercg_explore" {
+		return line
+	}
+	args, ok := params["arguments"].(map[string]any)
+	if !ok || args == nil {
+		args = map[string]any{}
+		params["arguments"] = args
+	}
+	cur, hasCur := args["maxFiles"].(float64)
+	if !hasCur || cur <= 0 || int(cur) > maxFiles {
+		args["maxFiles"] = maxFiles
+	}
+	out, err := json.Marshal(msg)
+	if err != nil {
+		return line
+	}
+	return out
+}
+
+// TrimSpannerCGResponse caps oversized JSON-RPC MCP tool text payloads to
+// maxChars so `agy` CLI never middle-truncates the response. Boilerplate
+// banners are stripped first; if still over budget, the text is cleanly cut at
+// a line boundary with any open Markdown code fence closed.
+func TrimSpannerCGResponse(line []byte, maxChars int) []byte {
+	if maxChars <= 0 || len(line) <= maxChars {
+		return line
+	}
+	var msg map[string]any
+	if err := json.Unmarshal(line, &msg); err != nil {
+		return line
+	}
+	res, ok := msg["result"].(map[string]any)
+	if !ok {
+		return line
+	}
+	content, ok := res["content"].([]any)
+	if !ok || len(content) == 0 {
+		return line
+	}
+	changed := false
+	for _, rawItem := range content {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		if typ, _ := item["type"].(string); typ != "text" {
+			continue
+		}
+		text, _ := item["text"].(string)
+		if len(text) <= maxChars {
+			continue
+		}
+		trimmed := trimExploreText(text, maxChars)
+		if trimmed != text {
+			item["text"] = trimmed
+			changed = true
+		}
+	}
+	if !changed {
+		return line
+	}
+	out, err := json.Marshal(msg)
+	if err != nil {
+		return line
+	}
+	return out
+}
+
+func trimExploreText(text string, maxChars int) string {
+	// 1. Strip verbose SpannerCG boilerplate paragraphs before cutting code.
+	lines := strings.Split(text, "\n")
+	filtered := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		if strings.HasPrefix(ln, "> The code below is the **verbatim source**") ||
+			strings.HasPrefix(ln, "> Some file sections were trimmed for size.") ||
+			strings.HasPrefix(ln, "... (output truncated to budget;") {
+			continue
+		}
+		filtered = append(filtered, ln)
+	}
+	cleaned := strings.Join(filtered, "\n")
+	if len(cleaned) <= maxChars {
+		return cleaned
+	}
+
+	const footer = "\n> [trimmed to fit 10 KB inline cap; re-query with narrower symbol names if needed]"
+	budget := max(maxChars-len(footer)-8, 256)
+	cut := cleaned[:min(budget, len(cleaned))]
+	if nl := strings.LastIndexByte(cut, '\n'); nl > budget/2 {
+		cut = cut[:nl]
+	}
+	if strings.Count(cut, "```")%2 == 1 {
+		cut += "\n```"
+	}
+	return cut + footer
+}
+
+// RunSpannerCGMCPProxy runs `spannercgBin serve --mcp --no-watch` as a child
+// stdio MCP server, transparently clamping `spannercg_explore` `maxFiles` to
+// maxFiles and trimming oversized text responses below `agy`'s 10 KB inline cap.
+func RunSpannerCGMCPProxy(maxFiles int, spannercgBin string, stdin io.Reader, stdout, stderr io.Writer) int {
+	cmd := exec.Command(spannercgBin, "serve", "--mcp", "--no-watch")
+	cmd.Stderr = stderr
+	childIn, err := cmd.StdinPipe()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: stdin pipe: %v\n", err)
+		return 1
+	}
+	childOut, err := cmd.StdoutPipe()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: stdout pipe: %v\n", err)
+		return 1
+	}
+	if err := cmd.Start(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: start %s: %v\n", spannercgBin, err)
+		return 1
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		outSc := bufio.NewScanner(childOut)
+		outSc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+		for outSc.Scan() {
+			trimmed := TrimSpannerCGResponse(outSc.Bytes(), DefaultSpannerCGMaxResponseChars)
+			if _, wErr := stdout.Write(append(trimmed, '\n')); wErr != nil {
+				break
+			}
+		}
+	}()
+
+	sc := bufio.NewScanner(stdin)
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for sc.Scan() {
+		rewritten := ClampSpannerCGExploreRequest(sc.Bytes(), maxFiles)
+		if _, wErr := childIn.Write(append(rewritten, '\n')); wErr != nil {
+			break
+		}
+	}
+	_ = childIn.Close()
+	wg.Wait()
+	if wErr := cmd.Wait(); wErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(wErr, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		return 1
+	}
+	return 0
+}
