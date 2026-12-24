@@ -30,7 +30,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/procx"
 	"github.com/bdkaizer/cine-harness2go/internal/quota"
 	"github.com/bdkaizer/cine-harness2go/internal/substrate"
-	"golang.org/x/sync/semaphore"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 // ComposedGeminiMaxBytes is Antigravity CLI's hard 24,000-byte per-rule-file
@@ -67,14 +67,14 @@ type Options struct {
 	EnforceModelMatch bool
 	KeepSessions      bool
 	Launcher          substrate.Launcher
-	Sem               *semaphore.Weighted
+	Sem               *syncx.Weighted
 	OnSession         func(ctx context.Context) error
 }
 
 // Substrate implements `substrate.Substrate` for the Antigravity CLI (`agy`).
 type Substrate struct {
 	opts Options
-	sem  *semaphore.Weighted
+	sem  *syncx.Weighted
 }
 
 // New constructs a configured `AgySubstrate`.
@@ -90,7 +90,7 @@ func New(opts Options) *Substrate {
 	}
 	sem := opts.Sem
 	if sem == nil {
-		sem = semaphore.NewWeighted(int64(config.DefaultMaxConcurrency))
+		sem = syncx.NewWeighted(int64(config.DefaultMaxConcurrency))
 	}
 	return &Substrate{opts: opts, sem: sem}
 }

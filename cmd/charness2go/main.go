@@ -39,7 +39,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 	"github.com/bdkaizer/cine-harness2go/internal/quota"
 	"github.com/bdkaizer/cine-harness2go/internal/substrate/agy"
-	"golang.org/x/sync/semaphore"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 func main() {
@@ -90,6 +90,10 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runPromoteCmd(ctx, args[1:], stdout, stderr)
 	case "pipeline":
 		return runPipelineCmd(ctx, args[1:], stdout, stderr)
+	case "integrate":
+		return runIntegrateCmd(ctx, args[1:], stdout, stderr)
+	case "pack-workspace":
+		return runPackWorkspaceCmd(ctx, args[1:], stdout, stderr)
 	case "web":
 		return runWebCmd(ctx, args[1:], stdout, stderr)
 	default:
@@ -112,8 +116,10 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  config    Initialize, validate, inspect, or emit schema for charness.json")
 	_, _ = fmt.Fprintln(w, "  eval      Inspect runs, compare runs/batches, and extract library lessons")
 	_, _ = fmt.Fprintln(w, "  promote   Filter, stage, validate, apply, or rollback lesson promotions")
-	_, _ = fmt.Fprintln(w, "  pipeline  Run end-to-end check -> run/work -> judge -> eval -> promote workflow")
-	_, _ = fmt.Fprintln(w, "  web       Launch local web UI for config, jobs, eval comparison, and promotion")
+	_, _ = fmt.Fprintln(w, "  pipeline        Run end-to-end check -> run/work -> judge -> eval -> promote -> integrate -> pack-workspace")
+	_, _ = fmt.Fprintln(w, "  integrate       Merge verified work-batch branches onto one integration branch and run scripts/ci.sh")
+	_, _ = fmt.Fprintln(w, "  pack-workspace  Invoke cine-tools gem-pack to refresh full-family cine-workspace.tar.gz for Gemini VM")
+	_, _ = fmt.Fprintln(w, "  web             Launch local web UI for config, jobs, eval comparison, and promotion")
 }
 
 // cellFlags holds shared manifest/substrate/model flags across `run`, `judge`, `report`, and `check`.
@@ -151,7 +157,7 @@ type openedCell struct {
 	adapter *godev.Adapter
 	agySub  *agy.Substrate
 	quota   *quota.Monitor
-	sem     *semaphore.Weighted
+	sem     *syncx.Weighted
 }
 
 func bindModesFlag(fs *flag.FlagSet, usage string) *string {
@@ -165,7 +171,7 @@ func openGoDevCell(cf *cellFlags, rt config.Runtime, requireLiveAuth bool) (*ope
 	if strings.TrimSpace(cf.manifest) == "" {
 		return nil, errors.New("--manifest is required (path to godev tasks.json)")
 	}
-	sem := semaphore.NewWeighted(int64(max(1, rt.MaxConcurrency)))
+	sem := syncx.NewWeighted(int64(max(1, rt.MaxConcurrency)))
 	oauthPath := defaultOAuthTokenPath()
 
 	var qMon *quota.Monitor
@@ -1066,7 +1072,7 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 2
 	}
 
-	sem := semaphore.NewWeighted(int64(max(1, rt.MaxConcurrency)))
+	sem := syncx.NewWeighted(int64(max(1, rt.MaxConcurrency)))
 	oauthPath := defaultOAuthTokenPath()
 	requireOAuth := !*offline
 

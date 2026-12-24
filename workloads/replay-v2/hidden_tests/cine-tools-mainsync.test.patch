@@ -1,0 +1,104 @@
+diff --git a/internal/applier/applier_test.go b/internal/applier/applier_test.go
+index 289bcf3..491bbde 100644
+--- a/internal/applier/applier_test.go
++++ b/internal/applier/applier_test.go
+@@ -117,6 +117,12 @@ func TestApplyOneAutoClonePushSidecarAndHistory(t *testing.T) {
+ 		t.Errorf("history.log = %q, missing expected record", hist)
+ 	}
+ 
++	// Verify local checkout returned cleanly to main after push.
++	localBranch := strings.TrimSpace(mustRun(t, res.RepoDir, "git", "rev-parse", "--abbrev-ref", "HEAD"))
++	if localBranch != "main" {
++		t.Errorf("local checkout branch after push = %q, want main", localBranch)
++	}
++
+ 	// Verify the branch reached the bare remote.
+ 	remoteRefs := mustRun(t, remoteDir, "git", "branch", "--list", "feat/vm-work")
+ 	if !strings.Contains(remoteRefs, "feat/vm-work") {
+diff --git a/internal/bundle/bundle_test.go b/internal/bundle/bundle_test.go
+index ba1201f..6db09b2 100644
+--- a/internal/bundle/bundle_test.go
++++ b/internal/bundle/bundle_test.go
+@@ -108,6 +108,82 @@ func TestPackExplicitRepoFilter(t *testing.T) {
+ 	}
+ }
+ 
++func TestPackAutoSyncsCleanMainFromOrigin(t *testing.T) {
++	t.Parallel()
++	ctx := context.Background()
++
++	tmp := t.TempDir()
++	remoteDir := filepath.Join(tmp, "remote", "demo.git")
++	seedDir := filepath.Join(tmp, "seed")
++	reposRoot := filepath.Join(tmp, "cine", "gem")
++	localRepo := filepath.Join(reposRoot, "demo")
++	outPath := filepath.Join(tmp, "in", "cine-workspace.tar.gz")
++
++	mustRun(t, tmp, "git", "init", "--bare", "-b", "main", remoteDir)
++	mustRun(t, tmp, "git", "clone", remoteDir, seedDir)
++	mustRun(t, seedDir, "git", "config", "user.email", "test@local")
++	mustRun(t, seedDir, "git", "config", "user.name", "tester")
++	if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("v1\n"), 0o644); err != nil {
++		t.Fatalf("write README: %v", err)
++	}
++	mustRun(t, seedDir, "git", "add", "README.md")
++	mustRun(t, seedDir, "git", "commit", "-m", "v1")
++	mustRun(t, seedDir, "git", "push", "-u", "origin", "main")
++
++	// Clone into localRepo and leave it parked on a feature branch.
++	if err := os.MkdirAll(reposRoot, 0o755); err != nil {
++		t.Fatalf("mkdir reposRoot: %v", err)
++	}
++	mustRun(t, tmp, "git", "clone", remoteDir, localRepo)
++	mustRun(t, localRepo, "git", "checkout", "-b", "feat/old-pr")
++
++	// Simulate PR squash-merge landing on origin/main.
++	if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("v2 merged\n"), 0o644); err != nil {
++		t.Fatalf("write v2 README: %v", err)
++	}
++	mustRun(t, seedDir, "git", "add", "README.md")
++	mustRun(t, seedDir, "git", "commit", "-m", "v2 merged")
++	mustRun(t, seedDir, "git", "push", "origin", "main")
++	wantHead := strings.TrimSpace(mustRun(t, seedDir, "git", "rev-parse", "HEAD"))
++
++	var logBuf bytes.Buffer
++	manifest, err := Pack(ctx, PackOptions{
++		ReposRoot:  reposRoot,
++		OutputPath: outPath,
++		NoFetch:    false,
++		Out:        &logBuf,
++	})
++	if err != nil {
++		t.Fatalf("Pack: %v", err)
++	}
++	if len(manifest.Repos) != 1 || manifest.Repos[0].HeadSHA != wantHead {
++		t.Fatalf("manifest HeadSHA = %+v, want %s", manifest.Repos, wantHead)
++	}
++
++	// Local checkout must now be on main at wantHead.
++	gotBranch := strings.TrimSpace(mustRun(t, localRepo, "git", "rev-parse", "--abbrev-ref", "HEAD"))
++	if gotBranch != "main" {
++		t.Errorf("localRepo branch = %q, want main", gotBranch)
++	}
++	gotLocalHead := strings.TrimSpace(mustRun(t, localRepo, "git", "rev-parse", "HEAD"))
++	if gotLocalHead != wantHead {
++		t.Errorf("localRepo HEAD = %q, want %q", gotLocalHead, wantHead)
++	}
++
++	// Cloning the bundle must immediately check out main at wantHead.
++	extractDir := filepath.Join(tmp, "extract")
++	if err := os.MkdirAll(extractDir, 0o755); err != nil {
++		t.Fatalf("mkdir extract: %v", err)
++	}
++	extractTarGz(t, outPath, extractDir)
++	clonedDir := filepath.Join(tmp, "cloned")
++	mustRun(t, tmp, "git", "clone", filepath.Join(extractDir, "demo.bundle"), clonedDir)
++	gotClonedHead := strings.TrimSpace(mustRun(t, clonedDir, "git", "rev-parse", "HEAD"))
++	if gotClonedHead != wantHead {
++		t.Errorf("cloned bundle HEAD = %q, want %q", gotClonedHead, wantHead)
++	}
++}
++
+ func initTestRepo(t *testing.T, dir, tag string) {
+ 	t.Helper()
+ 	if err := os.MkdirAll(dir, 0o755); err != nil {

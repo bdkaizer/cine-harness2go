@@ -17,7 +17,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/config"
 	"github.com/bdkaizer/cine-harness2go/internal/core/eval"
 	"github.com/bdkaizer/cine-harness2go/internal/core/judge"
-	"golang.org/x/sync/errgroup"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 type multiStringFlag []string
@@ -38,7 +38,7 @@ func (m *multiStringFlag) Set(val string) error {
 
 func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: charness2go eval <inspect|compare|lessons|list> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: charness2go eval <inspect|compare|lessons|diagnose|list> [flags]")
 		return 0
 	}
 	sub := args[0]
@@ -238,8 +238,53 @@ func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		return printLessonCandidates(stdout, got, *asJSON)
 
+	case "diagnose":
+		fs := flag.NewFlagSet("charness2go eval diagnose", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		runPath := fs.String("run", "", "Path to run namespace (runs/adapt/<ns>) or work batch (runs/work-*)")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 2
+		}
+		if strings.TrimSpace(*runPath) == "" {
+			_, _ = fmt.Fprintln(stderr, "error: --run <dir> is required")
+			return 2
+		}
+		snap, err := eval.LoadRunSnapshot(*runPath, "")
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		diags := eval.DiagnoseRun(snap)
+		if *asJSON {
+			enc, _ := json.MarshalIndent(diags, "", "  ")
+			_, _ = fmt.Fprintln(stdout, string(enc))
+			return 0
+		}
+		if len(diags) == 0 {
+			_, _ = fmt.Fprintf(stdout, "No failures or prompt gaps detected in %s (%d/%d all pass).\n",
+				snap.ID, snap.Aggregate.NAllPass, snap.Aggregate.NTasks)
+			return 0
+		}
+		var rerunIDs []string
+		for _, d := range diags {
+			_, _ = fmt.Fprintf(stdout, "[%s] %s (%s)\n  detail: %s\n  action: %s\n\n",
+				strings.ToUpper(d.Category), d.TaskID, d.ScoreSummary, d.Detail, d.SuggestedAction)
+			if d.RerunRecommended {
+				rerunIDs = append(rerunIDs, d.TaskID)
+			}
+		}
+		if len(rerunIDs) > 0 && snap.Suite != "" {
+			_, _ = fmt.Fprintf(stdout, "Targeted rerun command:\n  charness2go pipeline --suite %s --only-tasks %s --stages run,judge,eval,diagnose\n",
+				snap.Suite, strings.Join(rerunIDs, ","))
+		}
+		return 0
+
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go eval: unknown action %q (expected list|inspect|compare|lessons)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "charness2go eval: unknown action %q (expected list|inspect|compare|lessons|diagnose)\n", sub)
 		return 2
 	}
 }
@@ -320,7 +365,7 @@ func judgeWorkBatchDir(
 
 	_, _ = fmt.Fprintf(stdout, "judging %d work result(s) under %s ...\n", len(results), absWork)
 	scored := make([]judge.Scored, len(results))
-	var g errgroup.Group
+	var g syncx.Group
 	g.SetLimit(judge.DefaultParallel)
 
 	for i, wr := range results {

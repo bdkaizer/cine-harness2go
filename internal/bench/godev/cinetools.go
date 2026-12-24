@@ -360,3 +360,69 @@ func RunGemApply(ctx context.Context, opts GemApplyOptions) (string, error) {
 	}
 	return combined, nil
 }
+
+// GemPackOptions configures invoking `cine-tools`'s `gem-pack` binary to build
+// a full-family rolling `cine-workspace.tar.gz` bundle archive (for Google Drive
+// / Gemini VM hydration).
+type GemPackOptions struct {
+	Bin        string // optional override; defaults to PATH `gem-pack` or `~/cine/.bin/gem-pack`
+	ReposRoot  string // optional `--repos` parent directory (defaults to gem-pack's ~/cine)
+	OutPath    string // optional `--out` path (defaults to ~/gdrive/gem/git/in/cine-workspace.tar.gz)
+	ReposList  string // optional `--repos-list` comma list (empty uses gem-pack canonical cine-family list)
+	NoFetch    bool   // pass `--no-fetch` (offline/local pack without hitting origin)
+	TimeoutSec int
+}
+
+// ResolveGemPackBin locates `gem-pack` via explicit override, `$PATH`, or `~/cine/.bin/gem-pack`.
+func ResolveGemPackBin(explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s
+	}
+	if found, err := exec.LookPath("gem-pack"); err == nil && found != "" {
+		return found
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cand := filepath.Join(home, "cine", ".bin", "gem-pack")
+		if st, stErr := os.Stat(cand); stErr == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return "gem-pack"
+}
+
+// RunGemPack invokes `gem-pack` to sync clean `main` checkouts and write a
+// rolling full-family `<repo>.bundle` + `manifest.json` tar.gz archive.
+func RunGemPack(ctx context.Context, opts GemPackOptions) (string, error) {
+	bin := ResolveGemPackBin(opts.Bin)
+	var args []string
+	if strings.TrimSpace(opts.ReposRoot) != "" {
+		args = append(args, "--repos", strings.TrimSpace(opts.ReposRoot))
+	}
+	if strings.TrimSpace(opts.OutPath) != "" {
+		args = append(args, "--out", strings.TrimSpace(opts.OutPath))
+	}
+	if strings.TrimSpace(opts.ReposList) != "" {
+		args = append(args, "--repos-list", strings.TrimSpace(opts.ReposList))
+	}
+	if opts.NoFetch {
+		args = append(args, "--no-fetch")
+	}
+
+	timeout := time.Duration(opts.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 5 * time.Minute
+	}
+	res, err := procx.Run(ctx, procx.Spec{
+		Bin:     bin,
+		Args:    args,
+		Timeout: timeout,
+	})
+	combined := strings.TrimSpace(res.Stdout + "\n" + res.Stderr)
+	if err != nil {
+		return combined, fmt.Errorf("godev gem-pack: %w (%s)", err, combined)
+	}
+	if res.ExitCode != 0 {
+		return combined, fmt.Errorf("godev gem-pack exited %d: %s", res.ExitCode, combined)
+	}
+	return combined, nil
+}

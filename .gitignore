@@ -12,10 +12,11 @@ __pycache__/
 # Run outputs (the HARNESS2_RUNS_DIR default).
 /runs/
 
-# Compiled Go CLI binary and generated formal-spec caches/traces.
+# Compiled Go CLI binary, generated formal-spec caches/traces, and v2+ workload bundles.
 /charness2go
 /spec/quint/traces/
 /spec/lean/.lake/
+/workloads/*-v2/bundles/*.bundle
 
 # Checkouts, runtimes and data downloaded by harness2-setup.
 /dependencies/*

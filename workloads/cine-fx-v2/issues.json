@@ -1,0 +1,64 @@
+{
+  "issues": [
+    {
+      "id": "fx5-look-dof",
+      "domain": "fx-optics",
+      "repo": "../../../cine-fx",
+      "base_ref": "feat/initial-fx-packages",
+      "branch": "feat/fx5-look-dof",
+      "pr_title": "feat(optics): add sensor crop, FOV, DoF, and cross-medium aperture twinning",
+      "prompt_file": "prompts/fx5-look-dof.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx6-framing-lookat",
+      "domain": "fx-math",
+      "repo": "../../../cine-fx",
+      "base_ref": "feat/initial-fx-packages",
+      "branch": "feat/fx6-framing-lookat",
+      "pr_title": "feat(framing): add StageSpace Look-At solver and frustum framing verifier",
+      "prompt_file": "prompts/fx6-framing-lookat.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx7-beat-timeline",
+      "domain": "fx-timing",
+      "repo": "../../../cine-fx",
+      "base_ref": "feat/initial-fx-packages",
+      "branch": "feat/fx7-beat-timeline",
+      "pr_title": "feat(timeline): add exact rational musical clock, overcrank scaling, and procedural curves",
+      "prompt_file": "prompts/fx7-beat-timeline.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx8-engine-emit",
+      "domain": "wire-codecs",
+      "repo": "../../../cine-fx",
+      "base_ref": "feat/initial-fx-packages",
+      "branch": "feat/fx8-engine-emit",
+      "pr_title": "feat(emit): add deterministic Blender/UE5 animation emitter and cine-fx-emit CLI",
+      "prompt_file": "prompts/fx8-engine-emit.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

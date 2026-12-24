@@ -1,0 +1,761 @@
+diff --git a/cmd/rs5-rigd/config_test.go b/cmd/rs5-rigd/config_test.go
+index 8139b36..8f961e7 100644
+--- a/cmd/rs5-rigd/config_test.go
++++ b/cmd/rs5-rigd/config_test.go
+@@ -3,6 +3,8 @@ package main
+ import (
+ 	"strings"
+ 	"testing"
++
++	"github.com/bdkaizer/staged-tools/internal/rigcfg"
+ )
+ 
+ func TestParseConfigDefaultsAndStandaloneModes(t *testing.T) {
+@@ -247,3 +249,37 @@ func TestParseConfigSimProfile(t *testing.T) {
+ 		t.Fatal("expected error for invalid --sim-profile=unknown")
+ 	}
+ }
++
++func TestParseConfigBlackmagicREST(t *testing.T) {
++	t.Parallel()
++
++	cli, err := ParseConfig([]string{
++		"--gimbal=none",
++		"--camera=blackmagic-rest",
++		"--blackmagic-addr=192.168.1.50",
++		"--scene-sync-addr=:11581",
++	}, nil)
++	if err != nil {
++		t.Fatalf("ParseConfig blackmagic-rest: %v", err)
++	}
++	if !cli.ExplicitHardware {
++		t.Fatal("ExplicitHardware = false, want true")
++	}
++	rc := cli.ToRigConfig()
++	if rc.Camera.Backend != rigcfg.CameraBlackmagicREST || rc.Camera.Blackmagic == nil || rc.Camera.Blackmagic.Addr != "192.168.1.50" {
++		t.Fatalf("ToRigConfig() = %+v, want blackmagic-rest with addr 192.168.1.50", rc)
++	}
++
++	envCfg, err := ParseConfig([]string{"--gimbal=none", "--camera=blackmagic-rest"}, func(k string) string {
++		if k == "RS5_BLACKMAGIC_ADDR" {
++			return "http://10.0.0.42"
++		}
++		return ""
++	})
++	if err != nil {
++		t.Fatalf("ParseConfig RS5_BLACKMAGIC_ADDR: %v", err)
++	}
++	if envCfg.BlackmagicAddr != "http://10.0.0.42" || !envCfg.ExplicitHardware {
++		t.Fatalf("unexpected envCfg: %+v", envCfg)
++	}
++}
+diff --git a/cmd/rs5-rigd/manager_test.go b/cmd/rs5-rigd/manager_test.go
+index fca1a39..a1525f5 100644
+--- a/cmd/rs5-rigd/manager_test.go
++++ b/cmd/rs5-rigd/manager_test.go
+@@ -1293,3 +1293,61 @@ func TestRigManagerSpotPropagationAndRemoval(t *testing.T) {
+ 		t.Fatalf("expected RigSpot cleared on Shutdown/parkUnconfigured, got %+v", got)
+ 	}
+ }
++
++func TestRigManagerBlackmagicRESTOfflineAndDryRun(t *testing.T) {
++	t.Parallel()
++
++	ctx := context.Background()
++	eng, err := scenesync.NewEngine(scenesync.EngineOptions{
++		Gimbal: sim.NewDisabledGimbal(),
++		Camera: sim.NewDisabledCamera(),
++		SlotID: cine.SlotID("cam_b"),
++	})
++	if err != nil {
++		t.Fatalf("NewEngine: %v", err)
++	}
++	srv, err := scenesync.NewServer(scenesync.ServerOptions{
++		Engine:        eng,
++		ControlGimbal: sim.NewDisabledGimbal(),
++		ControlCamera: sim.NewDisabledCamera(),
++	})
++	if err != nil {
++		t.Fatalf("NewServer: %v", err)
++	}
++	mgr := newRigManager(ctx, Config{
++		SlotID:        "cam_b",
++		RateHz:        50,
++		CompanionAddr: "",
++	}, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, eng)
++	mgr.setServer(srv)
++	defer mgr.Shutdown()
++
++	// Dry-run blackmagic-rest (no addr) starts ready on MountManualHead.
++	if err := mgr.ApplyRigConfig(ctx, rigcfg.Config{
++		RigName:  "B-Cam",
++		SlotID:   "cam_b",
++		Mobility: rigcfg.MobilityConfig{Backend: rigcfg.MobilityNone, MountKind: rigcfg.MountManualHead},
++		Camera:   rigcfg.CameraConfig{Backend: rigcfg.CameraBlackmagicREST},
++	}); err != nil {
++		t.Fatalf("ApplyRigConfig(blackmagic-rest dry-run): %v", err)
++	}
++	if !eng.CameraPort().Telemetry().Connected {
++		t.Fatal("expected Connected=true in dry-run blackmagic-rest mode")
++	}
++
++	// Unreachable addr boots cleanly with AllowOfflineStart=true and Connected=false.
++	if err := mgr.ApplyRigConfig(ctx, rigcfg.Config{
++		RigName:  "B-Cam",
++		SlotID:   "cam_b",
++		Mobility: rigcfg.MobilityConfig{Backend: rigcfg.MobilityNone, MountKind: rigcfg.MountManualHead},
++		Camera: rigcfg.CameraConfig{
++			Backend:    rigcfg.CameraBlackmagicREST,
++			Blackmagic: &rigcfg.BlackmagicCameraConfig{Addr: "127.0.0.1:1", PollIntervalMS: 5000},
++		},
++	}); err != nil {
++		t.Fatalf("ApplyRigConfig(blackmagic-rest offline): %v", err)
++	}
++	if eng.CameraPort().Telemetry().Connected {
++		t.Fatal("expected Connected=false for unreachable blackmagic-rest endpoint")
++	}
++}
+diff --git a/internal/adapters/camera/blackmagic_test.go b/internal/adapters/camera/blackmagic_test.go
+new file mode 100644
+index 0000000..a5f6b84
+--- /dev/null
++++ b/internal/adapters/camera/blackmagic_test.go
+@@ -0,0 +1,546 @@
++package camera
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"math"
++	"net/http"
++	"net/http/httptest"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/staged-tools/internal/ports"
++)
++
++func TestBlackmagicRESTCameraDryRunMode(t *testing.T) {
++	t.Parallel()
++	ctx := context.Background()
++
++	cam, err := NewBlackmagicRESTCamera(ctx, BlackmagicOptions{BaseFocalMM: 50})
++	if err != nil {
++		t.Fatalf("NewBlackmagicRESTCamera dry-run: %v", err)
++	}
++	defer func() { _ = cam.Close() }()
++
++	caps := cam.CameraCapabilities()
++	if !caps.CaptureControl || !caps.OpticsControl || !caps.ShadingControl {
++		t.Fatalf("CameraCapabilities() = %+v, want all true", caps)
++	}
++
++	telem := cam.Telemetry()
++	if !telem.Connected || telem.CaptureState != ports.CaptureStandby || telem.EquivalentFocalMM != 50 {
++		t.Fatalf("initial dry-run telemetry = %+v", telem)
++	}
++	if telem.UpdatedAt.IsZero() {
++		t.Fatal("initial dry-run telemetry UpdatedAt is zero")
++	}
++
++	if err := cam.StartCapture(ctx); err != nil {
++		t.Fatalf("StartCapture: %v", err)
++	}
++	if err := cam.SetISO(ctx, 1600); err != nil {
++		t.Fatalf("SetISO: %v", err)
++	}
++	if err := cam.SetShutterAngle(ctx, 180); err != nil {
++		t.Fatalf("SetShutterAngle: %v", err)
++	}
++	if err := cam.SetIris(ctx, 20); err != nil {
++		t.Fatalf("SetIris: %v", err)
++	}
++	if err := cam.SetWhiteBalance(ctx, 4300); err != nil {
++		t.Fatalf("SetWhiteBalance: %v", err)
++	}
++	if err := cam.DriveFocus(ctx, 1500); err != nil {
++		t.Fatalf("DriveFocus: %v", err)
++	}
++	if err := cam.DriveZoom(ctx, ports.ZoomPowerLens, 85); err != nil {
++		t.Fatalf("DriveZoom: %v", err)
++	}
++	if err := cam.PulseAutofocus(ctx); err != nil {
++		t.Fatalf("PulseAutofocus: %v", err)
++	}
++	if err := cam.TriggerCustomKey(ctx, "C1"); !errors.Is(err, ports.ErrCapabilityUnsupported) {
++		t.Fatalf("TriggerCustomKey err = %v, want ErrCapabilityUnsupported", err)
++	}
++
++	telem = cam.Telemetry()
++	if telem.CaptureState != ports.CaptureRolling || telem.ISO != 1600 || telem.ShutterAngleDeg != 180 ||
++		telem.IrisTenths != 20 || telem.WhiteBalanceKelvin != 4300 || telem.FocusDistanceMM != 1500 ||
++		telem.EquivalentFocalMM != 85 {
++		t.Fatalf("unexpected dry-run telemetry after commands: %+v", telem)
++	}
++
++	if err := cam.StopCapture(ctx); err != nil {
++		t.Fatalf("StopCapture: %v", err)
++	}
++	if cam.Telemetry().CaptureState != ports.CaptureStandby {
++		t.Fatalf("CaptureState = %v, want CaptureStandby", cam.Telemetry().CaptureState)
++	}
++}
++
++func TestBlackmagicRESTCameraLiveEndpointsAndCloseStopFlush(t *testing.T) {
++	t.Parallel()
++
++	var (
++		mu             sync.Mutex
++		recording      bool
++		lastISO        uint32
++		lastShutter    int
++		lastWB         int
++		lastIris       float64
++		lastFocus      float64
++		lastZoom       int
++		afCount        int
++		stopOnCloseHit bool
++	)
++
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		mu.Lock()
++		defer mu.Unlock()
++
++		switch {
++		case r.Method == http.MethodGet && r.URL.Path == "/control/api/v1/transports/0/record":
++			_ = json.NewEncoder(w).Encode(map[string]bool{"recording": recording})
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/transports/0/record":
++			var body struct {
++				Recording bool `json:"recording"`
++			}
++			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
++				http.Error(w, err.Error(), http.StatusBadRequest)
++				return
++			}
++			if recording && !body.Recording {
++				stopOnCloseHit = true
++			}
++			recording = body.Recording
++			w.WriteHeader(http.StatusNoContent)
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/video/iso":
++			var body struct {
++				ISO uint32 `json:"iso"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			lastISO = body.ISO
++			w.WriteHeader(http.StatusNoContent)
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/video/shutter":
++			var body struct {
++				ShutterAngle int `json:"shutterAngle"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			lastShutter = body.ShutterAngle
++			w.WriteHeader(http.StatusNoContent)
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/video/whiteBalance":
++			var body struct {
++				WhiteBalance int `json:"whiteBalance"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			lastWB = body.WhiteBalance
++			w.WriteHeader(http.StatusNoContent)
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/lens/iris":
++			var body struct {
++				ApertureStop float64 `json:"apertureStop"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			lastIris = body.ApertureStop
++			w.WriteHeader(http.StatusNoContent)
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/lens/focus":
++			var body struct {
++				Focus float64 `json:"focus"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			lastFocus = body.Focus
++			w.WriteHeader(http.StatusNoContent)
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/lens/focus/doAutoFocus":
++			afCount++
++			w.WriteHeader(http.StatusNoContent)
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/lens/zoom":
++			var body struct {
++				FocalLength int `json:"focalLength"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			lastZoom = body.FocalLength
++			w.WriteHeader(http.StatusNoContent)
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++	defer srv.Close()
++
++	ctx := context.Background()
++	cam, err := NewBlackmagicRESTCamera(ctx, BlackmagicOptions{
++		Addr:         srv.URL,
++		HTTPClient:   srv.Client(),
++		PollInterval: -1,
++	})
++	if err != nil {
++		t.Fatalf("NewBlackmagicRESTCamera: %v", err)
++	}
++
++	if err := cam.StartCapture(ctx); err != nil {
++		t.Fatalf("StartCapture: %v", err)
++	}
++	if err := cam.SetISO(ctx, 3200); err != nil {
++		t.Fatalf("SetISO: %v", err)
++	}
++	if err := cam.SetShutterAngle(ctx, 180); err != nil {
++		t.Fatalf("SetShutterAngle: %v", err)
++	}
++	if err := cam.SetWhiteBalance(ctx, 5200); err != nil {
++		t.Fatalf("SetWhiteBalance: %v", err)
++	}
++	if err := cam.SetIris(ctx, 28); err != nil {
++		t.Fatalf("SetIris: %v", err)
++	}
++	if err := cam.DriveFocus(ctx, 2500); err != nil {
++		t.Fatalf("DriveFocus: %v", err)
++	}
++	if err := cam.PulseAutofocus(ctx); err != nil {
++		t.Fatalf("PulseAutofocus: %v", err)
++	}
++	if err := cam.DriveZoom(ctx, ports.ZoomPowerLens, 70); err != nil {
++		t.Fatalf("DriveZoom: %v", err)
++	}
++
++	// Closing while rolling must flush stop-record.
++	if err := cam.Close(); err != nil {
++		t.Fatalf("Close: %v", err)
++	}
++
++	mu.Lock()
++	defer mu.Unlock()
++	if !stopOnCloseHit || recording {
++		t.Errorf("stop-record flush on close failed: stopOnCloseHit=%v recording=%v", stopOnCloseHit, recording)
++	}
++	if lastISO != 3200 || lastShutter != 18000 || lastWB != 5200 || lastIris != 2.8 || lastZoom != 70 || afCount != 1 {
++		t.Errorf("unexpected REST values: iso=%d shutter=%d wb=%d iris=%.1f zoom=%d af=%d",
++			lastISO, lastShutter, lastWB, lastIris, lastZoom, afCount)
++	}
++	wantFocus := float64(2500-ports.MinFocusDistanceMM) / float64(maxBlackmagicFocusMM-ports.MinFocusDistanceMM)
++	if math.Abs(lastFocus-wantFocus) > 1e-6 {
++		t.Errorf("lastFocus = %v, want %v", lastFocus, wantFocus)
++	}
++}
++
++func TestBlackmagicRESTCameraUnsupportedAndOfflineRecovery(t *testing.T) {
++	t.Parallel()
++
++	var online atomic.Bool
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if !online.Load() {
++			http.Error(w, "booting", http.StatusServiceUnavailable)
++			return
++		}
++		switch {
++		case r.Method == http.MethodGet && r.URL.Path == "/control/api/v1/transports/0/record":
++			_ = json.NewEncoder(w).Encode(map[string]bool{"recording": true})
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/lens/zoom":
++			http.Error(w, "prime lens", http.StatusNotImplemented)
++		default:
++			w.WriteHeader(http.StatusNoContent)
++		}
++	}))
++	defer srv.Close()
++
++	ctx := context.Background()
++	cam, err := NewBlackmagicRESTCamera(ctx, BlackmagicOptions{
++		Addr:              srv.URL,
++		HTTPClient:        srv.Client(),
++		AllowOfflineStart: true,
++		PollInterval:      15 * time.Millisecond,
++	})
++	if err != nil {
++		t.Fatalf("NewBlackmagicRESTCamera offline start: %v", err)
++	}
++	defer func() { _ = cam.Close() }()
++
++	if cam.Telemetry().Connected {
++		t.Fatal("expected Connected=false while camera offline")
++	}
++	if err := cam.SetISO(ctx, 800); !errors.Is(err, ports.ErrCameraTransport) {
++		t.Fatalf("SetISO while offline err = %v, want ErrCameraTransport", err)
++	}
++
++	online.Store(true)
++	deadline := time.Now().Add(2 * time.Second)
++	for time.Now().Before(deadline) {
++		if cam.Telemetry().Connected {
++			break
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++	telem := cam.Telemetry()
++	if !telem.Connected || telem.CaptureState != ports.CaptureRolling {
++		t.Fatalf("expected online + CaptureRolling after recovery, got %+v", telem)
++	}
++
++	if err := cam.DriveZoom(ctx, ports.ZoomPowerLens, 50); !errors.Is(err, ports.ErrCapabilityUnsupported) {
++		t.Fatalf("DriveZoom 501 err = %v, want ErrCapabilityUnsupported", err)
++	}
++	// 501 must NOT mark the camera offline.
++	if !cam.Telemetry().Connected {
++		t.Fatal("501 ErrCapabilityUnsupported should keep Connected=true")
++	}
++}
++
++func TestBlackmagicRESTCameraStalePollDoesNotClobberStartCapture(t *testing.T) {
++	t.Parallel()
++
++	var getCount atomic.Int32
++	pollInFlight := make(chan struct{})
++	releasePoll := make(chan struct{})
++
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch {
++		case r.Method == http.MethodGet && r.URL.Path == "/control/api/v1/transports/0/record":
++			n := getCount.Add(1)
++			if n == 2 {
++				close(pollInFlight)
++				<-releasePoll
++			}
++			_ = json.NewEncoder(w).Encode(map[string]bool{"recording": false})
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/transports/0/record":
++			w.WriteHeader(http.StatusNoContent)
++		default:
++			w.WriteHeader(http.StatusNoContent)
++		}
++	}))
++	defer srv.Close()
++
++	ctx := context.Background()
++	cam, err := NewBlackmagicRESTCamera(ctx, BlackmagicOptions{
++		Addr:         srv.URL,
++		HTTPClient:   srv.Client(),
++		PollInterval: -1,
++	})
++	if err != nil {
++		t.Fatalf("NewBlackmagicRESTCamera: %v", err)
++	}
++	defer func() { _ = cam.Close() }()
++
++	pollDone := make(chan error, 1)
++	go func() {
++		pollDone <- cam.probeAndSync(ctx)
++	}()
++
++	<-pollInFlight
++	if err := cam.StartCapture(ctx); err != nil {
++		close(releasePoll)
++		t.Fatalf("StartCapture: %v", err)
++	}
++	close(releasePoll)
++	if err := <-pollDone; err != nil {
++		t.Fatalf("probeAndSync: %v", err)
++	}
++
++	if got := cam.Telemetry().CaptureState; got != ports.CaptureRolling {
++		t.Fatalf("stale probeAndSync clobbered CaptureState: got %v, want CaptureRolling", got)
++	}
++}
++
++func TestBlackmagicRESTCameraCallerCancelPreservesConnectivityAndRejectsRedirect(t *testing.T) {
++	t.Parallel()
++
++	isoStarted := make(chan struct{})
++	releaseISO := make(chan struct{})
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch {
++		case r.Method == http.MethodGet && r.URL.Path == "/control/api/v1/transports/0/record":
++			_ = json.NewEncoder(w).Encode(map[string]bool{"recording": false})
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/video/iso":
++			close(isoStarted)
++			select {
++			case <-r.Context().Done():
++			case <-releaseISO:
++			}
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/video/whiteBalance":
++			http.Redirect(w, r, "/other", http.StatusFound)
++		default:
++			w.WriteHeader(http.StatusNoContent)
++		}
++	}))
++	defer srv.Close()
++	defer close(releaseISO)
++
++	// Use default HTTP client (nil) to verify CheckRedirect refuses 3xx redirects.
++	cam, err := NewBlackmagicRESTCamera(context.Background(), BlackmagicOptions{
++		Addr:         srv.URL,
++		PollInterval: -1,
++	})
++	if err != nil {
++		t.Fatalf("NewBlackmagicRESTCamera: %v", err)
++	}
++	defer func() { _ = cam.Close() }()
++
++	reqCtx, cancel := context.WithCancel(context.Background())
++	errCh := make(chan error, 1)
++	go func() {
++		errCh <- cam.SetISO(reqCtx, 1600)
++	}()
++	<-isoStarted
++	cancel()
++
++	if err := <-errCh; !errors.Is(err, context.Canceled) {
++		t.Fatalf("SetISO canceled err = %v, want context.Canceled", err)
++	}
++	if !cam.Telemetry().Connected {
++		t.Fatal("caller context.Canceled should not mark BlackmagicRESTCamera offline")
++	}
++
++	if err := cam.SetWhiteBalance(context.Background(), 5600); !errors.Is(err, ports.ErrCameraTransport) {
++		t.Fatalf("SetWhiteBalance 302 redirect err = %v, want ErrCameraTransport", err)
++	}
++}
++
++func TestNormalizeBlackmagicBaseURL(t *testing.T) {
++	t.Parallel()
++
++	good := map[string]string{
++		"192.168.1.50":                         "http://192.168.1.50/control/api/v1",
++		"192.168.1.50:8080":                    "http://192.168.1.50:8080/control/api/v1",
++		"http://bm-cam.local/":                 "http://bm-cam.local/control/api/v1",
++		"https://bm-cam.local/control/api/v1/": "https://bm-cam.local/control/api/v1",
++	}
++	for in, want := range good {
++		got, err := normalizeBlackmagicBaseURL(in)
++		if err != nil || got != want {
++			t.Errorf("normalizeBlackmagicBaseURL(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
++		}
++	}
++
++	bad := []string{
++		"",
++		"ftp://192.168.1.50",
++		"http://user:pass@192.168.1.50",
++		"http://192.168.1.50?foo=bar",
++		"http://192.168.1.50#frag",
++		"192.168.1.50 bad",
++		"192.168.1.50:0",
++		"192.168.1.50:99999",
++		"192.168.1.50\x00",
++	}
++	for _, in := range bad {
++		if got, err := normalizeBlackmagicBaseURL(in); err == nil {
++			t.Errorf("normalizeBlackmagicBaseURL(%q) = %q, want error", in, got)
++		}
++	}
++}
++
++func TestBlackmagicRESTCameraStalePollErrorDoesNotClobberStartCapture(t *testing.T) {
++	t.Parallel()
++
++	var (
++		getCount       atomic.Int32
++		stopOnCloseHit atomic.Bool
++	)
++	pollInFlight := make(chan struct{})
++	releasePoll := make(chan struct{})
++
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch {
++		case r.Method == http.MethodGet && r.URL.Path == "/control/api/v1/transports/0/record":
++			n := getCount.Add(1)
++			if n == 2 {
++				close(pollInFlight)
++				<-releasePoll
++				http.Error(w, "transient 503", http.StatusServiceUnavailable)
++				return
++			}
++			_ = json.NewEncoder(w).Encode(map[string]bool{"recording": false})
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/transports/0/record":
++			var body struct {
++				Recording bool `json:"recording"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			if !body.Recording {
++				stopOnCloseHit.Store(true)
++			}
++			w.WriteHeader(http.StatusNoContent)
++		default:
++			w.WriteHeader(http.StatusNoContent)
++		}
++	}))
++	defer srv.Close()
++
++	ctx := context.Background()
++	cam, err := NewBlackmagicRESTCamera(ctx, BlackmagicOptions{
++		Addr:         srv.URL,
++		HTTPClient:   srv.Client(),
++		PollInterval: -1,
++	})
++	if err != nil {
++		t.Fatalf("NewBlackmagicRESTCamera: %v", err)
++	}
++
++	pollDone := make(chan error, 1)
++	go func() {
++		pollDone <- cam.probeAndSync(ctx)
++	}()
++
++	<-pollInFlight
++	if err := cam.StartCapture(ctx); err != nil {
++		close(releasePoll)
++		t.Fatalf("StartCapture: %v", err)
++	}
++	close(releasePoll)
++	if err := <-pollDone; !errors.Is(err, ports.ErrCameraTransport) {
++		t.Fatalf("probeAndSync 503 err = %v, want ErrCameraTransport", err)
++	}
++
++	telem := cam.Telemetry()
++	if !telem.Connected || telem.CaptureState != ports.CaptureRolling {
++		t.Fatalf("stale probeAndSync error clobbered rolling state: got %+v", telem)
++	}
++	if err := cam.Close(); err != nil {
++		t.Fatalf("Close: %v", err)
++	}
++	if !stopOnCloseHit.Load() {
++		t.Fatal("expected Close() to flush stop-record after stale poll error")
++	}
++}
++
++func TestBlackmagicRESTCamera4xxAndStandbyCloseNoFlush(t *testing.T) {
++	t.Parallel()
++
++	var recordPutCount atomic.Int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch {
++		case r.Method == http.MethodGet && r.URL.Path == "/control/api/v1/transports/0/record":
++			_ = json.NewEncoder(w).Encode(map[string]bool{"recording": false})
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/transports/0/record":
++			recordPutCount.Add(1)
++			w.WriteHeader(http.StatusNoContent)
++		case r.Method == http.MethodPut && r.URL.Path == "/control/api/v1/video/iso":
++			http.Error(w, "invalid iso", http.StatusBadRequest)
++		default:
++			w.WriteHeader(http.StatusNoContent)
++		}
++	}))
++	defer srv.Close()
++
++	ctx := context.Background()
++	cam, err := NewBlackmagicRESTCamera(ctx, BlackmagicOptions{
++		Addr:         srv.URL,
++		HTTPClient:   srv.Client(),
++		PollInterval: -1,
++	})
++	if err != nil {
++		t.Fatalf("NewBlackmagicRESTCamera: %v", err)
++	}
++
++	err = cam.SetISO(ctx, 800)
++	if err == nil || errors.Is(err, ports.ErrCameraTransport) || errors.Is(err, ports.ErrCapabilityUnsupported) {
++		t.Fatalf("SetISO 400 err = %v, want non-sentinel rejection error", err)
++	}
++	if !cam.Telemetry().Connected {
++		t.Fatal("HTTP 400 rejection should keep Connected=true")
++	}
++
++	if err := cam.Close(); err != nil {
++		t.Fatalf("Close: %v", err)
++	}
++	if got := recordPutCount.Load(); got != 0 {
++		t.Fatalf("Close() in CaptureStandby sent %d record PUTs, want 0", got)
++	}
++}
+diff --git a/internal/rigcfg/rigcfg_test.go b/internal/rigcfg/rigcfg_test.go
+index 04ddeaa..bc7af06 100644
+--- a/internal/rigcfg/rigcfg_test.go
++++ b/internal/rigcfg/rigcfg_test.go
+@@ -497,3 +497,87 @@ func TestConfigSpotValidateNormalizeEqualAndPersistence(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestBlackmagicCameraConfigNormalizeValidateEqual(t *testing.T) {
++	t.Parallel()
++
++	cfg := rigcfg.Config{
++		RigName:  "B-Cam",
++		SlotID:   "cam_b",
++		Mobility: rigcfg.MobilityConfig{Backend: rigcfg.MobilityNone, MountKind: rigcfg.MountManualHead},
++		Camera: rigcfg.CameraConfig{
++			Backend: " BLACKMAGIC-REST ",
++			Blackmagic: &rigcfg.BlackmagicCameraConfig{
++				Addr:           " 192.168.1.50 ",
++				PollIntervalMS: 1500,
++			},
++		},
++	}
++	if err := cfg.Validate(); err != nil {
++		t.Fatalf("Validate valid blackmagic-rest config: %v", err)
++	}
++	norm := cfg.Normalize()
++	if norm.Camera.Backend != rigcfg.CameraBlackmagicREST {
++		t.Fatalf("Camera.Backend = %q, want %q", norm.Camera.Backend, rigcfg.CameraBlackmagicREST)
++	}
++	if norm.Camera.Blackmagic == nil || norm.Camera.Blackmagic.Addr != "192.168.1.50" || norm.Camera.Blackmagic.PollIntervalMS != 1500 {
++		t.Fatalf("unexpected normalized Blackmagic config: %+v", norm.Camera.Blackmagic)
++	}
++	if !cfg.Equal(norm) {
++		t.Fatal("cfg.Equal(norm) = false, want true")
++	}
++
++	diff := norm
++	diff.Camera.Blackmagic = &rigcfg.BlackmagicCameraConfig{Addr: "192.168.1.51", PollIntervalMS: 1500}
++	if norm.Equal(diff) {
++		t.Fatal("Equal should be false when blackmagic addr differs")
++	}
++
++	// Empty Blackmagic struct collapses to nil.
++	emptyBM := norm
++	emptyBM.Camera.Blackmagic = &rigcfg.BlackmagicCameraConfig{Addr: "   "}
++	if emptyBM.Normalize().Camera.Blackmagic != nil {
++		t.Fatalf("expected empty Blackmagic sub-struct to collapse to nil, got %+v", emptyBM.Normalize().Camera.Blackmagic)
++	}
++
++	// Negative or excessive poll interval rejected.
++	badPoll := norm
++	badPoll.Camera.Blackmagic = &rigcfg.BlackmagicCameraConfig{Addr: "192.168.1.50", PollIntervalMS: -1}
++	if err := badPoll.Validate(); err == nil {
++		t.Fatal("expected error for negative poll_interval_ms")
++	}
++	badPoll.Camera.Blackmagic.PollIntervalMS = 60001
++	if err := badPoll.Validate(); err == nil {
++		t.Fatal("expected error for poll_interval_ms > 60000")
++	}
++
++	// Malformed camera.blackmagic.addr syntax rejected at Validate() time (HTTP 400 parity).
++	for _, badAddr := range []string{
++		"ftp://192.168.1.50",
++		"http://user:pass@192.168.1.50",
++		"http://192.168.1.50?foo=bar",
++		"http://192.168.1.50#frag",
++		"192.168.1.50:0",
++		"192.168.1.50:99999",
++		"192.168.1.50 bad",
++	} {
++		badCfg := norm
++		badCfg.Camera.Blackmagic = &rigcfg.BlackmagicCameraConfig{Addr: badAddr}
++		if err := badCfg.Validate(); err == nil {
++			t.Errorf("Validate() accepted malformed camera.blackmagic.addr %q", badAddr)
++		}
++	}
++
++	// SaveFileAtomic / LoadFile JSON round-trip preserves BlackmagicCameraConfig.
++	path := filepath.Join(t.TempDir(), "rig-bm.json")
++	if err := rigcfg.SaveFileAtomic(path, norm); err != nil {
++		t.Fatalf("SaveFileAtomic: %v", err)
++	}
++	loaded, ok, err := rigcfg.LoadFile(path)
++	if err != nil || !ok {
++		t.Fatalf("LoadFile = (%+v, %v, %v), want ok=true, err=nil", loaded, ok, err)
++	}
++	if !loaded.Equal(norm) {
++		t.Fatalf("loaded config mismatch: got %+v, want %+v", loaded, norm)
++	}
++}

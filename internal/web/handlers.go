@@ -217,6 +217,25 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, snap)
 }
 
+func (s *Server) handleDiagnoseRun(w http.ResponseWriter, r *http.Request) {
+	dir, err := s.resolveRunDir(r.PathValue("kind"), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	snap, err := eval.LoadRunSnapshot(dir, "")
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	diags := eval.DiagnoseRun(snap)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run_id":      snap.ID,
+		"suite":       snap.Suite,
+		"diagnostics": diags,
+	})
+}
+
 func (s *Server) handleGetTaskPatch(w http.ResponseWriter, r *http.Request) {
 	dir, err := s.resolveRunDir(r.PathValue("kind"), r.PathValue("id"))
 	if err != nil {
@@ -279,27 +298,29 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStartJob(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Kind        string   `json:"kind"` // check | run | work | judge | pipeline | promote-curator
-		Suite       string   `json:"suite"`
-		Stages      []string `json:"stages"`
-		Tag         string   `json:"tag"`
-		WorkDir     string   `json:"work_dir"`
-		Mode        string   `json:"mode"`
-		Workers     int      `json:"workers"`
-		K           int      `json:"k"`
-		Offline     bool     `json:"offline"`
-		DryRun      bool     `json:"dry_run"`
-		Bases       bool     `json:"bases"`
-		AutoApply   bool     `json:"auto_apply"`
-		BaselineRun string   `json:"baseline_run"`
-		LessonIDs   []string `json:"lesson_ids"`
+		Kind            string   `json:"kind"` // check | run | work | judge | pipeline | integrate | pack-workspace | promote-curator
+		Suite           string   `json:"suite"`
+		Stages          []string `json:"stages"`
+		OnlyTasks       string   `json:"only_tasks"`
+		Tag             string   `json:"tag"`
+		WorkDir         string   `json:"work_dir"`
+		IntegrateBranch string   `json:"integrate_branch"`
+		Mode            string   `json:"mode"`
+		Workers         int      `json:"workers"`
+		K               int      `json:"k"`
+		Offline         bool     `json:"offline"`
+		DryRun          bool     `json:"dry_run"`
+		Bases           bool     `json:"bases"`
+		AutoApply       bool     `json:"auto_apply"`
+		BaselineRun     string   `json:"baseline_run"`
+		LessonIDs       []string `json:"lesson_ids"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "decode json: "+err.Error())
 		return
 	}
 
-	args := buildJobCLIArgs(s.configPath, req.Kind, req.Suite, req.Stages, req.Tag, req.WorkDir, req.Mode, req.BaselineRun, req.Workers, req.K, req.Offline, req.DryRun, req.Bases, req.AutoApply, req.LessonIDs)
+	args := buildJobCLIArgs(s.configPath, req.Kind, req.Suite, req.Stages, req.OnlyTasks, req.Tag, req.WorkDir, req.IntegrateBranch, req.Mode, req.BaselineRun, req.Workers, req.K, req.Offline, req.DryRun, req.Bases, req.AutoApply, req.LessonIDs)
 	if len(args) == 0 {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported job kind %q", req.Kind))
 		return
@@ -315,7 +336,7 @@ func (s *Server) handleStartJob(w http.ResponseWriter, r *http.Request) {
 func buildJobCLIArgs(
 	configPath, kind, suite string,
 	stages []string,
-	tag, workDir, mode, baselineRun string,
+	onlyTasks, tag, workDir, integrateBranch, mode, baselineRun string,
 	workers, k int,
 	offline, dryRun, bases, autoApply bool,
 	lessonIDs []string,
@@ -348,6 +369,9 @@ func buildJobCLIArgs(
 		}
 		if strings.TrimSpace(tag) != "" {
 			args = append(args, "--tag", strings.TrimSpace(tag))
+		}
+		if strings.TrimSpace(onlyTasks) != "" {
+			args = append(args, "--only-tasks", strings.TrimSpace(onlyTasks))
 		}
 		if dryRun {
 			args = append(args, "--dry-run")
@@ -388,8 +412,17 @@ func buildJobCLIArgs(
 		if len(stages) > 0 {
 			args = append(args, "--stages", strings.Join(stages, ","))
 		}
+		if strings.TrimSpace(onlyTasks) != "" {
+			args = append(args, "--only-tasks", strings.TrimSpace(onlyTasks))
+		}
 		if strings.TrimSpace(tag) != "" {
 			args = append(args, "--tag", strings.TrimSpace(tag))
+		}
+		if strings.TrimSpace(workDir) != "" {
+			args = append(args, "--work-dir", strings.TrimSpace(workDir))
+		}
+		if strings.TrimSpace(integrateBranch) != "" {
+			args = append(args, "--integrate-branch", strings.TrimSpace(integrateBranch))
 		}
 		if strings.TrimSpace(baselineRun) != "" {
 			args = append(args, "--baseline", strings.TrimSpace(baselineRun))
@@ -399,6 +432,23 @@ func buildJobCLIArgs(
 		}
 		if offline {
 			args = append(args, "--offline")
+		}
+	case "integrate":
+		args = append(args, "integrate")
+		addCfg()
+		if strings.TrimSpace(workDir) != "" {
+			args = append(args, "--work-dir", strings.TrimSpace(workDir))
+		}
+		if strings.TrimSpace(integrateBranch) != "" {
+			args = append(args, "--branch", strings.TrimSpace(integrateBranch))
+		}
+	case "pack-workspace":
+		args = append(args, "pack-workspace")
+		if configPath != "" {
+			args = append(args, "--config", configPath)
+		}
+		if offline {
+			args = append(args, "--no-fetch")
 		}
 	case "promote-curator":
 		args = append(args, "promote", "plan", "--mode", "curator")
@@ -747,7 +797,7 @@ func (s *Server) handlePlanPromotion(w http.ResponseWriter, r *http.Request) {
 
 	// Curator mode runs an LLM session -> dispatch asynchronously via JobManager for SSE streaming.
 	if mode == "curator" {
-		args := buildJobCLIArgs(s.configPath, "promote-curator", "", nil, "", "", "", "", 0, 0, false, false, false, false, req.LessonIDs)
+		args := buildJobCLIArgs(s.configPath, "promote-curator", "", nil, "", "", "", "", "", "", 0, 0, false, false, false, false, req.LessonIDs)
 		job, err := s.jobs.Start("promote-curator", args)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())

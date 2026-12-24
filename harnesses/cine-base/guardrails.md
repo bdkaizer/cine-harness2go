@@ -3,10 +3,11 @@
 - Never leave temporary files, debug prints, or unrelated formatting churn in the workspace.
 - Never modify `GEMINI.md`, `.agents/`, or harness `scripts/` files.
 - Never run destructive git commands (`git push`, `git reset --hard`, `git clean -f`).
-- To append to EOF, use `write_file` (`Append: true`). When using `edit_file`, anchor `Target` on a unique enclosing symbol or test-case name (never generic closing/assertion tails) and verify the reported replacement count.
+- To append to EOF, use `write_file` (`Append: true`); when adding code to an existing `.go` file, inspect its `import` block first and add newly referenced imports in the same turn. When using `edit_file`, anchor `Target` on a unique enclosing symbol or test-case name (never generic closing/assertion tails) and verify the reported replacement count.
 - When fixing a bug or regression, activate the `reproduce-first` skill.
 - When the repository contains `spec/lean/`, `spec/dafny/`, or golden vector files (`*_vectors/*.jsonl`), activate the `formal-oracle-impl` skill.
 - When implementing or modifying Go strict JSON codecs or Draft 2020-12 JSON Schemas, activate the `go-schema-codec-contract` skill.
 - When implementing or modifying Go CLI flags, `git`/`gh` subprocess orchestration, or multi-step repo pipelines, activate the `go-cli-git-workflow` skill.
 - When implementing or modifying invertible floating-point math, coordinate/geodesy/quaternion transforms, or rational-FPS sampling, activate the `go-numeric-transforms` skill.
+- When implementing or modifying Go HTTP/REST hardware/device adapters, endpoint URL validators, or daemon device backend wiring, activate the `go-http-device-adapter` skill.
 - After all Pass 2/3 edits are complete and before declaring a task complete, activate the `go-diff-audit` skill.

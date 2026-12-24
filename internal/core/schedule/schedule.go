@@ -33,7 +33,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/detrand"
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 	"github.com/bdkaizer/cine-harness2go/internal/quota"
-	"golang.org/x/sync/errgroup"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 // Modes lists the two canonical on-disk recursion mode tokens.
@@ -758,7 +758,7 @@ func RunSweep(ctx context.Context, k int, opts SweepOptions) (*SweepReport, erro
 	domPar := max(1, opts.DomainParallel)
 	reports := make([]*DomainReport, len(stream.DomainOrder))
 
-	var g errgroup.Group
+	var g syncx.Group
 	g.SetLimit(domPar)
 	for i, dom := range stream.DomainOrder {
 		g.Go(func() (err error) {
@@ -1352,7 +1352,7 @@ func rollBases(
 	}
 
 	results := make([]spec.RunView, len(pending))
-	var g errgroup.Group
+	var g syncx.Group
 	g.SetLimit(min(len(pending), config.PhaseWidth))
 	for i, p := range pending {
 		g.Go(func() error {

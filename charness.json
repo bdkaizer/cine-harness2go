@@ -41,6 +41,35 @@
       "tag": "helium",
       "split": "all",
       "go_proxy_off": true
+    },
+    "cine-replay-v2": {
+      "description": "Suite A2: 5 real commits across binary-protocols, http-adapters, device-drivers, and cli-tools",
+      "manifest": "./workloads/replay-v2/tasks.json",
+      "base_harness": "./harnesses/cine-base",
+      "k": 1,
+      "modes": [
+        "parallel"
+      ],
+      "workers": 3,
+      "tag": "helium",
+      "split": "all",
+      "go_proxy_off": true
+    },
+    "cine-fx-v2": {
+      "description": "Suite B2: 4 greenfield cine-fx packages (optics, framing, timeline, emit) composing feat/initial-fx-packages",
+      "manifest": "./workloads/cine-fx-v2/tasks.json",
+      "issues": "./workloads/cine-fx-v2/issues.json",
+      "repo": "../cine-fx",
+      "branch_prefix": "feat",
+      "base_harness": "./harnesses/cine-base",
+      "k": 1,
+      "modes": [
+        "parallel"
+      ],
+      "workers": 2,
+      "tag": "helium",
+      "split": "all",
+      "go_proxy_off": true
     }
   },
   "verify": {
@@ -59,7 +88,10 @@
     "require_verified": true,
     "delivery": {
       "gem_apply": false,
-      "no_push": true
+      "no_push": true,
+      "repos_root": "..",
+      "gem_pack_bin": "/home/wdk/cine/.bin/gem-pack",
+      "gem_pack_out": "/home/wdk/gdrive/gem/git/in/cine-workspace.tar.gz"
     }
   },
   "eval": {

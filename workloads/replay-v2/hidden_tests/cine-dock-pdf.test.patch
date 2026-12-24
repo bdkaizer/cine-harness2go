@@ -1,0 +1,142 @@
+diff --git a/cmd/dock/docs_test.go b/cmd/dock/docs_test.go
+index 16815f6..9b82621 100644
+--- a/cmd/dock/docs_test.go
++++ b/cmd/dock/docs_test.go
+@@ -59,35 +59,43 @@ func TestDocsBuildPrintAndPublishWithFakeRunner(t *testing.T) {
+ 
+ 	runner := newFakeRunner()
+ 	runner.hook = func(call recordedCall) {
+-		if call.Name == "pdftops" && len(call.Args) == 2 {
+-			_ = os.WriteFile(call.Args[1], []byte("%!PS-Adobe-3.0\n"), 0o644)
++		if call.Name == "pdflatex" {
++			var jobName, outDir string
++			for _, a := range call.Args {
++				if v, ok := strings.CutPrefix(a, "-jobname="); ok {
++					jobName = v
++				}
++				if v, ok := strings.CutPrefix(a, "-output-directory="); ok {
++					outDir = v
++				}
++			}
++			if jobName != "" && outDir != "" {
++				_ = os.WriteFile(filepath.Join(outDir, jobName+".pdf"), []byte("%PDF-1.5\n"), 0o644)
++			}
+ 		}
+ 	}
+ 
+-	outDir := filepath.Join(t.TempDir(), "ps-out")
++	outDir := filepath.Join(t.TempDir(), "pdf-out")
+ 	var out, errBuf bytes.Buffer
+ 	if err := run(context.Background(), runner, dockRoot, []string{"docs", "build", "--out", outDir, "--include-md"}, &out, &errBuf); err != nil {
+ 		t.Fatalf("docs build: %v", err)
+ 	}
+-	if !fileExists(filepath.Join(outDir, "cine__arch__overview.ps")) {
+-		t.Fatalf("expected cine__arch__overview.ps in %s", outDir)
++	if !fileExists(filepath.Join(outDir, "cine__arch__overview.pdf")) {
++		t.Fatalf("expected cine__arch__overview.pdf in %s", outDir)
+ 	}
+-	if !fileExists(filepath.Join(outDir, "cine__idea__cine-fx.ps")) {
+-		t.Fatalf("expected cine__idea__cine-fx.ps in %s", outDir)
++	if !fileExists(filepath.Join(outDir, "cine__idea__cine-fx.pdf")) {
++		t.Fatalf("expected cine__idea__cine-fx.pdf in %s", outDir)
+ 	}
+ 
+-	// Verify pdflatex ran twice per document (4 total) and pdftops ran twice.
+-	var pdflatexCount, pdftopsCount int
++	// Verify pdflatex ran twice per document (4 total).
++	var pdflatexCount int
+ 	for _, c := range runner.calls {
+-		switch c.Name {
+-		case "pdflatex":
++		if c.Name == "pdflatex" {
+ 			pdflatexCount++
+-		case "pdftops":
+-			pdftopsCount++
+ 		}
+ 	}
+-	if pdflatexCount != 4 || pdftopsCount != 2 {
+-		t.Fatalf("got pdflatex=%d pdftops=%d, want 4 and 2", pdflatexCount, pdftopsCount)
++	if pdflatexCount != 4 {
++		t.Fatalf("got pdflatex=%d, want 4", pdflatexCount)
+ 	}
+ 
+ 	// Test publish to custom --dest
+@@ -96,8 +104,8 @@ func TestDocsBuildPrintAndPublishWithFakeRunner(t *testing.T) {
+ 	if err := run(context.Background(), runner, dockRoot, []string{"docs", "publish", "--dest", pubDir}, &out, &errBuf); err != nil {
+ 		t.Fatalf("docs publish: %v", err)
+ 	}
+-	if !fileExists(filepath.Join(pubDir, "cine__arch__overview.ps")) {
+-		t.Fatalf("expected published .ps in %s", pubDir)
++	if !fileExists(filepath.Join(pubDir, "cine__arch__overview.pdf")) {
++		t.Fatalf("expected published .pdf in %s", pubDir)
+ 	}
+ 
+ 	// Test print single md with --name override
+@@ -106,20 +114,17 @@ func TestDocsBuildPrintAndPublishWithFakeRunner(t *testing.T) {
+ 	if err := run(context.Background(), runner, dockRoot, []string{"docs", "print", "--out", printDir, "--name", "custom-sheet", filepath.Join(dockRoot, "ideas", "cine-fx.md")}, &out, &errBuf); err != nil {
+ 		t.Fatalf("docs print: %v", err)
+ 	}
+-	if !fileExists(filepath.Join(printDir, "custom-sheet.ps")) {
+-		t.Fatalf("expected custom-sheet.ps in %s", printDir)
++	if !fileExists(filepath.Join(printDir, "custom-sheet.pdf")) {
++		t.Fatalf("expected custom-sheet.pdf in %s", printDir)
+ 	}
+ }
+ 
+-func TestDocsEndToEndPdflatexAndPdftops(t *testing.T) {
++func TestDocsEndToEndPdflatex(t *testing.T) {
+ 	t.Parallel()
+ 
+ 	if _, err := exec.LookPath("pdflatex"); err != nil {
+ 		t.Skip("pdflatex not installed")
+ 	}
+-	if _, err := exec.LookPath("pdftops"); err != nil {
+-		t.Skip("pdftops not installed")
+-	}
+ 
+ 	realDockRoot, err := filepath.Abs("../..")
+ 	if err != nil {
+@@ -146,18 +151,18 @@ func TestDocsEndToEndPdflatexAndPdftops(t *testing.T) {
+ 		t.Fatalf("new doc: %v", err)
+ 	}
+ 
+-	outDir := filepath.Join(t.TempDir(), "ps")
++	outDir := filepath.Join(t.TempDir(), "pdf")
+ 	out.Reset()
+ 	if err := run(context.Background(), execRunner{}, dockRoot, []string{"docs", "build", "--out", outDir}, &out, &errBuf); err != nil {
+-		t.Fatalf("real pdflatex->pdftops build: %v", err)
++		t.Fatalf("real pdflatex build: %v", err)
+ 	}
+-	texPS := filepath.Join(outDir, "cine__design__smoke-test.ps")
+-	rawPS, err := os.ReadFile(texPS)
++	texPDF := filepath.Join(outDir, "cine__design__smoke-test.pdf")
++	rawPDF, err := os.ReadFile(texPDF)
+ 	if err != nil {
+-		t.Fatalf("read built ps: %v", err)
++		t.Fatalf("read built pdf: %v", err)
+ 	}
+-	if !strings.HasPrefix(string(rawPS), "%!PS-Adobe") {
+-		t.Fatalf("expected PostScript header in %s", texPS)
++	if !strings.HasPrefix(string(rawPDF), "%PDF-") {
++		t.Fatalf("expected PDF header in %s", texPDF)
+ 	}
+ 
+ 	// Also verify landscape 2-column Markdown printing on real RELEASES.md
+@@ -166,12 +171,12 @@ func TestDocsEndToEndPdflatexAndPdftops(t *testing.T) {
+ 	if err := run(context.Background(), execRunner{}, realDockRoot, []string{"docs", "print", "--out", outDir, releasesMD}, &out, &errBuf); err != nil {
+ 		t.Fatalf("real docs print RELEASES.md: %v", err)
+ 	}
+-	mdPS := filepath.Join(outDir, "cine__doc__releases.ps")
+-	rawMDPS, err := os.ReadFile(mdPS)
++	mdPDF := filepath.Join(outDir, "cine__doc__releases.pdf")
++	rawMDPDF, err := os.ReadFile(mdPDF)
+ 	if err != nil {
+-		t.Fatalf("read printed md ps: %v", err)
++		t.Fatalf("read printed md pdf: %v", err)
+ 	}
+-	if !strings.HasPrefix(string(rawMDPS), "%!PS-Adobe") {
+-		t.Fatalf("expected PostScript header in %s", mdPS)
++	if !strings.HasPrefix(string(rawMDPDF), "%PDF-") {
++		t.Fatalf("expected PDF header in %s", mdPDF)
+ 	}
+ }
