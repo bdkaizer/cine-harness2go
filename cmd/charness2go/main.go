@@ -70,6 +70,16 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 			return 2
 		}
 		return fence.RunFenceCLI(args[1], stdin, stdout)
+	case "_mcp-spannercg":
+		if len(args) < 3 {
+			_, _ = fmt.Fprintln(stderr, "charness2go _mcp-spannercg: <maxFiles> <spannercgBin> required")
+			return 2
+		}
+		maxFiles, pErr := strconv.Atoi(args[1])
+		if pErr != nil {
+			maxFiles = 2
+		}
+		return agy.RunSpannerCGMCPProxy(maxFiles, args[2], stdin, stdout, stderr)
 	case "pack":
 		return runPackCmd(ctx, args[1:], stdout, stderr)
 	case "run", "run-sweep":
@@ -131,6 +141,7 @@ type cellFlags struct {
 	runsDir       string
 	agyBin        string
 	agySandbox    bool
+	spannerCG     bool
 	proposerModel string
 	selectorModel string
 	solverModel   string
@@ -146,6 +157,7 @@ func bindCellFlags(fs *flag.FlagSet, rt config.Runtime) *cellFlags {
 	fs.StringVar(&cf.runsDir, "runs-dir", rt.RunsDir, "Root directory for runs, audit, and libraries")
 	fs.StringVar(&cf.agyBin, "agy-bin", rt.AgyBin, "Path to Antigravity CLI binary")
 	fs.BoolVar(&cf.agySandbox, "agy-sandbox", rt.AgySandbox, "Enable Linux mount-namespace --sandbox on agy rollouts")
+	fs.BoolVar(&cf.spannerCG, "spannercg", rt.SpannerCGEnabled, "Inject warm SpannerCG MCP server into solver rollouts (off by default to prevent replay leakage)")
 	fs.StringVar(&cf.proposerModel, "proposer-model", rt.ProposerModel, "Model ID for harness proposer sessions")
 	fs.StringVar(&cf.selectorModel, "selector-model", rt.SelectorModel, "Model ID for blind selector and reflection sessions")
 	fs.StringVar(&cf.solverModel, "solver-model", rt.SolverModel, "Model ID for agy solver rollouts")
@@ -192,8 +204,15 @@ func openGoDevCell(cf *cellFlags, rt config.Runtime, requireLiveAuth bool) (*ope
 		RequireOAuth:      requireLiveAuth,
 		Sandbox:           cf.agySandbox,
 		EnforceModelMatch: requireLiveAuth,
-		Sem:               sem,
-		OnSession:         onSession,
+		SpannerCG: agy.SpannerCGOptions{
+			Enabled:  cf.spannerCG,
+			Backend:  rt.SpannerCGBackend,
+			Endpoint: rt.SpannerCGEndpoint,
+			Bin:      rt.SpannerCGBin,
+			MaxFiles: rt.SpannerCGMaxFiles,
+		},
+		Sem:       sem,
+		OnSession: onSession,
 	})
 
 	ad, err := godev.NewAdapterFromManifest(cf.manifest, cf.runsDir, cf.baseHarness, agySub)
@@ -881,6 +900,7 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	useSchema := fs.Bool("json-schema", false, "Enforce --json-schema on agy selection calls in refine mode")
 	agyBin := fs.String("agy-bin", rt.AgyBin, "Path to Antigravity CLI binary")
 	agySandbox := fs.Bool("agy-sandbox", rt.AgySandbox, "Enable --sandbox on agy rollouts")
+	spannerCG := fs.Bool("spannercg", rt.SpannerCGEnabled, "Inject warm SpannerCG MCP server into worker rollouts")
 	solverModel := fs.String("solver-model", rt.SolverModel, "Model ID for solver rollouts")
 	proposerModel := fs.String("proposer-model", rt.ProposerModel, "Model ID for refine proposer sessions")
 	selectorModel := fs.String("selector-model", rt.SelectorModel, "Model ID for refine selector/reflection sessions")
@@ -948,6 +968,9 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if !visited["agy-sandbox"] {
 		*agySandbox = rt.AgySandbox
 	}
+	if !visited["spannercg"] {
+		*spannerCG = rt.SpannerCGEnabled
+	}
 	if !visited["solver-model"] && rt.SolverModel != "" {
 		*solverModel = rt.SolverModel
 	}
@@ -1001,6 +1024,9 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 		if !visited["base-harness"] && sc.BaseHarness != "" {
 			*baseHarness = sc.BaseHarness
+		}
+		if !visited["spannercg"] && sc.SpannerCG != nil {
+			*spannerCG = *sc.SpannerCG
 		}
 		if !visited["workers"] && sc.Workers > 0 {
 			*workers = sc.Workers
@@ -1093,8 +1119,15 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		RequireOAuth:      requireOAuth,
 		Sandbox:           *agySandbox,
 		EnforceModelMatch: !*offline,
-		Sem:               sem,
-		OnSession:         onSession,
+		SpannerCG: agy.SpannerCGOptions{
+			Enabled:  *spannerCG,
+			Backend:  rt.SpannerCGBackend,
+			Endpoint: rt.SpannerCGEndpoint,
+			Bin:      rt.SpannerCGBin,
+			MaxFiles: rt.SpannerCGMaxFiles,
+		},
+		Sem:       sem,
+		OnSession: onSession,
 	})
 	if !*offline {
 		if err := sub.Preflight(ctx); err != nil {

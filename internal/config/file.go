@@ -36,13 +36,24 @@ type ProjectConfig struct {
 
 // RuntimeConfig holds model, CLI binary, sandbox, and root directory defaults.
 type RuntimeConfig struct {
-	RunsDir        string      `json:"runs_dir"`
-	AgyBin         string      `json:"agy_bin,omitempty"`
-	AgySandbox     bool        `json:"agy_sandbox"`
-	MaxConcurrency int         `json:"max_concurrency"`
-	GoProxyOff     bool        `json:"go_proxy_off"`
-	BaseHarness    string      `json:"base_harness,omitempty"`
-	Models         ModelConfig `json:"models"`
+	RunsDir        string          `json:"runs_dir"`
+	AgyBin         string          `json:"agy_bin,omitempty"`
+	AgySandbox     bool            `json:"agy_sandbox"`
+	MaxConcurrency int             `json:"max_concurrency"`
+	GoProxyOff     bool            `json:"go_proxy_off"`
+	BaseHarness    string          `json:"base_harness,omitempty"`
+	Models         ModelConfig     `json:"models"`
+	SpannerCG      SpannerCGConfig `json:"spannercg,omitzero"`
+}
+
+// SpannerCGConfig configures optional warm SpannerCG MCP injection into solver rollouts.
+// Disabled by default so time-travel replay benchmarks stay strictly leak-free.
+type SpannerCGConfig struct {
+	Enabled  bool   `json:"enabled"`
+	Backend  string `json:"backend,omitempty"`   // "omni" (default) or "cloud"
+	Endpoint string `json:"endpoint,omitempty"`  // default "127.0.0.1:15000" when backend=="omni"
+	Bin      string `json:"bin,omitempty"`       // optional path to spannercg CLI binary
+	MaxFiles int    `json:"max_files,omitempty"` // default 2 so explore responses fit under agy's 10KB inline tool cap
 }
 
 // ModelConfig configures the model slugs used by each Harness² role.
@@ -72,6 +83,7 @@ type SuiteConfig struct {
 	OnlyTasks    []string `json:"only_tasks,omitempty"`
 	MaxTasks     int      `json:"max_tasks,omitempty"`
 	GoProxyOff   *bool    `json:"go_proxy_off,omitempty"`
+	SpannerCG    *bool    `json:"spannercg,omitempty"`
 }
 
 // VerifyConfig configures default post-hoc Go verification and coverage telemetry.
@@ -158,6 +170,12 @@ func DefaultProjectConfig() ProjectConfig {
 				Solver:   DefaultSolverModel,
 				Proposer: DefaultProposerModel,
 				Selector: DefaultSelectorModel,
+			},
+			SpannerCG: SpannerCGConfig{
+				Enabled:  false,
+				Backend:  "omni",
+				Endpoint: "127.0.0.1:15000",
+				MaxFiles: 2,
 			},
 		},
 		Suites: map[string]SuiteConfig{},
@@ -317,6 +335,19 @@ func (c *ProjectConfig) ApplyEnvOverrides() error {
 	if v := Env("HARNESS2_JUDGE_MODEL", ""); v != "" {
 		c.Runtime.Models.Judge = v
 	}
+	if v := Env("HARNESS2_SPANNERCG", ""); v != "" {
+		low := strings.ToLower(v)
+		c.Runtime.SpannerCG.Enabled = low == "1" || low == "true" || low == "yes"
+	}
+	if v := Env("HARNESS2_SPANNERCG_BACKEND", ""); v != "" {
+		c.Runtime.SpannerCG.Backend = v
+	}
+	if v := Env("HARNESS2_SPANNERCG_ENDPOINT", ""); v != "" {
+		c.Runtime.SpannerCG.Endpoint = v
+	}
+	if v := Env("HARNESS2_SPANNERCG_BIN", ""); v != "" {
+		c.Runtime.SpannerCG.Bin = v
+	}
 	return nil
 }
 
@@ -347,15 +378,32 @@ func (c ProjectConfig) ToRuntime(baseDir string) Runtime {
 	if maxConc < 1 {
 		maxConc = DefaultMaxConcurrency
 	}
+	spBackend := strings.TrimSpace(c.Runtime.SpannerCG.Backend)
+	if spBackend == "" {
+		spBackend = "omni"
+	}
+	spEndpoint := strings.TrimSpace(c.Runtime.SpannerCG.Endpoint)
+	if spEndpoint == "" && spBackend == "omni" {
+		spEndpoint = "127.0.0.1:15000"
+	}
+	spMaxFiles := c.Runtime.SpannerCG.MaxFiles
+	if spMaxFiles <= 0 {
+		spMaxFiles = 2
+	}
 	return Runtime{
-		RunsDir:        runsDir,
-		AgyBin:         agyBin,
-		AgySandbox:     c.Runtime.AgySandbox,
-		MaxConcurrency: maxConc,
-		ProposerModel:  proposer,
-		SelectorModel:  selector,
-		SolverModel:    solver,
-		JudgeModel:     strings.TrimSpace(c.Runtime.Models.Judge),
+		RunsDir:           runsDir,
+		AgyBin:            agyBin,
+		AgySandbox:        c.Runtime.AgySandbox,
+		MaxConcurrency:    maxConc,
+		ProposerModel:     proposer,
+		SelectorModel:     selector,
+		SolverModel:       solver,
+		JudgeModel:        strings.TrimSpace(c.Runtime.Models.Judge),
+		SpannerCGEnabled:  c.Runtime.SpannerCG.Enabled,
+		SpannerCGBackend:  spBackend,
+		SpannerCGEndpoint: spEndpoint,
+		SpannerCGBin:      strings.TrimSpace(c.Runtime.SpannerCG.Bin),
+		SpannerCGMaxFiles: spMaxFiles,
 	}
 }
 
@@ -433,6 +481,9 @@ func ValidateProjectConfig(cfg ProjectConfig) error {
 	}
 	if cfg.Runtime.MaxConcurrency < 1 {
 		return fmt.Errorf("config: runtime.max_concurrency must be >= 1, got %d", cfg.Runtime.MaxConcurrency)
+	}
+	if b := strings.ToLower(strings.TrimSpace(cfg.Runtime.SpannerCG.Backend)); b != "" && b != "omni" && b != "cloud" {
+		return fmt.Errorf("config: runtime.spannercg.backend must be omni or cloud, got %q", cfg.Runtime.SpannerCG.Backend)
 	}
 	if cfg.Verify.TimeoutSec < 1 {
 		return fmt.Errorf("config: verify.timeout_sec must be >= 1, got %d", cfg.Verify.TimeoutSec)

@@ -67,6 +67,7 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	promoteMode := fs.String("promote-mode", "", "Override promote staging mode (direct|curator)")
 	autoApply := fs.Bool("auto-apply", false, "Automatically apply a valid staged promotion proposal (default: stage only)")
 	offline := fs.Bool("offline", false, "Pass --offline where supported (dry/local tests)")
+	spannerCG := fs.Bool("spannercg", false, "Inject warm SpannerCG MCP server into run/work/verify-fast rollouts")
 	tag := fs.String("tag", "", "Optional tag override for run/judge")
 
 	if err := fs.Parse(args); err != nil {
@@ -205,6 +206,9 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			if *offline {
 				rArgs = append(rArgs, "--offline")
 			}
+			if *spannerCG {
+				rArgs = append(rArgs, "--spannercg")
+			}
 			if code := runSweepCmd(ctx, rArgs, stdout, stderr); code != 0 {
 				stageErr = fmt.Errorf("run exited with code %d", code)
 			} else {
@@ -224,6 +228,9 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			wArgs = append(wArgs, "--suite", *suiteName)
 			if *offline {
 				wArgs = append(wArgs, "--offline")
+			}
+			if *spannerCG {
+				wArgs = append(wArgs, "--spannercg")
 			}
 			if code := runWorkCmd(ctx, wArgs, stdout, stderr); code != 0 {
 				stageErr = fmt.Errorf("work exited with code %d", code)
@@ -436,6 +443,9 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			wArgs = append(wArgs, "--suite", *suiteName)
 			if *offline {
 				wArgs = append(wArgs, "--offline")
+			}
+			if *spannerCG {
+				wArgs = append(wArgs, "--spannercg")
 			}
 			if code := runWorkCmd(ctx, wArgs, stdout, stderr); code != 0 {
 				stageErr = fmt.Errorf("verify-fast work exited with code %d", code)

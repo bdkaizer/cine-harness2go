@@ -49,6 +49,9 @@ func applyCellConfig(
 	if !visited["agy-sandbox"] {
 		cf.agySandbox = rt.AgySandbox
 	}
+	if !visited["spannercg"] {
+		cf.spannerCG = rt.SpannerCGEnabled
+	}
 	if !visited["proposer-model"] && rt.ProposerModel != "" {
 		cf.proposerModel = rt.ProposerModel
 	}
@@ -77,6 +80,9 @@ func applyCellConfig(
 		}
 		if !visited["base-harness"] && sc.BaseHarness != "" {
 			cf.baseHarness = sc.BaseHarness
+		}
+		if !visited["spannercg"] && sc.SpannerCG != nil {
+			cf.spannerCG = *sc.SpannerCG
 		}
 	}
 	return rt, suite, nil
