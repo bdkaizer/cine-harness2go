@@ -26,7 +26,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/fence"
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 	"github.com/bdkaizer/cine-harness2go/internal/procx"
-	"golang.org/x/sync/semaphore"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 // MaxSystemBytes is Antigravity CLI's hard 24,000-byte per-rule-file ceiling
@@ -100,7 +100,7 @@ type AgyOptions struct {
 	Concurrency       int
 	RetryBaseDelay    time.Duration // 0 defaults to 10s; set negative to disable sleep in tests
 	EnforceModelMatch bool
-	Sem               *semaphore.Weighted
+	Sem               *syncx.Weighted
 	OnSession         func(ctx context.Context) error
 }
 
@@ -117,7 +117,7 @@ type AgyChannel struct {
 	allowSubagents    bool
 	retryBaseDelay    time.Duration
 	enforceModelMatch bool
-	sem               *semaphore.Weighted
+	sem               *syncx.Weighted
 	onSession         func(ctx context.Context) error
 
 	mu    sync.Mutex
@@ -147,7 +147,7 @@ func NewAgyChannel(opts AgyOptions) (*AgyChannel, error) {
 		if conc <= 0 {
 			conc = config.DefaultMaxConcurrency
 		}
-		sem = semaphore.NewWeighted(int64(conc))
+		sem = syncx.NewWeighted(int64(conc))
 	}
 	return &AgyChannel{
 		spec:              opts.Spec,

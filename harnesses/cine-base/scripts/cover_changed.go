@@ -15,11 +15,11 @@ import (
 	"strings"
 )
 
-// Prints per-function statement coverage and merged uncovered line ranges for
-// modified or untracked non-test Go files in the workspace, highlighting
-// functions with 0.0% coverage.
+// Prints diff-scoped statement coverage and merged uncovered line ranges for
+// modified or untracked non-test Go files, prioritizing DIFF-CHANGED lines
+// and touched 0.0% functions ahead of pre-existing untouched gaps.
 func main() {
-	changedFiles, err := discoverChangedGoFiles()
+	changedFiles, untrackedSet, err := discoverChangedGoFiles()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cover_changed: %v\n", err)
 		os.Exit(1)
@@ -29,6 +29,8 @@ func main() {
 		fmt.Println("(no changed non-test Go files)")
 		return
 	}
+
+	diffLines := collectDiffChangedLines(changedFiles, untrackedSet)
 
 	pkgSet := make(map[string]struct{})
 	fileSet := make(map[string]bool, len(changedFiles))
@@ -82,7 +84,8 @@ func main() {
 
 	fmt.Println("=== cover_changed (changed non-test Go files) ===")
 	seenFiles := make(map[string]bool)
-	var uncovered []string
+	var touchedZero []string
+	var untouchedZero int
 
 	sc := bufio.NewScanner(bytes.NewReader(coverOut))
 	for sc.Scan() {
@@ -96,7 +99,8 @@ func main() {
 			continue
 		}
 		pkgAndFile := loc[:colon]
-		lineNum := loc[colon+1:]
+		lineStr := loc[colon+1:]
+		lineNum, _ := strconv.Atoi(lineStr)
 		funcName := fields[1]
 		pct := fields[len(fields)-1]
 
@@ -114,10 +118,14 @@ func main() {
 		if pct == "0.0%" {
 			tag = "  [UNCOVERED]"
 			if funcName != "main" {
-				uncovered = append(uncovered, fmt.Sprintf("%s:%s %s (%s)", relFile, lineNum, funcName, pct))
+				if isTouchedLine(relFile, lineNum, lineNum+5, untrackedSet, diffLines) {
+					touchedZero = append(touchedZero, fmt.Sprintf("%s:%s %s (%s)", relFile, lineStr, funcName, pct))
+				} else {
+					untouchedZero++
+				}
 			}
 		}
-		fmt.Printf("%s:%s %s %s%s\n", relFile, lineNum, funcName, pct, tag)
+		fmt.Printf("%s:%s %s %s%s\n", relFile, lineStr, funcName, pct, tag)
 	}
 
 	var missing []string
@@ -133,12 +141,15 @@ func main() {
 		}
 	}
 
-	fmt.Printf("Zero-coverage functions (excluding main): %d\n", len(uncovered))
-	for _, u := range uncovered {
+	fmt.Printf("Zero-coverage functions in touched code (excluding main): %d\n", len(touchedZero))
+	for _, u := range touchedZero {
 		fmt.Printf("  - %s\n", u)
 	}
+	if untouchedZero > 0 {
+		fmt.Printf("Pre-existing untouched 0.0%% functions in modified files: %d\n", untouchedZero)
+	}
 
-	printUncoveredLines(tmpPath, importToRelDir, fileSet)
+	printUncoveredLines(tmpPath, importToRelDir, fileSet, untrackedSet, diffLines)
 }
 
 type coverBlockKey struct {
@@ -154,7 +165,13 @@ type coverBlock struct {
 	count     int
 }
 
-func printUncoveredLines(coverPath string, importToRelDir map[string]string, fileSet map[string]bool) {
+func printUncoveredLines(
+	coverPath string,
+	importToRelDir map[string]string,
+	fileSet map[string]bool,
+	untrackedSet map[string]bool,
+	diffLines map[string]map[int]bool,
+) {
 	data, err := os.ReadFile(coverPath)
 	if err != nil {
 		return
@@ -217,17 +234,36 @@ func printUncoveredLines(coverPath string, importToRelDir map[string]string, fil
 		}
 	}
 
-	var missed []*coverBlock
+	var touchedMissed, untouchedMissed []*coverBlock
 	for _, b := range blocks {
 		if b.count == 0 && b.stmts > 0 {
-			missed = append(missed, b)
+			if isTouchedLine(b.file, b.startLine, b.endLine, untrackedSet, diffLines) {
+				touchedMissed = append(touchedMissed, b)
+			} else {
+				untouchedMissed = append(untouchedMissed, b)
+			}
 		}
 	}
-	if len(missed) == 0 {
-		fmt.Println("Uncovered lines in changed files: 0")
-		return
-	}
 
+	touchedMerged := mergeBlocks(touchedMissed)
+	untouchedMerged := mergeBlocks(untouchedMissed)
+
+	if len(touchedMerged) == 0 {
+		fmt.Println("Uncovered DIFF-CHANGED lines: 0")
+	} else {
+		fmt.Printf("Uncovered DIFF-CHANGED lines (%d ranges):\n", len(touchedMerged))
+		printRanges(touchedMerged, 50)
+	}
+	if len(untouchedMerged) > 0 {
+		fmt.Printf("Pre-existing untouched uncovered ranges in modified files: %d (showing up to 10):\n", len(untouchedMerged))
+		printRanges(untouchedMerged, 10)
+	}
+}
+
+func mergeBlocks(missed []*coverBlock) []coverBlock {
+	if len(missed) == 0 {
+		return nil
+	}
 	sort.Slice(missed, func(i, j int) bool {
 		if missed[i].file != missed[j].file {
 			return missed[i].file < missed[j].file
@@ -237,7 +273,6 @@ func printUncoveredLines(coverPath string, importToRelDir map[string]string, fil
 		}
 		return missed[i].endLine < missed[j].endLine
 	})
-
 	var merged []coverBlock
 	for _, b := range missed {
 		if n := len(merged); n > 0 && merged[n-1].file == b.file && b.startLine <= merged[n-1].endLine+1 {
@@ -249,9 +284,10 @@ func printUncoveredLines(coverPath string, importToRelDir map[string]string, fil
 		}
 		merged = append(merged, *b)
 	}
+	return merged
+}
 
-	const maxRanges = 40
-	fmt.Printf("Uncovered lines in changed files (%d ranges):\n", len(merged))
+func printRanges(merged []coverBlock, maxRanges int) {
 	limit := len(merged)
 	if limit > maxRanges {
 		limit = maxRanges
@@ -268,8 +304,92 @@ func printUncoveredLines(coverPath string, importToRelDir map[string]string, fil
 		}
 	}
 	if len(merged) > maxRanges {
-		fmt.Printf("  - ... (+%d more uncovered ranges)\n", len(merged)-maxRanges)
+		fmt.Printf("  - ... (+%d more ranges)\n", len(merged)-maxRanges)
 	}
+}
+
+func isTouchedLine(file string, startLine, endLine int, untrackedSet map[string]bool, diffLines map[string]map[int]bool) bool {
+	if untrackedSet[file] {
+		return true
+	}
+	lineSet := diffLines[file]
+	if len(lineSet) == 0 {
+		return false
+	}
+	for ln := startLine; ln <= endLine; ln++ {
+		if lineSet[ln] {
+			return true
+		}
+	}
+	return false
+}
+
+func collectDiffChangedLines(files []string, untrackedSet map[string]bool) map[string]map[int]bool {
+	res := make(map[string]map[int]bool)
+	// Check unborn HEAD; if HEAD does not exist, treat all changed files as new.
+	if err := exec.Command("git", "rev-parse", "--verify", "HEAD").Run(); err != nil {
+		for _, f := range files {
+			untrackedSet[f] = true
+		}
+		return res
+	}
+	args := append([]string{"diff", "--unified=0", "--no-color", "HEAD", "--"}, files...)
+	out, err := exec.Command("git", args...).Output()
+	if err != nil {
+		return res
+	}
+	curFile := ""
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		ln := sc.Text()
+		if strings.HasPrefix(ln, "+++ ") {
+			target := strings.TrimSpace(strings.TrimPrefix(ln, "+++ "))
+			target = strings.TrimPrefix(target, "b/")
+			if target == "/dev/null" {
+				curFile = ""
+				continue
+			}
+			curFile = filepath.ToSlash(filepath.Clean(target))
+			continue
+		}
+		if curFile == "" || !strings.HasPrefix(ln, "@@ ") {
+			continue
+		}
+		// Format: @@ -oldStart[,oldCount] +newStart[,newCount] @@
+		plusIdx := strings.Index(ln, " +")
+		if plusIdx < 0 {
+			continue
+		}
+		rest := ln[plusIdx+2:]
+		endAt := strings.IndexByte(rest, ' ')
+		if endAt >= 0 {
+			rest = rest[:endAt]
+		}
+		startStr, countStr, hasComma := strings.Cut(rest, ",")
+		startLine, err1 := strconv.Atoi(startStr)
+		if err1 != nil {
+			continue
+		}
+		count := 1
+		if hasComma {
+			c, err2 := strconv.Atoi(countStr)
+			if err2 != nil {
+				continue
+			}
+			count = c
+		}
+		if count <= 0 {
+			continue
+		}
+		if res[curFile] == nil {
+			res[curFile] = make(map[int]bool)
+		}
+		for l := startLine; l < startLine+count; l++ {
+			res[curFile][l] = true
+		}
+	}
+	return res
 }
 
 func parseCoverSpan(span string) (int, int, bool) {
@@ -290,15 +410,16 @@ func parseCoverSpan(span string) (int, int, bool) {
 	return startLine, endLine, true
 }
 
-func discoverChangedGoFiles() ([]string, error) {
+func discoverChangedGoFiles() ([]string, map[string]bool, error) {
 	cmd := exec.Command("git", "status", "--porcelain", "-uall", "-z")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git status: %w", err)
+		return nil, nil, fmt.Errorf("git status: %w", err)
 	}
 
 	tokens := bytes.Split(out, []byte{0})
 	var files []string
+	untracked := make(map[string]bool)
 	for i := 0; i < len(tokens); i++ {
 		entry := string(tokens[i])
 		if len(entry) < 4 {
@@ -306,7 +427,6 @@ func discoverChangedGoFiles() ([]string, error) {
 		}
 		x, y := entry[0], entry[1]
 		filePath := filepath.ToSlash(entry[3:])
-		// In porcelain -z, rename/copy entries are followed by the source path token.
 		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
 			i++
 		}
@@ -326,9 +446,12 @@ func discoverChangedGoFiles() ([]string, error) {
 			continue
 		}
 		files = append(files, filePath)
+		if x == '?' && y == '?' {
+			untracked[filePath] = true
+		}
 	}
 	sort.Strings(files)
-	return files, nil
+	return files, untracked, nil
 }
 
 func hasIgnoreBuildTag(filePath string) bool {

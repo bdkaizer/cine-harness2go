@@ -73,6 +73,8 @@
                   <option value="work">work (fast / refine)</option>
                   <option value="run">run (Harness² sweep)</option>
                   <option value="judge">judge (post-hoc verify)</option>
+                  <option value="integrate">integrate (merge branches + ci.sh)</option>
+                  <option value="pack-workspace">pack-workspace (gem-pack -> gdrive)</option>
                   <option value="check">check (verify readiness)</option>
                 </select>
               </label>
@@ -90,9 +92,9 @@
                   <div class="picker-popup-header">
                     <strong>Select Pipeline Stages</strong>
                     <div class="picker-presets">
-                      <button type="button" class="btn btn-ghost btn-sm" data-stage-preset="check,run,judge,eval,promote">Full Sweep</button>
-                      <button type="button" class="btn btn-ghost btn-sm" data-stage-preset="check,work,judge,eval">Fast Work</button>
-                      <button type="button" class="btn btn-ghost btn-sm" data-stage-preset="judge,eval,promote">Post-Hoc</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-stage-preset="check,run,judge,eval,diagnose,promote-curate">Curated Sweep</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-stage-preset="check,work,integrate,pack-workspace">Work + Integrate + Pack</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-stage-preset="judge,eval,diagnose,promote">Post-Hoc</button>
                     </div>
                   </div>
                   <div id="stages-checklist" class="picker-checklist">
@@ -101,8 +103,12 @@
                     <label class="picker-option"><input type="checkbox" value="work" /><span><strong>work</strong> — daily-driver fast/refine batch</span></label>
                     <label class="picker-option"><input type="checkbox" value="judge" checked /><span><strong>judge</strong> — post-hoc tests, vet, CI, cov%</span></label>
                     <label class="picker-option"><input type="checkbox" value="eval" checked /><span><strong>eval</strong> — compare runs &amp; extract lessons</span></label>
-                    <label class="picker-option"><input type="checkbox" value="promote" checked /><span><strong>promote</strong> — stage lessons to base harness</span></label>
+                    <label class="picker-option"><input type="checkbox" value="diagnose" checked /><span><strong>diagnose</strong> — classify failures &amp; prompt gaps</span></label>
+                    <label class="picker-option"><input type="checkbox" value="promote" /><span><strong>promote</strong> — direct stage lessons to base harness</span></label>
+                    <label class="picker-option"><input type="checkbox" value="promote-curate" checked /><span><strong>promote-curate</strong> — AI-distill general lessons</span></label>
+                    <label class="picker-option"><input type="checkbox" value="integrate" /><span><strong>integrate</strong> — merge work branches + run ci.sh</span></label>
                     <label class="picker-option"><input type="checkbox" value="verify-fast" /><span><strong>verify-fast</strong> — post-promotion fast re-check</span></label>
+                    <label class="picker-option"><input type="checkbox" value="pack-workspace" /><span><strong>pack-workspace</strong> — gem-pack cine-workspace.tar.gz</span></label>
                   </div>
                   <div class="picker-popup-footer">
                     <span id="stages-count-label" class="muted small">5 stages selected</span>
@@ -111,12 +117,20 @@
                 </div>
               </label>
               <label>
+                <span>Only Tasks (optional CSV for targeted rerun)</span>
+                <input id="job-only-tasks" type="text" placeholder="e.g. staged-tools-blackmagic-rest" />
+              </label>
+              <label>
                 <span>Tag (optional)</span>
                 <input id="job-tag" type="text" placeholder="e.g. helium" />
               </label>
               <label>
-                <span>Work Dir (for work / judge --work-dir)</span>
-                <input id="job-workdir" type="text" placeholder="optional path" />
+                <span>Work Dir / Integrate Branch</span>
+                <input id="job-workdir" type="text" placeholder="work dir path (optional)" />
+              </label>
+              <label>
+                <span>Integrate Branch (optional)</span>
+                <input id="job-int-branch" type="text" placeholder="e.g. feat/fx-v2-packages" />
               </label>
               <label>
                 <span>Workers</span>

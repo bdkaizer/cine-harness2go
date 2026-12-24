@@ -99,18 +99,22 @@ type WorkConfig struct {
 	Delivery        DeliveryConfig `json:"delivery"`
 }
 
-// DeliveryConfig holds `gem-apply` export and application flags.
+// DeliveryConfig holds `gem-apply` and `gem-pack` delivery/sync settings.
 type DeliveryConfig struct {
-	ExportGemOut string `json:"export_gem_out,omitempty"`
-	GemApply     bool   `json:"gem_apply"`
-	GemApplyBin  string `json:"gem_apply_bin,omitempty"`
-	ReposRoot    string `json:"repos_root,omitempty"`
-	NoPush       bool   `json:"no_push"`
-	Merge        bool   `json:"merge"`
-	Pack         bool   `json:"pack"`
-	Keep         bool   `json:"keep"`
-	SkipCI       bool   `json:"skip_ci"`
-	RunCI        bool   `json:"run_ci"`
+	ExportGemOut     string `json:"export_gem_out,omitempty"`
+	GemApply         bool   `json:"gem_apply"`
+	GemApplyBin      string `json:"gem_apply_bin,omitempty"`
+	ReposRoot        string `json:"repos_root,omitempty"`
+	NoPush           bool   `json:"no_push"`
+	Merge            bool   `json:"merge"`
+	Pack             bool   `json:"pack"`
+	Keep             bool   `json:"keep"`
+	SkipCI           bool   `json:"skip_ci"`
+	RunCI            bool   `json:"run_ci"`
+	GemPackBin       string `json:"gem_pack_bin,omitempty"`
+	GemPackOut       string `json:"gem_pack_out,omitempty"`
+	GemPackReposList string `json:"gem_pack_repos_list,omitempty"`
+	GemPackNoFetch   bool   `json:"gem_pack_no_fetch,omitempty"`
 }
 
 // EvalConfig configures comparison reports and regression guardrails.
@@ -660,16 +664,20 @@ func ProjectConfigJSONSchema() map[string]any {
 						"type":                 "object",
 						"additionalProperties": false,
 						"properties": map[string]any{
-							"export_gem_out": map[string]any{"type": "string"},
-							"gem_apply":      map[string]any{"type": "boolean"},
-							"gem_apply_bin":  map[string]any{"type": "string"},
-							"repos_root":     map[string]any{"type": "string"},
-							"no_push":        map[string]any{"type": "boolean"},
-							"merge":          map[string]any{"type": "boolean"},
-							"pack":           map[string]any{"type": "boolean"},
-							"keep":           map[string]any{"type": "boolean"},
-							"skip_ci":        map[string]any{"type": "boolean"},
-							"run_ci":         map[string]any{"type": "boolean"},
+							"export_gem_out":      map[string]any{"type": "string"},
+							"gem_apply":           map[string]any{"type": "boolean"},
+							"gem_apply_bin":       map[string]any{"type": "string"},
+							"repos_root":          map[string]any{"type": "string"},
+							"no_push":             map[string]any{"type": "boolean"},
+							"merge":               map[string]any{"type": "boolean"},
+							"pack":                map[string]any{"type": "boolean"},
+							"keep":                map[string]any{"type": "boolean"},
+							"skip_ci":             map[string]any{"type": "boolean"},
+							"run_ci":              map[string]any{"type": "boolean"},
+							"gem_pack_bin":        map[string]any{"type": "string"},
+							"gem_pack_out":        map[string]any{"type": "string"},
+							"gem_pack_repos_list": map[string]any{"type": "string"},
+							"gem_pack_no_fetch":   map[string]any{"type": "boolean"},
 						},
 					},
 				},

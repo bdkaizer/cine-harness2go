@@ -530,6 +530,9 @@ func VerifyPatch(ctx context.Context, task ResolvedTask, patchBytes []byte, goPr
 		coverPath = filepath.Join(auxDir, "cover.out")
 		testArgs = append(testArgs, "-coverprofile="+coverPath)
 	}
+	if strings.TrimSpace(task.Verify.TestSkip) != "" {
+		testArgs = append(testArgs, "-skip="+strings.TrimSpace(task.Verify.TestSkip))
+	}
 	testArgs = append(testArgs, task.TestPackages...)
 	testRes, tErr := procx.Run(ctx, procx.Spec{
 		Bin:     "go",

@@ -1,0 +1,54 @@
+diff --git a/internal/adapters/pocket4/adapter_test.go b/internal/adapters/pocket4/adapter_test.go
+index c5f4464..aa2db40 100644
+--- a/internal/adapters/pocket4/adapter_test.go
++++ b/internal/adapters/pocket4/adapter_test.go
+@@ -63,6 +63,9 @@ func TestAdapterMoveToAttitudeAndAsymmetricPanWrap(t *testing.T) {
+ 	if tel.UnwrappedPanJointDeci != 350 {
+ 		t.Fatalf("got unwrapped pan %d, want 350", tel.UnwrappedPanJointDeci)
+ 	}
++	if sim.PanTiltCalls() == 0 {
++		t.Fatalf("expected atomic SetPanTilt call on diagonal MoveToAttitude")
++	}
+ 	rawPan, _ := sim.GetControl(ControlPanAbsolute)
+ 	if rawPan != 35*3600 {
+ 		t.Fatalf("got raw pan %d arcsec, want %d", rawPan, 35*3600)
+diff --git a/internal/adapters/pocket4/v4l2_linux_test.go b/internal/adapters/pocket4/v4l2_linux_test.go
+index 70b69de..3883fad 100644
+--- a/internal/adapters/pocket4/v4l2_linux_test.go
++++ b/internal/adapters/pocket4/v4l2_linux_test.go
+@@ -2,7 +2,10 @@
+ 
+ package pocket4
+ 
+-import "testing"
++import (
++	"testing"
++	"unsafe"
++)
+ 
+ func TestV4L2Helpers(t *testing.T) {
+ 	t.Parallel()
+@@ -47,3 +50,23 @@ func TestV4L2Helpers(t *testing.T) {
+ 		t.Fatalf("v4l2ControlID(99) unexpectedly succeeded")
+ 	}
+ }
++
++func TestV4L2ExtControlsABI(t *testing.T) {
++	t.Parallel()
++
++	if got := unsafe.Sizeof(v4l2ExtControl{}); got != 20 {
++		t.Fatalf("sizeof(v4l2ExtControl) = %d, want 20 (packed kernel ABI)", got)
++	}
++	wantExtSize := uintptr(24)
++	wantIoctl := uintptr(0xC0185648)
++	if unsafe.Sizeof(uintptr(0)) == 8 {
++		wantExtSize = 32
++		wantIoctl = 0xC0205648
++	}
++	if got := unsafe.Sizeof(v4l2ExtControls{}); got != wantExtSize {
++		t.Fatalf("sizeof(v4l2ExtControls) = %d, want %d", got, wantExtSize)
++	}
++	if got := vidiocSExtCtrls(); got != wantIoctl {
++		t.Fatalf("vidiocSExtCtrls() = %#x, want %#x", got, wantIoctl)
++	}
++}

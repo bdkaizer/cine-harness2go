@@ -43,6 +43,7 @@ type VerifySpec struct {
 	TestPatch       string   `json:"test_patch,omitempty"`
 	TestFiles       []string `json:"test_files,omitempty"`
 	GoTestPackages  []string `json:"go_test_packages,omitempty"`
+	TestSkip        string   `json:"test_skip,omitempty"`
 	Race            *bool    `json:"race,omitempty"`
 	CollectCoverage *bool    `json:"collect_coverage,omitempty"`
 	RunVet          bool     `json:"run_vet,omitempty"`

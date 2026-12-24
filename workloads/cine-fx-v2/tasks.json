@@ -1,0 +1,55 @@
+{
+  "name": "cine-fx-v2",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "fx5-look-dof",
+      "domain": "fx-optics",
+      "bundle": "bundles/cine-fx-v2-base.bundle",
+      "prompt_file": "prompts/fx5-look-dof.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx6-framing-lookat",
+      "domain": "fx-math",
+      "bundle": "bundles/cine-fx-v2-base.bundle",
+      "prompt_file": "prompts/fx6-framing-lookat.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx7-beat-timeline",
+      "domain": "fx-timing",
+      "bundle": "bundles/cine-fx-v2-base.bundle",
+      "prompt_file": "prompts/fx7-beat-timeline.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx8-engine-emit",
+      "domain": "wire-codecs",
+      "bundle": "bundles/cine-fx-v2-base.bundle",
+      "prompt_file": "prompts/fx8-engine-emit.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}
