@@ -29,6 +29,7 @@ Before writing codec code or test payloads:
 - **Constrained optional strings:** When a schema constrains an optional string with `minLength: 1` or `pattern: "\\S"`, reject explicit `""` or whitespace-only values when the key is present in JSON (even when `Validate()` treats an omitted empty string as absent).
 - **Marshal-valid guarantee (`omitzero` vs. required):** Every Go value where `Validate() == nil` MUST marshal via `json.Marshal` to JSON passing its schema. Whenever a nested value type `T` permits its zero value for an `omitzero` optional field, any parent embedding `T` as a *required* field must reject zero `T` in the parent's `Validate()`.
 - **Atomic receiver preservation:** Decode into a fresh local `out` value and assign `*dst = out` ONLY as the final statement after all checks succeed.
+- **Crash-resilient bounded NDJSON logs:** When reading append-only NDJSON journals/capture logs that may contain truncated or oversized corrupt lines, use a `bufio.Reader.ReadLine()` loop capped at `1 MiB` (not `bufio.Scanner`, which aborts the whole stream on `bufio.ErrTooLong`), recording oversized/corrupt 1-based line numbers in a `RecoveryReport` while continuing to recover subsequent valid records.
 
 ## 3. Verification Matrix
 
