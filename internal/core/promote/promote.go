@@ -673,14 +673,14 @@ func stageCurator(
 		budget = surf.AlwaysOnMax
 	}
 	mission := fmt.Sprintf(
-		"You are curating durable, repo-agnostic improvements into the base Go engineering harness at `harness/` (source: `%s`).\n"+
-			"Read `lessons.md` and inspect `harness/`.\n\n"+
+		"You are curating durable, repo-agnostic improvements into the base Go engineering harness at `context/harness/` (source: `%s`).\n"+
+			"Read `context/lessons.md` and inspect `context/harness/`.\n\n"+
 			"Rules:\n"+
 			"1. Distill ONLY general, reusable lessons that transfer across Go repositories. Strip out any single-task or single-repo overfitting.\n"+
-			"2. Prefer concise edits to existing skills/subagents/scripts or adding a focused on-demand skill under `skills/<name>/SKILL.md` (with a 1-line trigger in `guardrails.md`).\n"+
+			"2. Prefer concise edits to existing skills/subagents/scripts or adding a focused on-demand skill under `context/harness/skills/<name>/SKILL.md` (with a 1-line trigger in `context/harness/guardrails.md`).\n"+
 			"3. Keep total always-on files (`system.md`, `guardrails.md`, `memory.md`, `tool_guidance.md`) strictly under %d UTF-8 bytes.\n"+
 			"4. Do NOT add placeholder README.md files or any benchmark/grader references.\n"+
-			"5. Edit files directly inside `harness/` and finish with a short bullet summary of what you promoted and why.\n",
+			"5. Edit files directly inside `context/harness/` and finish with a short bullet summary of what you promoted and why.\n",
 		filepath.Base(absTarget), budget,
 	)
 
@@ -688,15 +688,22 @@ func stageCurator(
 		Label:      promoID,
 		Mission:    mission,
 		ContextDir: ctxDir,
-		Harvest:    "harness",
+		Harvest:    "context/harness",
 	})
 	if err != nil {
 		return nil, "", fmt.Errorf("promote curator call: %w", err)
 	}
 	if !reply.OK || reply.WorkspacePath == "" {
-		return nil, "", fmt.Errorf("promote curator failed: %s", reply.Error)
+		msg := strings.TrimSpace(reply.Error)
+		if msg == "" {
+			msg = "curator returned empty harvested workspace (expected edits in context/harness/)"
+		}
+		return nil, "", fmt.Errorf("promote curator failed: %s", msg)
 	}
-	harvestDir := filepath.Join(reply.WorkspacePath, "harness")
+	harvestDir := reply.WorkspacePath
+	if _, statErr := os.Stat(filepath.Join(reply.WorkspacePath, "harness")); statErr == nil {
+		harvestDir = filepath.Join(reply.WorkspacePath, "harness")
+	}
 	stagedTree, rejected, err := tree.ReadTree(surf, harvestDir)
 	if err != nil {
 		return nil, "", fmt.Errorf("promote curator read harvested harness: %w", err)

@@ -38,7 +38,7 @@ func TestCineBaseHarnessValidatesAndHooksEnforceFences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cine-base failed validation: %v", err)
 	}
-	if census.Subagents != 3 || census.Skills != 7 || census.Scripts != 4 || census.Hooks != 1 {
+	if census.Subagents < 3 || census.Skills < 9 || census.Scripts < 4 || census.Hooks < 1 {
 		t.Fatalf("unexpected cine-base census: %+v", census)
 	}
 
@@ -300,8 +300,10 @@ func TestCineWorkloadsLoadAndValidate(t *testing.T) {
 	}{
 		{filepath.Join("..", "..", "..", "workloads", "replay", "tasks.json"), 5, true},
 		{filepath.Join("..", "..", "..", "workloads", "replay-v2", "tasks.json"), 5, false},
+		{filepath.Join("..", "..", "..", "workloads", "replay-v3", "tasks.json"), 5, false},
 		{filepath.Join("..", "..", "..", "workloads", "cine-fx", "tasks.json"), 4, true},
 		{filepath.Join("..", "..", "..", "workloads", "cine-fx-v2", "tasks.json"), 4, false},
+		{filepath.Join("..", "..", "..", "workloads", "greenfield-v3", "tasks.json"), 4, false},
 	} {
 		absPath, err := filepath.Abs(tc.rel)
 		if err != nil {
@@ -333,6 +335,7 @@ func TestCineWorkloadsLoadAndValidate(t *testing.T) {
 	for _, issuesRel := range []string{
 		filepath.Join("..", "..", "..", "workloads", "cine-fx", "issues.json"),
 		filepath.Join("..", "..", "..", "workloads", "cine-fx-v2", "issues.json"),
+		filepath.Join("..", "..", "..", "workloads", "greenfield-v3", "issues.json"),
 	} {
 		issuesPath, err := filepath.Abs(issuesRel)
 		if err != nil {

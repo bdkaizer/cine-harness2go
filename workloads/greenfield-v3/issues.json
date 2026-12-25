@@ -1,0 +1,70 @@
+{
+  "issues": [
+    {
+      "id": "fx9-parallel-receiver",
+      "domain": "http-bridge",
+      "repo": "../../../cine-fx",
+      "base_ref": "main",
+      "branch": "feat/fx9-parallel-receiver",
+      "pr_title": "feat(receiver): add hardened ParallelPair HTTP/SSE receiver and cine-fx-bridge CLI",
+      "prompt_file": "prompts/fx9-parallel-receiver.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx10-shot-previs-validator",
+      "domain": "fx-planning",
+      "repo": "../../../cine-fx",
+      "base_ref": "main",
+      "branch": "feat/fx10-shot-previs-validator",
+      "pr_title": "feat(previs): add Scene and ShotPlan pre-vis framing and kinematic feasibility validator",
+      "prompt_file": "prompts/fx10-shot-previs-validator.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-freed-udp-bridge",
+      "domain": "binary-protocols",
+      "repo": "../../../staged",
+      "base_ref": "main",
+      "branch": "feat/staged-freed-udp-bridge",
+      "pr_title": "feat(freed): add 29-byte FreeD D1 codec and outbound UDP telemetry/ParallelPair bridge",
+      "prompt_file": "prompts/staged-freed-udp-bridge.md",
+      "run_verify": true,
+      "verify": {
+        "go_test_packages": [
+          "./internal/transport/freed/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-take-edl-otio-export",
+      "domain": "post-interchange",
+      "repo": "../../../staged",
+      "base_ref": "main",
+      "branch": "feat/staged-take-edl-otio-export",
+      "pr_title": "feat(export): add deterministic CMX 3600 EDL, Marker CSV, and OTIO JSON take exporters",
+      "prompt_file": "prompts/staged-take-edl-otio-export.md",
+      "run_verify": true,
+      "verify": {
+        "go_test_packages": [
+          "./internal/export/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

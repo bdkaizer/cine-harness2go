@@ -1,0 +1,1045 @@
+diff --git a/cmd/staged/takes_store_test.go b/cmd/staged/takes_store_test.go
+new file mode 100644
+index 0000000..bb3976c
+--- /dev/null
++++ b/cmd/staged/takes_store_test.go
+@@ -0,0 +1,307 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"net"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/transport/rigd"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++func TestTakesStoreRoundTripAndValidation(t *testing.T) {
++	t.Parallel()
++	dir := t.TempDir()
++
++	// Missing file returns (nil, nil) for fresh production runs.
++	missing := filepath.Join(dir, "does-not-exist.json")
++	got, err := LoadTakesFile(missing)
++	if err != nil || got != nil {
++		t.Fatalf("LoadTakesFile(missing) = (%+v, %v), want (nil, nil)", got, err)
++	}
++
++	// Empty slice saves cleanly as "[]" and loads back as empty non-nil slice.
++	emptyPath := filepath.Join(dir, "nested", "takes.json")
++	if err := SaveTakesFileAtomic(emptyPath, nil); err != nil {
++		t.Fatalf("SaveTakesFileAtomic(nil): %v", err)
++	}
++	raw, err := os.ReadFile(emptyPath)
++	if err != nil {
++		t.Fatalf("ReadFile(empty): %v", err)
++	}
++	if strings.TrimSpace(string(raw)) != "[]" {
++		t.Fatalf("empty takes JSON = %q, want []", string(raw))
++	}
++	loadedEmpty, err := LoadTakesFile(emptyPath)
++	if err != nil || len(loadedEmpty) != 0 {
++		t.Fatalf("LoadTakesFile(empty) = (%+v, %v)", loadedEmpty, err)
++	}
++
++	// Populated round-trip and no leftover temp files.
++	want := []cine.Take{
++		{
++			TakeNumber: 1,
++			SceneID:    "sc_01",
++			ShotID:     "shot_a",
++			UnitIDs:    []uint8{1},
++			Notes:      "circle take",
++			Completed:  true,
++		},
++	}
++	if err := SaveTakesFileAtomic(emptyPath, want); err != nil {
++		t.Fatalf("SaveTakesFileAtomic(want): %v", err)
++	}
++	loaded, err := LoadTakesFile(emptyPath)
++	if err != nil || len(loaded) != 1 || loaded[0].TakeNumber != 1 || loaded[0].Notes != "circle take" {
++		t.Fatalf("LoadTakesFile(want) = (%+v, %v)", loaded, err)
++	}
++	entries, err := os.ReadDir(filepath.Dir(emptyPath))
++	if err != nil {
++		t.Fatalf("ReadDir: %v", err)
++	}
++	if len(entries) != 1 || entries[0].Name() != "takes.json" {
++		t.Fatalf("unexpected temp files left in dir: %+v", entries)
++	}
++
++	// Directory path must fail fast (non-regular file).
++	if _, err := LoadTakesFile(dir); err == nil {
++		t.Fatal("LoadTakesFile(dir) succeeded, want error")
++	}
++
++	// Oversized (>16 MiB) file must return ErrTakesFileTooLarge.
++	hugePath := filepath.Join(dir, "huge.json")
++	hugeFile, err := os.Create(hugePath)
++	if err != nil {
++		t.Fatalf("Create(huge): %v", err)
++	}
++	if err := hugeFile.Truncate(maxTakesFileBytes + 1); err != nil {
++		_ = hugeFile.Close()
++		t.Fatalf("Truncate(huge): %v", err)
++	}
++	_ = hugeFile.Close()
++	if _, err := LoadTakesFile(hugePath); !errors.Is(err, ErrTakesFileTooLarge) {
++		t.Fatalf("LoadTakesFile(huge) = %v, want %v", err, ErrTakesFileTooLarge)
++	}
++
++	// Empty, corrupt, null, trailing JSON, unknown-field, and duplicate-take files must fail fast.
++	for _, tc := range []struct {
++		name string
++		body string
++	}{
++		{"empty file", ``},
++		{"corrupt json", `{not-json`},
++		{"null", `null`},
++		{"trailing json", `[][1]`},
++		{"unknown field", `[{"take_number":1,"scene_id":"sc_01","unknown_key":true}]`},
++		{"duplicate take_number", `[{"take_number":1,"scene_id":"sc_01","completed":true},{"take_number":1,"scene_id":"sc_01","completed":true}]`},
++	} {
++		p := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".json")
++		if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
++			t.Fatalf("WriteFile(%s): %v", tc.name, err)
++		}
++		if _, err := LoadTakesFile(p); err == nil {
++			t.Errorf("LoadTakesFile(%s) succeeded, want error", tc.name)
++		}
++	}
++}
++
++func TestStagedRunFailsFastOnCorruptTakesFile(t *testing.T) {
++	t.Parallel()
++	dir := t.TempDir()
++
++	corruptTakes := filepath.Join(dir, "takes.json")
++	if err := os.WriteFile(corruptTakes, []byte(`{corrupt`), 0o600); err != nil {
++		t.Fatalf("WriteFile: %v", err)
++	}
++	cfgPath := filepath.Join(dir, "stage.json")
++	cfgJSON := `{"listen":"127.0.0.1:0","units":[{"unit_id":1,"name":"A","url":"http://127.0.0.1:1"}]}`
++	if err := os.WriteFile(cfgPath, []byte(cfgJSON), 0o600); err != nil {
++		t.Fatalf("WriteFile cfg: %v", err)
++	}
++
++	var out syncBuffer
++	err := run(context.Background(), []string{"--config", cfgPath, "--takes-output-path", corruptTakes}, &out)
++	if err == nil || !strings.Contains(err.Error(), "parse takes") {
++		t.Fatalf("run with corrupt takes = %v, want parse takes error", err)
++	}
++}
++
++func reserveFreeLoopbackAddr(t *testing.T) string {
++	t.Helper()
++	var lc net.ListenConfig
++	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("Listen: %v", err)
++	}
++	addr := ln.Addr().String()
++	_ = ln.Close()
++	return addr
++}
++
++func waitHTTPReady(t *testing.T, url string) {
++	t.Helper()
++	client := &http.Client{Timeout: 500 * time.Millisecond}
++	deadline := time.Now().Add(3 * time.Second)
++	for time.Now().Before(deadline) {
++		resp, err := client.Get(url)
++		if err == nil {
++			_ = resp.Body.Close()
++			if resp.StatusCode == http.StatusOK {
++				return
++			}
++		}
++		time.Sleep(25 * time.Millisecond)
++	}
++	t.Fatalf("timed out waiting for HTTP panel at %s", url)
++}
++
++func TestStagedTakesPersistAcrossRestart(t *testing.T) {
++	t.Parallel()
++
++	rig := newMockEdgeService(t, rigd.CapabilitiesResponse{
++		Service:         "rs5-rigd",
++		Configured:      true,
++		ProtocolVersion: rigd.ProtocolVersion,
++		MountKind:       unit.MountMotorizedExternal,
++		Capabilities: rigd.CapabilitySet{
++			SteerableMount: true,
++			CaptureControl: true,
++		},
++	}, false)
++
++	dir := t.TempDir()
++	scenePath := filepath.Join(dir, "scene.json")
++	if err := os.WriteFile(scenePath, []byte(`{
++		"id": "scene_persist",
++		"name": "Persist Stage",
++		"stage_space": {"name": "Studio 1"},
++		"ensemble": {"slots": [{"id": "cam_a", "label": "Hero", "steerable_required": true}]}
++	}`), 0o600); err != nil {
++		t.Fatalf("WriteFile(scene): %v", err)
++	}
++	takesPath := filepath.Join(dir, "takes.json")
++
++	runSession := func(wantPriorTakes int, notes string) int {
++		t.Helper()
++		httpAddr := reserveFreeLoopbackAddr(t)
++		cfg := Config{
++			Listen:          "127.0.0.1:0",
++			HTTPListen:      httpAddr,
++			ScenePath:       scenePath,
++			TakesOutputPath: takesPath,
++			ShutdownMode:    ShutdownNone,
++			Units: []UnitConfig{
++				{UnitID: 1, Name: "RS 5", SlotID: "cam_a", URL: rig.srv.URL},
++			},
++		}
++
++		ctx, cancel := context.WithCancel(context.Background())
++		var lc net.ListenConfig
++		ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
++		if err != nil {
++			cancel()
++			t.Fatalf("Listen: %v", err)
++		}
++
++		var out syncBuffer
++		done := make(chan error, 1)
++		go func() {
++			done <- runWithConfig(ctx, cfg, ln, &out)
++		}()
++
++		baseURL := "http://" + httpAddr
++		waitHTTPReady(t, baseURL+"/api/takes")
++
++		// Verify prior persisted takes were seeded into the Orchestrator on startup.
++		client := &http.Client{Timeout: 2 * time.Second}
++		resp, err := client.Get(baseURL + "/api/takes")
++		if err != nil {
++			cancel()
++			<-done
++			t.Fatalf("GET /api/takes: %v", err)
++		}
++		var initial []cine.Take
++		if err := json.NewDecoder(resp.Body).Decode(&initial); err != nil {
++			_ = resp.Body.Close()
++			cancel()
++			<-done
++			t.Fatalf("decode initial takes: %v", err)
++		}
++		_ = resp.Body.Close()
++		if len(initial) != wantPriorTakes {
++			cancel()
++			<-done
++			t.Fatalf("initial takes count = %d, want %d", len(initial), wantPriorTakes)
++		}
++
++		// Start and complete one take.
++		startResp, err := client.Post(baseURL+"/api/takes/start", "application/json", strings.NewReader(`{"notes":"`+notes+`"}`))
++		if err != nil {
++			cancel()
++			<-done
++			t.Fatalf("POST /api/takes/start: %v", err)
++		}
++		if startResp.StatusCode != http.StatusOK {
++			_ = startResp.Body.Close()
++			cancel()
++			<-done
++			t.Fatalf("POST /api/takes/start status = %d, want 200", startResp.StatusCode)
++		}
++		var started cine.Take
++		if err := json.NewDecoder(startResp.Body).Decode(&started); err != nil {
++			_ = startResp.Body.Close()
++			cancel()
++			<-done
++			t.Fatalf("decode started take: %v", err)
++		}
++		_ = startResp.Body.Close()
++
++		compResp, err := client.Post(baseURL+"/api/takes/complete", "application/json", strings.NewReader(`{"notes":"`+notes+`"}`))
++		if err != nil {
++			cancel()
++			<-done
++			t.Fatalf("POST /api/takes/complete: %v", err)
++		}
++		if compResp.StatusCode != http.StatusOK {
++			_ = compResp.Body.Close()
++			cancel()
++			<-done
++			t.Fatalf("POST /api/takes/complete status = %d, want 200", compResp.StatusCode)
++		}
++		_ = compResp.Body.Close()
++
++		cancel()
++		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
++			t.Fatalf("runWithConfig err = %v", err)
++		}
++		return int(started.TakeNumber)
++	}
++
++	// Session 1: starts fresh, records Take #1, flushes atomically to takesPath.
++	if n1 := runSession(0, "session1"); n1 != 1 {
++		t.Fatalf("session 1 TakeNumber = %d, want 1", n1)
++	}
++
++	// Session 2: restarts with same takesPath, sees Take #1, records Take #2.
++	if n2 := runSession(1, "session2"); n2 != 2 {
++		t.Fatalf("session 2 TakeNumber = %d, want 2", n2)
++	}
++
++	// Disk file must contain both takes cleanly.
++	persisted, err := LoadTakesFile(takesPath)
++	if err != nil {
++		t.Fatalf("LoadTakesFile after session 2: %v", err)
++	}
++	if len(persisted) != 2 || persisted[0].TakeNumber != 1 || persisted[1].TakeNumber != 2 {
++		t.Fatalf("persisted takes = %+v, want takes #1 and #2", persisted)
++	}
++}
+diff --git a/internal/surface/middlecontrol/server_hardening_test.go b/internal/surface/middlecontrol/server_hardening_test.go
+new file mode 100644
+index 0000000..4dad8da
+--- /dev/null
++++ b/internal/surface/middlecontrol/server_hardening_test.go
+@@ -0,0 +1,310 @@
++package middlecontrol_test
++
++import (
++	"bufio"
++	"context"
++	"net"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/staged/internal/surface/middlecontrol"
++	"github.com/bdkaizer/staged/internal/transport/sim"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++func startHardenedServer(t *testing.T, opts ...middlecontrol.Option) (string, context.CancelFunc, <-chan error) {
++	t.Helper()
++	d := unit.NewDispatcher(nil, nil, nil)
++	if _, err := sim.NewDefaultStage(d); err != nil {
++		t.Fatalf("NewDefaultStage: %v", err)
++	}
++	srv, err := middlecontrol.NewServer(d, opts...)
++	if err != nil {
++		t.Fatalf("NewServer: %v", err)
++	}
++
++	ctx, cancel := context.WithCancel(context.Background())
++	var lc net.ListenConfig
++	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
++	if err != nil {
++		cancel()
++		t.Fatalf("Listen: %v", err)
++	}
++	done := make(chan error, 1)
++	go func() {
++		done <- srv.Serve(ctx, ln)
++	}()
++	t.Cleanup(func() {
++		cancel()
++		<-done
++	})
++	return ln.Addr().String(), cancel, done
++}
++
++func TestServerIdleConnectionSurvivesPastPartialLineTimeout(t *testing.T) {
++	t.Parallel()
++
++	addr, _, _ := startHardenedServer(t, middlecontrol.WithPartialLineTimeout(80*time.Millisecond))
++
++	var dialer net.Dialer
++	conn, err := dialer.DialContext(context.Background(), "tcp", addr)
++	if err != nil {
++		t.Fatalf("Dial: %v", err)
++	}
++	defer conn.Close()
++	rw := bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))
++
++	if got := sendCmd(t, rw, "PING"); got != "OK PONG" {
++		t.Fatalf("first PING = %q, want OK PONG", got)
++	}
++
++	// Remain idle at a clean line boundary longer than partialLineTimeout.
++	time.Sleep(180 * time.Millisecond)
++
++	if got := sendCmd(t, rw, "PING"); got != "OK PONG" {
++		t.Fatalf("PING after idle = %q, want OK PONG", got)
++	}
++}
++
++func TestServerPartialLineTimesOutAndReleasesSlot(t *testing.T) {
++	t.Parallel()
++
++	addr, _, _ := startHardenedServer(t,
++		middlecontrol.WithPartialLineTimeout(80*time.Millisecond),
++		middlecontrol.WithMaxConnsPerIP(1),
++	)
++
++	var dialer net.Dialer
++	conn, err := dialer.DialContext(context.Background(), "tcp", addr)
++	if err != nil {
++		t.Fatalf("Dial slowloris: %v", err)
++	}
++	defer conn.Close()
++
++	// Send partial command without terminating '\n'.
++	if _, err := conn.Write([]byte("CAM 1 JOG")); err != nil {
++		t.Fatalf("Write partial: %v", err)
++	}
++
++	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
++	line, err := bufio.NewReader(conn).ReadString('\n')
++	if err != nil {
++		t.Fatalf("expected timeout error reply, got err=%v", err)
++	}
++	if !strings.HasPrefix(strings.TrimSpace(line), "ERR ERR_INVALID_COMMAND partial command line timed out") {
++		t.Fatalf("timeout reply = %q, want partial command line timed out", line)
++	}
++
++	// After the timed-out connection closes, the single per-IP slot must be released.
++	deadline := time.Now().Add(2 * time.Second)
++	for {
++		c2, err := dialer.DialContext(context.Background(), "tcp", addr)
++		if err != nil {
++			t.Fatalf("Dial after timeout: %v", err)
++		}
++		rw2 := bufio.NewReadWriter(bufio.NewReader(c2), bufio.NewWriter(c2))
++		_ = c2.SetDeadline(time.Now().Add(time.Second))
++		_, _ = rw2.WriteString("PING\n")
++		_ = rw2.Flush()
++		resp, readErr := rw2.ReadString('\n')
++		_ = c2.Close()
++		if readErr == nil && strings.TrimSpace(resp) == "OK PONG" {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatalf("per-IP slot not released after partial-line timeout (last resp=%q err=%v)", resp, readErr)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++func TestServerPipelinedCompleteAndPartialLine(t *testing.T) {
++	t.Parallel()
++
++	addr, _, _ := startHardenedServer(t, middlecontrol.WithPartialLineTimeout(80*time.Millisecond))
++
++	var dialer net.Dialer
++	conn, err := dialer.DialContext(context.Background(), "tcp", addr)
++	if err != nil {
++		t.Fatalf("Dial: %v", err)
++	}
++	defer conn.Close()
++
++	// Send one complete command followed immediately by an unterminated partial line.
++	if _, err := conn.Write([]byte("PING\nCAM 1")); err != nil {
++		t.Fatalf("Write pipelined: %v", err)
++	}
++
++	r := bufio.NewReader(conn)
++	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
++	first, err := r.ReadString('\n')
++	if err != nil {
++		t.Fatalf("read first pipelined reply: %v", err)
++	}
++	if strings.TrimSpace(first) != "OK PONG" {
++		t.Fatalf("first reply = %q, want OK PONG", first)
++	}
++
++	second, err := r.ReadString('\n')
++	if err != nil {
++		t.Fatalf("read second pipelined timeout reply: %v", err)
++	}
++	if !strings.HasPrefix(strings.TrimSpace(second), "ERR ERR_INVALID_COMMAND partial command line timed out") {
++		t.Fatalf("second reply = %q, want partial command line timed out", second)
++	}
++}
++
++func TestServerPerIPConnectionCapRejectsAndReleases(t *testing.T) {
++	t.Parallel()
++
++	addr, _, _ := startHardenedServer(t,
++		middlecontrol.WithMaxConns(10),
++		middlecontrol.WithMaxConnsPerIP(2),
++	)
++
++	var dialer net.Dialer
++	c1, err := dialer.DialContext(context.Background(), "tcp", addr)
++	if err != nil {
++		t.Fatalf("Dial c1: %v", err)
++	}
++	defer c1.Close()
++	c2, err := dialer.DialContext(context.Background(), "tcp", addr)
++	if err != nil {
++		t.Fatalf("Dial c2: %v", err)
++	}
++	defer c2.Close()
++
++	// Confirm both connections are accepted and tracked before dialing c3.
++	if got := sendCmd(t, bufio.NewReadWriter(bufio.NewReader(c1), bufio.NewWriter(c1)), "PING"); got != "OK PONG" {
++		t.Fatalf("c1 PING = %q", got)
++	}
++	if got := sendCmd(t, bufio.NewReadWriter(bufio.NewReader(c2), bufio.NewWriter(c2)), "PING"); got != "OK PONG" {
++		t.Fatalf("c2 PING = %q", got)
++	}
++
++	// 3rd connection from 127.0.0.1 must be rejected with ERR_SERVICE_UNAVAILABLE.
++	c3, err := dialer.DialContext(context.Background(), "tcp", addr)
++	if err != nil {
++		t.Fatalf("Dial c3: %v", err)
++	}
++	_ = c3.SetReadDeadline(time.Now().Add(2 * time.Second))
++	rej, err := bufio.NewReader(c3).ReadString('\n')
++	_ = c3.Close()
++	if err != nil {
++		t.Fatalf("read c3 rejection: %v", err)
++	}
++	if !strings.HasPrefix(strings.TrimSpace(rej), "ERR ERR_SERVICE_UNAVAILABLE") {
++		t.Fatalf("c3 reply = %q, want ERR ERR_SERVICE_UNAVAILABLE", rej)
++	}
++
++	// Closing c1 must free a per-IP slot for a subsequent client.
++	_ = c1.Close()
++	deadline := time.Now().Add(2 * time.Second)
++	for {
++		c4, err := dialer.DialContext(context.Background(), "tcp", addr)
++		if err != nil {
++			t.Fatalf("Dial c4: %v", err)
++		}
++		rw4 := bufio.NewReadWriter(bufio.NewReader(c4), bufio.NewWriter(c4))
++		_ = c4.SetDeadline(time.Now().Add(time.Second))
++		_, _ = rw4.WriteString("PING\n")
++		_ = rw4.Flush()
++		resp, readErr := rw4.ReadString('\n')
++		_ = c4.Close()
++		if readErr == nil && strings.TrimSpace(resp) == "OK PONG" {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatalf("slot not freed after closing c1 (last resp=%q err=%v)", resp, readErr)
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++func TestServerLineLengthBoundariesAndEOFWithoutNewline(t *testing.T) {
++	t.Parallel()
++
++	addr, _, _ := startHardenedServer(t)
++	var dialer net.Dialer
++
++	// Exact 4096-byte payload with \n and \r\n must succeed.
++	for _, tc := range []struct {
++		name   string
++		ending string
++	}{
++		{"4096B_LF", "\n"},
++		{"4096B_CRLF", "\r\n"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			conn, err := dialer.DialContext(context.Background(), "tcp", addr)
++			if err != nil {
++				t.Fatalf("Dial: %v", err)
++			}
++			defer conn.Close()
++			payload := "PING" + strings.Repeat(" ", 4096-len("PING")) + tc.ending
++			if _, err := conn.Write([]byte(payload)); err != nil {
++				t.Fatalf("Write: %v", err)
++			}
++			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
++			resp, err := bufio.NewReader(conn).ReadString('\n')
++			if err != nil {
++				t.Fatalf("ReadString: %v", err)
++			}
++			if strings.TrimSpace(resp) != "OK PONG" {
++				t.Fatalf("%s reply = %q, want OK PONG", tc.name, resp)
++			}
++		})
++	}
++
++	// 4097-byte payload with \n must return command line exceeds 4096 bytes.
++	t.Run("4097B_LF_rejected", func(t *testing.T) {
++		t.Parallel()
++		conn, err := dialer.DialContext(context.Background(), "tcp", addr)
++		if err != nil {
++			t.Fatalf("Dial: %v", err)
++		}
++		defer conn.Close()
++		payload := "PING" + strings.Repeat(" ", 4097-len("PING")) + "\n"
++		if _, err := conn.Write([]byte(payload)); err != nil {
++			t.Fatalf("Write: %v", err)
++		}
++		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
++		resp, err := bufio.NewReader(conn).ReadString('\n')
++		if err != nil {
++			t.Fatalf("ReadString: %v", err)
++		}
++		if !strings.HasPrefix(strings.TrimSpace(resp), "ERR ERR_INVALID_COMMAND command line exceeds 4096 bytes") {
++			t.Fatalf("4097B reply = %q, want exceeds 4096 bytes", resp)
++		}
++	})
++
++	// Final command terminated by EOF (CloseWrite) without trailing '\n' must still execute.
++	t.Run("EOF_without_newline", func(t *testing.T) {
++		t.Parallel()
++		conn, err := dialer.DialContext(context.Background(), "tcp", addr)
++		if err != nil {
++			t.Fatalf("Dial: %v", err)
++		}
++		defer conn.Close()
++		if _, err := conn.Write([]byte("PING")); err != nil {
++			t.Fatalf("Write: %v", err)
++		}
++		tcpConn, ok := conn.(*net.TCPConn)
++		if !ok {
++			t.Fatalf("expected *net.TCPConn, got %T", conn)
++		}
++		if err := tcpConn.CloseWrite(); err != nil {
++			t.Fatalf("CloseWrite: %v", err)
++		}
++		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
++		resp, err := bufio.NewReader(conn).ReadString('\n')
++		if err != nil {
++			t.Fatalf("ReadString: %v", err)
++		}
++		if strings.TrimSpace(resp) != "OK PONG" {
++			t.Fatalf("EOF reply = %q, want OK PONG", resp)
++		}
++	})
++}
+diff --git a/internal/unit/dispatcher_motion_gate_test.go b/internal/unit/dispatcher_motion_gate_test.go
+new file mode 100644
+index 0000000..30d286b
+--- /dev/null
++++ b/internal/unit/dispatcher_motion_gate_test.go
+@@ -0,0 +1,268 @@
++package unit_test
++
++import (
++	"context"
++	"errors"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++// blockingMount records concurrency and outbound call order while allowing a test
++// to block an in-flight non-emergency motion RPC and verify lock-free EmergencyHalt.
++type blockingMount struct {
++	mu            sync.Mutex
++	inFlight      int32
++	maxConcurrent int32
++	order         []string
++
++	jogEntered chan struct{}
++	jogRelease chan struct{}
++	haltCalled chan struct{}
++	clearHalt  chan struct{}
++}
++
++func (m *blockingMount) JogAxes(ctx context.Context, v cine.AngularVelocity) error {
++	cur := atomic.AddInt32(&m.inFlight, 1)
++	defer atomic.AddInt32(&m.inFlight, -1)
++	for {
++		prev := atomic.LoadInt32(&m.maxConcurrent)
++		if cur <= prev || atomic.CompareAndSwapInt32(&m.maxConcurrent, prev, cur) {
++			break
++		}
++	}
++
++	m.mu.Lock()
++	if v.Pan > 0 {
++		m.order = append(m.order, "jog_pos")
++	} else if v.Pan < 0 {
++		m.order = append(m.order, "jog_neg")
++	} else {
++		m.order = append(m.order, "jog_zero")
++	}
++	m.mu.Unlock()
++
++	if m.jogEntered != nil {
++		select {
++		case m.jogEntered <- struct{}{}:
++		default:
++		}
++	}
++	if m.jogRelease != nil {
++		select {
++		case <-m.jogRelease:
++		case <-ctx.Done():
++			return ctx.Err()
++		}
++	}
++	return nil
++}
++
++func (m *blockingMount) MoveToAttitude(_ context.Context, _ cine.Attitude, _ cine.TransitionSpec) error {
++	cur := atomic.AddInt32(&m.inFlight, 1)
++	defer atomic.AddInt32(&m.inFlight, -1)
++	for {
++		prev := atomic.LoadInt32(&m.maxConcurrent)
++		if cur <= prev || atomic.CompareAndSwapInt32(&m.maxConcurrent, prev, cur) {
++			break
++		}
++	}
++	m.mu.Lock()
++	m.order = append(m.order, "move")
++	m.mu.Unlock()
++	return nil
++}
++
++func (m *blockingMount) Recenter(_ context.Context) error {
++	cur := atomic.AddInt32(&m.inFlight, 1)
++	defer atomic.AddInt32(&m.inFlight, -1)
++	for {
++		prev := atomic.LoadInt32(&m.maxConcurrent)
++		if cur <= prev || atomic.CompareAndSwapInt32(&m.maxConcurrent, prev, cur) {
++			break
++		}
++	}
++	m.mu.Lock()
++	m.order = append(m.order, "recenter")
++	m.mu.Unlock()
++	return nil
++}
++
++func (m *blockingMount) EmergencyHalt(_ context.Context) error {
++	if m.haltCalled != nil {
++		select {
++		case m.haltCalled <- struct{}{}:
++		default:
++		}
++	}
++	return nil
++}
++
++func (m *blockingMount) ClearEmergencyHalt(_ context.Context) error {
++	if m.clearHalt != nil {
++		select {
++		case m.clearHalt <- struct{}{}:
++		default:
++		}
++	}
++	return nil
++}
++
++func (m *blockingMount) SetFollowMode(_ context.Context, _ unit.FollowMode) error      { return nil }
++func (m *blockingMount) SetMotorPower(_ context.Context, _ unit.MotorPowerState) error { return nil }
++func (m *blockingMount) MotorPower(_ context.Context) (unit.MotorPowerState, error) {
++	return unit.MotorsAwake, nil
++}
++
++func registerBlockingUnit(t *testing.T, d *unit.Dispatcher, id unit.UnitID, mount *blockingMount) {
++	t.Helper()
++	if err := d.Registry().Register(&unit.CameraUnit{
++		ID:             id,
++		Name:           "Blocking Rig",
++		MountKind:      unit.MountMotorizedExternal,
++		SteerableMount: mount,
++	}); err != nil {
++		t.Fatalf("Register(%d): %v", id, err)
++	}
++}
++
++func TestDispatcherPerUnitMotionSerializationAndLockFreeEmergencyHalt(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	mount1 := &blockingMount{
++		jogEntered: make(chan struct{}, 1),
++		jogRelease: make(chan struct{}),
++		haltCalled: make(chan struct{}, 1),
++		clearHalt:  make(chan struct{}, 1),
++	}
++	registerBlockingUnit(t, d, 1, mount1)
++
++	ctx := context.Background()
++
++	// Goroutine 1 acquires unit 1's motion gate and blocks inside JogAxes.
++	jog1Done := make(chan error, 1)
++	go func() {
++		jog1Done <- d.JogAxes(ctx, 1, unit.PriorityManualOverride, cine.AngularVelocity{Pan: 100})
++	}()
++
++	select {
++	case <-mount1.jogEntered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("timed out waiting for first JogAxes to enter mount.JogAxes")
++	}
++
++	// While JogAxes is blocked in flight, EmergencyHalt and ClearEmergencyHalt MUST NOT block.
++	haltDone := make(chan error, 1)
++	go func() {
++		haltDone <- d.EmergencyHalt(ctx, 1)
++	}()
++	select {
++	case err := <-haltDone:
++		if err != nil {
++			t.Fatalf("EmergencyHalt while motion blocked: %v", err)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("EmergencyHalt blocked behind in-flight JogAxes (ST-G7 invariant violated)")
++	}
++
++	clearDone := make(chan error, 1)
++	go func() {
++		clearDone <- d.ClearEmergencyHalt(ctx, 1)
++	}()
++	select {
++	case err := <-clearDone:
++		if err != nil {
++			t.Fatalf("ClearEmergencyHalt while motion blocked: %v", err)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("ClearEmergencyHalt blocked behind in-flight JogAxes")
++	}
++
++	// A contended waiter whose context is canceled while waiting for the per-unit
++	// motion gate must abort promptly with context.DeadlineExceeded without leaking the gate.
++	waitCtx, cancelWait := context.WithTimeout(ctx, 50*time.Millisecond)
++	defer cancelWait()
++	if err := d.Recenter(waitCtx, 1, unit.PriorityManualOverride); !errors.Is(err, context.DeadlineExceeded) {
++		t.Fatalf("contended Recenter with short deadline = %v, want %v", err, context.DeadlineExceeded)
++	}
++
++	// Queue a second motion call (HaltMotion) that must wait for JogAxes to finish.
++	haltMotionDone := make(chan error, 1)
++	go func() {
++		haltMotionDone <- d.HaltMotion(ctx, 1, unit.PriorityManualOverride)
++	}()
++
++	// Give HaltMotion a moment to block on the gate; verify maxConcurrent stays 1.
++	time.Sleep(25 * time.Millisecond)
++	if got := atomic.LoadInt32(&mount1.maxConcurrent); got != 1 {
++		t.Fatalf("maxConcurrent while blocked = %d, want 1", got)
++	}
++
++	// Release JogAxes; both calls must finish cleanly and maxConcurrent must remain 1.
++	close(mount1.jogRelease)
++	if err := <-jog1Done; err != nil {
++		t.Fatalf("JogAxes err = %v", err)
++	}
++	if err := <-haltMotionDone; err != nil {
++		t.Fatalf("HaltMotion err = %v", err)
++	}
++	if got := atomic.LoadInt32(&mount1.maxConcurrent); got != 1 {
++		t.Fatalf("final maxConcurrent = %d, want 1", got)
++	}
++	mount1.mu.Lock()
++	order := append([]string(nil), mount1.order...)
++	mount1.mu.Unlock()
++	if len(order) != 2 || order[0] != "jog_pos" || order[1] != "jog_zero" {
++		t.Fatalf("outbound order = %v, want [jog_pos jog_zero]", order)
++	}
++}
++
++func TestDispatcherPerUnitMotionAllowsCrossUnitParallelism(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	mount1 := &blockingMount{
++		jogEntered: make(chan struct{}, 1),
++		jogRelease: make(chan struct{}),
++	}
++	mount2 := &blockingMount{}
++	registerBlockingUnit(t, d, 1, mount1)
++	registerBlockingUnit(t, d, 2, mount2)
++
++	ctx := context.Background()
++	jog1Done := make(chan error, 1)
++	go func() {
++		jog1Done <- d.JogAxes(ctx, 1, unit.PriorityManualOverride, cine.AngularVelocity{Pan: 50})
++	}()
++
++	select {
++	case <-mount1.jogEntered:
++	case <-time.After(2 * time.Second):
++		t.Fatal("unit 1 JogAxes did not enter mount.JogAxes")
++	}
++
++	// Unit 2 must proceed immediately without waiting on Unit 1's motion gate.
++	unit2Done := make(chan error, 1)
++	go func() {
++		unit2Done <- d.MoveToAttitude(ctx, 2, unit.PriorityChoreographedMotion, cine.Attitude{Pan: 100}, cine.TransitionSpec{})
++	}()
++	select {
++	case err := <-unit2Done:
++		if err != nil {
++			t.Fatalf("unit 2 MoveToAttitude: %v", err)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("unit 2 MoveToAttitude blocked on unit 1's motion gate")
++	}
++
++	close(mount1.jogRelease)
++	if err := <-jog1Done; err != nil {
++		t.Fatalf("unit 1 JogAxes: %v", err)
++	}
++}
+diff --git a/internal/unit/orchestrator_load_takes_test.go b/internal/unit/orchestrator_load_takes_test.go
+new file mode 100644
+index 0000000..ce7ddea
+--- /dev/null
++++ b/internal/unit/orchestrator_load_takes_test.go
+@@ -0,0 +1,136 @@
++package unit_test
++
++import (
++	"context"
++	"errors"
++	"math"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++type stubCaptureControl struct{}
++
++func (stubCaptureControl) StartCapture(_ context.Context) error { return nil }
++func (stubCaptureControl) StopCapture(_ context.Context) error  { return nil }
++func (stubCaptureControl) CaptureState(_ context.Context) (unit.CaptureState, error) {
++	return unit.CaptureStandby, nil
++}
++
++func TestOrchestratorLoadTakesRestoresHistoryAndAdvancesTakeNumber(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	if err := d.Registry().Register(&unit.CameraUnit{
++		ID:             1,
++		Name:           "A-Cam",
++		MountKind:      unit.MountManualHead,
++		CaptureControl: stubCaptureControl{},
++	}); err != nil {
++		t.Fatalf("Register: %v", err)
++	}
++	orch, err := unit.NewOrchestrator(d, unit.NewUTCSyncProvider(nil))
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++	if err := orch.LoadScene(cine.Scene{
++		ID:    "sc_01",
++		Name:  "Studio 1",
++		Space: cine.StageSpace{Name: "Main"},
++		Ensemble: cine.Ensemble{
++			Slots: []cine.CameraSlot{{ID: "cam_a", Label: "Hero"}},
++		},
++	}); err != nil {
++		t.Fatalf("LoadScene: %v", err)
++	}
++
++	seed := []cine.Take{
++		{
++			TakeNumber: 2,
++			SceneID:    "sc_01",
++			ShotID:     "shot_a",
++			UnitIDs:    []uint8{1},
++			Notes:      "good take",
++			Completed:  true,
++		},
++		{
++			TakeNumber: 5,
++			SceneID:    "sc_01",
++			ShotID:     "shot_b",
++			UnitIDs:    []uint8{1, 2},
++			Completed:  true,
++		},
++	}
++
++	if err := orch.LoadTakes(seed); err != nil {
++		t.Fatalf("LoadTakes: %v", err)
++	}
++
++	// Mutating caller slice must not corrupt internal orchestrator state.
++	seed[0].Notes = "mutated"
++	seed[0].UnitIDs[0] = 99
++	got := orch.Takes()
++	if len(got) != 2 || got[0].Notes != "good take" || got[0].UnitIDs[0] != 1 || got[1].TakeNumber != 5 {
++		t.Fatalf("Takes after LoadTakes = %+v", got)
++	}
++
++	// Starting a new take must advance monotonically past max loaded TakeNumber (5 -> 6).
++	ctx := context.Background()
++	started, err := orch.StartTake(ctx, "shot_c", "after restart")
++	if err != nil {
++		t.Fatalf("StartTake: %v", err)
++	}
++	if started.TakeNumber != 6 {
++		t.Fatalf("started TakeNumber = %d, want 6", started.TakeNumber)
++	}
++
++	// Calling LoadTakes while a take is active must fail with ErrTakeAlreadyActive.
++	if err := orch.LoadTakes(nil); !errors.Is(err, unit.ErrTakeAlreadyActive) {
++		t.Fatalf("LoadTakes during active take = %v, want %v", err, unit.ErrTakeAlreadyActive)
++	}
++
++	if _, err := orch.CompleteTake(ctx, "done"); err != nil {
++		t.Fatalf("CompleteTake: %v", err)
++	}
++}
++
++func TestOrchestratorLoadTakesValidationErrors(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	orch, err := unit.NewOrchestrator(d, unit.NewUTCSyncProvider(nil))
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++
++	// Invalid take (TakeNumber == 0).
++	if err := orch.LoadTakes([]cine.Take{{TakeNumber: 0}}); err == nil {
++		t.Fatal("LoadTakes with TakeNumber=0 succeeded, want validation error")
++	}
++
++	// Duplicate TakeNumber.
++	dup := cine.Take{
++		TakeNumber: 1,
++		SceneID:    "sc_01",
++		Completed:  true,
++	}
++	if err := orch.LoadTakes([]cine.Take{dup, dup}); !errors.Is(err, unit.ErrDuplicateTakeNumber) {
++		t.Fatalf("LoadTakes duplicate = %v, want %v", err, unit.ErrDuplicateTakeNumber)
++	}
++
++	// MaxUint32 TakeNumber must be rejected to prevent uint32 wraparound to 0.
++	if err := orch.LoadTakes([]cine.Take{{
++		TakeNumber: math.MaxUint32,
++		SceneID:    "sc_01",
++		Completed:  true,
++	}}); !errors.Is(err, unit.ErrTakeNumberOverflow) {
++		t.Fatalf("LoadTakes MaxUint32 = %v, want %v", err, unit.ErrTakeNumberOverflow)
++	}
++
++	// Failed loads must leave orchestrator empty.
++	if got := orch.Takes(); len(got) != 0 {
++		t.Fatalf("Takes after failed loads = %+v, want empty", got)
++	}
++}

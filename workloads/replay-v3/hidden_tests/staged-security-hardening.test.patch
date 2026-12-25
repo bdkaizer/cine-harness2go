@@ -1,0 +1,447 @@
+diff --git a/cmd/staged/security_s6_test.go b/cmd/staged/security_s6_test.go
+new file mode 100644
+index 0000000..6076b43
+--- /dev/null
++++ b/cmd/staged/security_s6_test.go
+@@ -0,0 +1,104 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/staged/internal/transport/rigd"
++)
++
++func TestStagedConfigRejectsUserinfoQueryAndFragmentURLs(t *testing.T) {
++	t.Parallel()
++
++	for _, badURL := range []string{
++		"http://user:pass@127.0.0.1:11581",
++		"http://127.0.0.1:11581?x=1",
++		"http://127.0.0.1:11581#frag",
++	} {
++		cfg := Config{
++			ShutdownMode: ShutdownNone,
++			Units:        []UnitConfig{{UnitID: 1, URL: badURL}},
++		}
++		if err := cfg.Validate(); !errors.Is(err, rigd.ErrInvalidBaseURL) {
++			t.Fatalf("Config.Validate(%q) err = %v, want ErrInvalidBaseURL", badURL, err)
++		}
++	}
++}
++
++func TestStagedSanitizesRemoteRigNameAndErrorOutputAndLogsWildcardHTTP(t *testing.T) {
++	t.Parallel()
++
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "application/json")
++		switch r.URL.Path {
++		case "/v1/capabilities":
++			_ = json.NewEncoder(w).Encode(map[string]any{
++				"service":          "rs5-rigd",
++				"protocol_version": "1.2",
++				"rig_name":         "CamA\x1b]2;evil\x07\nspoof",
++				"configured":       true,
++				"mount_kind":       "MountMotorizedExternal",
++				"capabilities": map[string]bool{
++					"steerable_mount": true,
++					"capture_control": true,
++				},
++			})
++		case "/v1/mode":
++			_, _ = w.Write([]byte(`{"mode":"staged"}`))
++		case "/v1/telemetry/stream":
++			w.Header().Set("Content-Type", "text/event-stream")
++			w.WriteHeader(http.StatusOK)
++			_, _ = fmt.Fprint(w, "data: {\"connected\":true,\"motor_power\":\"MotorsAwake\"}\n\n")
++			if fl, ok := w.(http.Flusher); ok {
++				fl.Flush()
++			}
++			<-r.Context().Done()
++		case "/v1/logs/stream":
++			w.WriteHeader(http.StatusBadRequest)
++			_, _ = w.Write([]byte(`{"error":"bad\x1b[31m\nlogerr"}`))
++		case "/v1/control":
++			_, _ = w.Write([]byte(`{"ok":true}`))
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++	defer srv.Close()
++
++	cfgPath := filepath.Join(t.TempDir(), "stage.json")
++	cfgBytes, _ := json.Marshal(map[string]any{
++		"listen":           "127.0.0.1:0",
++		"http_listen":      ":0",
++		"shutdown_mode":    "none",
++		"stream_edge_logs": true,
++		"units": []map[string]any{
++			{"unit_id": 1, "url": srv.URL},
++		},
++	})
++	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
++		t.Fatalf("write config: %v", err)
++	}
++
++	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
++	defer cancel()
++	var out bytes.Buffer
++	if err := run(ctx, []string{"--config", cfgPath}, &out); err != nil {
++		t.Fatalf("run: %v", err)
++	}
++	logged := out.String()
++	if strings.ContainsAny(logged, "\x1b\x07") {
++		t.Fatalf("staged stdout contained raw ANSI/BEL escape sequence: %q", logged)
++	}
++	if !strings.Contains(logged, "listening on all interfaces (:0; local URL http://127.0.0.1:0)") {
++		t.Fatalf("expected wildcard all-interfaces HTTP log warning, got:\n%s", logged)
++	}
++}
+diff --git a/internal/surface/middlecontrol/security_s6_test.go b/internal/surface/middlecontrol/security_s6_test.go
+new file mode 100644
+index 0000000..47668dd
+--- /dev/null
++++ b/internal/surface/middlecontrol/security_s6_test.go
+@@ -0,0 +1,60 @@
++package middlecontrol_test
++
++import (
++	"context"
++	"errors"
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/surface/middlecontrol"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++type s6InjectErrorMount struct{}
++
++func (s6InjectErrorMount) JogAxes(_ context.Context, _ cine.AngularVelocity) error {
++	return errors.New("denied\nOK\r\n\x1b[31m" + strings.Repeat("Z", 1024))
++}
++func (s6InjectErrorMount) MoveToAttitude(_ context.Context, _ cine.Attitude, _ cine.TransitionSpec) error {
++	return nil
++}
++func (s6InjectErrorMount) Recenter(_ context.Context) error                              { return nil }
++func (s6InjectErrorMount) EmergencyHalt(_ context.Context) error                         { return nil }
++func (s6InjectErrorMount) ClearEmergencyHalt(_ context.Context) error                    { return nil }
++func (s6InjectErrorMount) SetFollowMode(_ context.Context, _ unit.FollowMode) error      { return nil }
++func (s6InjectErrorMount) SetMotorPower(_ context.Context, _ unit.MotorPowerState) error { return nil }
++func (s6InjectErrorMount) MotorPower(_ context.Context) (unit.MotorPowerState, error) {
++	return unit.MotorsAwake, nil
++}
++
++func TestMiddleControlFormatErrorPreventsTCPLineInjection(t *testing.T) {
++	t.Parallel()
++
++	reg := unit.NewRegistry()
++	d := unit.NewDispatcher(reg, unit.NewControlArbitrator(), unit.NewEventBus())
++	if err := reg.Register(&unit.CameraUnit{
++		ID:             1,
++		Name:           "Unit-1",
++		MountKind:      unit.MountMotorizedExternal,
++		SteerableMount: s6InjectErrorMount{},
++	}); err != nil {
++		t.Fatalf("Register: %v", err)
++	}
++
++	srv, err := middlecontrol.NewServer(d)
++	if err != nil {
++		t.Fatalf("NewServer: %v", err)
++	}
++	resp := srv.ExecuteLine(context.Background(), "CAM 1 JOG 100 0")
++	if !strings.HasPrefix(resp, "ERR ERR_INVALID_COMMAND ") {
++		t.Fatalf("unexpected response prefix: %q", resp)
++	}
++	if strings.ContainsAny(resp, "\r\n\x1b") {
++		t.Fatalf("TCP error reply retained raw CR/LF/ESC (framing injection): %q", resp)
++	}
++	if len(resp) > 600 {
++		t.Fatalf("TCP error reply unbounded length = %d, want <= 600", len(resp))
++	}
++}
+diff --git a/internal/surface/native/security_s6_test.go b/internal/surface/native/security_s6_test.go
+new file mode 100644
+index 0000000..ff025ef
+--- /dev/null
++++ b/internal/surface/native/security_s6_test.go
+@@ -0,0 +1,143 @@
++package native
++
++import (
++	"bufio"
++	"context"
++	"fmt"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++func newTestNativeSurface(t *testing.T) *Surface {
++	t.Helper()
++	d := unit.NewDispatcher(nil, nil, nil)
++	orch, err := unit.NewOrchestrator(d, unit.NewUTCSyncProvider(nil))
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++	surf, err := NewSurface(d, orch)
++	if err != nil {
++		t.Fatalf("NewSurface: %v", err)
++	}
++	return surf
++}
++
++func TestNativeHTTPSecurityHeadersCrossOriginSSEAndPanelEscaping(t *testing.T) {
++	t.Parallel()
++
++	surf := newTestNativeSurface(t)
++	h := surf.Handler()
++
++	// Security headers on GET /
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
++	if rec.Code != http.StatusOK {
++		t.Fatalf("GET / status = %d, want 200", rec.Code)
++	}
++	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
++		t.Fatalf("X-Frame-Options = %q, want DENY", got)
++	}
++	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
++		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
++	}
++	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'none'") {
++		t.Fatalf("CSP = %q, want frame-ancestors 'none'", got)
++	}
++	// S6-3-10: ensure cue button onclick wraps encodeURIComponent in esc(...)
++	if strings.Contains(panelHTML, "'/api/cues/' + encodeURIComponent(c.id)") {
++		t.Fatal("panelHTML interpolates raw encodeURIComponent(c.id) inside single-quoted onclick")
++	}
++
++	// Cross-origin GET /api/events rejected with 403.
++	reqSFS := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:11582/api/events", http.NoBody)
++	reqSFS.Header.Set("Sec-Fetch-Site", "cross-site")
++	recSFS := httptest.NewRecorder()
++	h.ServeHTTP(recSFS, reqSFS)
++	if recSFS.Code != http.StatusForbidden {
++		t.Fatalf("cross-site Sec-Fetch-Site SSE status = %d, want 403", recSFS.Code)
++	}
++
++	reqOrig := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:11582/api/events", http.NoBody)
++	reqOrig.Header.Set("Origin", "https://evil.example")
++	recOrig := httptest.NewRecorder()
++	h.ServeHTTP(recOrig, reqOrig)
++	if recOrig.Code != http.StatusForbidden {
++		t.Fatalf("cross-origin Origin SSE status = %d, want 403", recOrig.Code)
++	}
++
++	// Cross-origin POST rejected with 403 by CrossOriginProtection.
++	reqPost := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:11582/api/units/1/halt", http.NoBody)
++	reqPost.Header.Set("Sec-Fetch-Site", "cross-site")
++	reqPost.Header.Set("Origin", "https://evil.example")
++	recPost := httptest.NewRecorder()
++	h.ServeHTTP(recPost, reqPost)
++	if recPost.Code != http.StatusForbidden {
++		t.Fatalf("cross-origin POST halt status = %d, want 403", recPost.Code)
++	}
++}
++
++func TestNativeHTTPSSESubscriberCapAndSlowBodyTimeout(t *testing.T) {
++	t.Parallel()
++
++	surf := newTestNativeSurface(t)
++	surf.maxSSE = 2
++	surf.bodyReadTimeout = 60 * time.Millisecond
++
++	srv := httptest.NewServer(surf.Handler())
++	defer srv.Close()
++
++	// Open 2 active SSE streams filling maxSSE=2.
++	openSSE := func() (*http.Response, context.CancelFunc) {
++		ctx, cancel := context.WithCancel(context.Background())
++		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/events", http.NoBody)
++		resp, err := srv.Client().Do(req)
++		if err != nil {
++			cancel()
++			t.Fatalf("open SSE: %v", err)
++		}
++		return resp, cancel
++	}
++
++	r1, c1 := openSSE()
++	defer func() { c1(); _ = r1.Body.Close() }()
++	r2, c2 := openSSE()
++	defer func() { c2(); _ = r2.Body.Close() }()
++	if r1.StatusCode != http.StatusOK || r2.StatusCode != http.StatusOK {
++		t.Fatalf("initial SSE statuses = (%d, %d), want (200, 200)", r1.StatusCode, r2.StatusCode)
++	}
++
++	// 3rd subscriber must receive 503 Service Unavailable.
++	req3, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/api/events", http.NoBody)
++	r3, err := srv.Client().Do(req3)
++	if err != nil {
++		t.Fatalf("3rd SSE request: %v", err)
++	}
++	_ = r3.Body.Close()
++	if r3.StatusCode != http.StatusServiceUnavailable {
++		t.Fatalf("3rd SSE status = %d, want 503", r3.StatusCode)
++	}
++
++	// S6-3-4: Slow-POST body stalls on raw TCP must return 408 Request Timeout promptly.
++	addr := strings.TrimPrefix(srv.URL, "http://")
++	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
++	if err != nil {
++		t.Fatalf("dial raw TCP: %v", err)
++	}
++	defer func() { _ = conn.Close() }()
++	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
++	_, _ = fmt.Fprintf(conn, "PUT /api/scene HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: 1024\r\n\r\n{", addr)
++
++	statusLine, err := bufio.NewReader(conn).ReadString('\n')
++	if err != nil {
++		t.Fatalf("read slow-body response: %v", err)
++	}
++	if !strings.Contains(statusLine, "408") {
++		t.Fatalf("slow-body response status line = %q, want 408 Request Timeout", statusLine)
++	}
++}
+diff --git a/internal/transport/rigd/security_s6_test.go b/internal/transport/rigd/security_s6_test.go
+new file mode 100644
+index 0000000..ce52f7c
+--- /dev/null
++++ b/internal/transport/rigd/security_s6_test.go
+@@ -0,0 +1,116 @@
++package rigd_test
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/transport/rigd"
++)
++
++func TestClientRejectsRedirectsAcrossAllClients(t *testing.T) {
++	t.Parallel()
++
++	var targetHits atomic.Int32
++	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		targetHits.Add(1)
++		w.Header().Set("Content-Type", "application/json")
++		_, _ = w.Write([]byte(`{"ok":true}`))
++	}))
++	defer targetSrv.Close()
++
++	evilEdge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		status := http.StatusFound
++		if r.Method == http.MethodPost || r.Method == http.MethodPut {
++			status = http.StatusTemporaryRedirect
++		}
++		http.Redirect(w, r, targetSrv.URL+r.URL.Path, status)
++	}))
++	defer evilEdge.Close()
++
++	c, err := rigd.NewClient(evilEdge.URL)
++	if err != nil {
++		t.Fatalf("NewClient: %v", err)
++	}
++
++	ctx := context.Background()
++	if _, err := c.GetTelemetry(ctx); !errors.Is(err, rigd.ErrRedirectNotAllowed) {
++		t.Fatalf("GetTelemetry redirect err = %v, want ErrRedirectNotAllowed", err)
++	}
++	if err := c.JogAxes(ctx, cine.AngularVelocity{Pan: 100}); !errors.Is(err, rigd.ErrRedirectNotAllowed) {
++		t.Fatalf("JogAxes 307 redirect err = %v, want ErrRedirectNotAllowed", err)
++	}
++	if err := c.ClearEmergencyHalt(ctx); !errors.Is(err, rigd.ErrRedirectNotAllowed) {
++		t.Fatalf("ClearEmergencyHalt 307 redirect err = %v, want ErrRedirectNotAllowed", err)
++	}
++	if _, err := c.PutRigConfig(ctx, rigd.RigConfig{
++		SchemaVersion: rigd.CurrentRigConfigSchemaVersion,
++		RigName:       "Unit-A",
++		SlotID:        "cam_a",
++		Mobility:      rigd.MobilityConfig{Backend: rigd.MobilitySim},
++		Camera:        rigd.CameraConfig{Backend: rigd.CameraSim},
++	}); !errors.Is(err, rigd.ErrRedirectNotAllowed) {
++		t.Fatalf("PutRigConfig 307 redirect err = %v, want ErrRedirectNotAllowed", err)
++	}
++	if hits := targetHits.Load(); hits != 0 {
++		t.Fatalf("redirect target received %d requests, want 0", hits)
++	}
++}
++
++func TestNewClientRejectsUserinfoQueryAndFragment(t *testing.T) {
++	t.Parallel()
++
++	for _, raw := range []string{
++		"http://user:secret@127.0.0.1:11581",
++		"http://127.0.0.1:11581?foo=bar",
++		"http://127.0.0.1:11581#frag",
++	} {
++		if _, err := rigd.NewClient(raw); !errors.Is(err, rigd.ErrInvalidBaseURL) {
++			t.Fatalf("NewClient(%q) err = %v, want ErrInvalidBaseURL", raw, err)
++		}
++	}
++}
++
++func TestAPIErrorAndRemoteRigNameSanitizedAndBounded(t *testing.T) {
++	t.Parallel()
++
++	huge := strings.Repeat("A", 4096)
++	evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "application/json")
++		w.WriteHeader(http.StatusBadRequest)
++		_, _ = w.Write([]byte(`{"code":"ERR_BAD\nCODE","error":"denied\nOK\u001b[31m` + huge + `"}`))
++	}))
++	defer evilSrv.Close()
++
++	c, err := rigd.NewClient(evilSrv.URL, rigd.WithHTTPClient(evilSrv.Client()))
++	if err != nil {
++		t.Fatalf("NewClient: %v", err)
++	}
++	err = c.JogAxes(context.Background(), cine.AngularVelocity{Pan: 100})
++	if err == nil {
++		t.Fatal("expected APIError from 400 response")
++	}
++	msg := err.Error()
++	if strings.ContainsAny(msg, "\r\n\x1b") {
++		t.Fatalf("APIError.Error() retained raw newline/ESC: %q", msg)
++	}
++	if len(msg) > 700 {
++		t.Fatalf("APIError.Error() unbounded length = %d, want <= 700", len(msg))
++	}
++
++	caps := rigd.DefaultRS5Capabilities()
++	caps.RigName = "A-Cam\x1b]2;evil\x07\nspoof"
++	u, err := c.NewCameraUnit(1, "", caps)
++	if err != nil {
++		t.Fatalf("NewCameraUnit: %v", err)
++	}
++	if strings.ContainsAny(u.Name, "\r\n\x1b\x07") {
++		t.Fatalf("NewCameraUnit remote RigName retained raw control chars: %q", u.Name)
++	}
++}

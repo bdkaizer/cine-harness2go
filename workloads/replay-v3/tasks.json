@@ -1,0 +1,98 @@
+{
+  "name": "cine-replay-v3",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "staged-security-hardening",
+      "domain": "security-hardening",
+      "bundle": "bundles/staged-security-hardening.bundle",
+      "prompt_file": "prompts/staged-security-hardening.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/staged-security-hardening.test.patch",
+        "go_test_packages": [
+          "./cmd/staged/...",
+          "./cmd/stagesim/...",
+          "./internal/surface/middlecontrol/...",
+          "./internal/surface/native/...",
+          "./internal/transport/rigd/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "staged-motion-gate-and-takes",
+      "domain": "concurrency-safety",
+      "bundle": "bundles/staged-motion-gate-and-takes.bundle",
+      "prompt_file": "prompts/staged-motion-gate-and-takes.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/staged-motion-gate-and-takes.test.patch",
+        "go_test_packages": [
+          "./cmd/staged/...",
+          "./internal/surface/middlecontrol/...",
+          "./internal/unit/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "staged-sync-bridge-vcam",
+      "domain": "domain-and-transport",
+      "bundle": "bundles/staged-sync-bridge-vcam.bundle",
+      "prompt_file": "prompts/staged-sync-bridge-vcam.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/staged-sync-bridge-vcam.test.patch",
+        "go_test_packages": [
+          "./cmd/staged/...",
+          "./internal/surface/native/...",
+          "./internal/transport/vcam/...",
+          "./internal/unit/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "staged-tools-pansweep-multiturn",
+      "domain": "kinematics-math",
+      "bundle": "bundles/staged-tools-pansweep-multiturn.bundle",
+      "prompt_file": "prompts/staged-tools-pansweep-multiturn.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/staged-tools-pansweep-multiturn.test.patch",
+        "go_test_packages": [
+          "./internal/scenesync/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-tools-scip-pack-guard",
+      "domain": "cli-tools",
+      "bundle": "bundles/cine-tools-scip-pack-guard.bundle",
+      "prompt_file": "prompts/cine-tools-scip-pack-guard.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/cine-tools-scip-pack-guard.test.patch",
+        "go_test_packages": [
+          "./cmd/gem-pack/...",
+          "./cmd/gem-apply/...",
+          "./internal/bundle/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

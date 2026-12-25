@@ -1,0 +1,817 @@
+diff --git a/internal/scenesync/pansweep_test.go b/internal/scenesync/pansweep_test.go
+new file mode 100644
+index 0000000..00b725d
+--- /dev/null
++++ b/internal/scenesync/pansweep_test.go
+@@ -0,0 +1,744 @@
++package scenesync_test
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged-tools/internal/adapters/sim"
++	"github.com/bdkaizer/staged-tools/internal/arbitration"
++	"github.com/bdkaizer/staged-tools/internal/ports"
++	"github.com/bdkaizer/staged-tools/internal/scenesync"
++)
++
++func newPanSweepTestStack(t *testing.T, env *ports.JointEnvelope) (*sim.SimGimbal, *arbitration.Arbitrator, *scenesync.Engine, *scenesync.Server) {
++	t.Helper()
++
++	gimbal := sim.NewSimGimbal()
++	camera := sim.NewSimCamera()
++	arb, err := arbitration.New(arbitration.Options{
++		Downstream:           gimbal,
++		ManualReleaseHoldoff: -1,
++		Envelope:             env,
++	})
++	if err != nil {
++		t.Fatalf("arbitration.New: %v", err)
++	}
++	t.Cleanup(func() { _ = arb.Close() })
++
++	eng, err := scenesync.NewEngine(scenesync.EngineOptions{
++		InitialMode: scenesync.OperatingStaged,
++		RigName:     "Sweep-Cam",
++		SlotID:      "cam_a",
++		Gimbal:      arb.PortFor(arbitration.SourceChoreographed),
++		Arbitrator:  arb,
++		Camera:      camera,
++	})
++	if err != nil {
++		t.Fatalf("NewEngine: %v", err)
++	}
++	t.Cleanup(eng.Close)
++
++	srv, err := scenesync.NewServer(scenesync.ServerOptions{
++		Engine:             eng,
++		Arbitrator:         arb,
++		ServiceName:        "rs5-rigd-test",
++		RigName:            "Sweep-Cam",
++		InteractiveControl: true,
++	})
++	if err != nil {
++		t.Fatalf("NewServer: %v", err)
++	}
++	t.Cleanup(func() { _ = srv.Close() })
++
++	return gimbal, arb, eng, srv
++}
++
++func makeSweepPlan(cues ...cine.Cue) cine.ShotPlan {
++	return cine.ShotPlan{
++		SceneID: "scene_sweep",
++		Name:    "PanSweep Plan",
++		Shots: []cine.ShotSpec{
++			{
++				ID:     "shot_a",
++				Name:   "Sweep Shot A",
++				Role:   cine.RoleMasterWide,
++				SlotID: "cam_a",
++				Keyframes: []cine.Keyframe{
++					{
++						ID:       1,
++						Name:     "KF 1",
++						Attitude: cine.Attitude{Pan: 300, Tilt: 120, Roll: -50},
++					},
++				},
++			},
++			{
++				ID:     "shot_b",
++				Name:   "Sibling Shot B",
++				Role:   cine.RoleTightIsolate,
++				SlotID: "cam_b",
++				Keyframes: []cine.Keyframe{
++					{
++						ID:       1,
++						Name:     "Sibling KF",
++						Attitude: cine.Attitude{Pan: -400},
++					},
++				},
++			},
++		},
++		Cues: cues,
++	}
++}
++
++func waitForUnwrappedPan(t *testing.T, gimbal *sim.SimGimbal, want int32, timeout time.Duration) {
++	t.Helper()
++	deadline := time.Now().Add(timeout)
++	for time.Now().Before(deadline) {
++		if got := gimbal.Telemetry().UnwrappedPanJointDeci; got == want {
++			return
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	t.Fatalf("timed out waiting for UnwrappedPanJointDeci == %d (last=%d, att=%+v)",
++		want, gimbal.Telemetry().UnwrappedPanJointDeci, gimbal.Telemetry().Attitude)
++}
++
++func TestMultiTurnPanSweepSynchronousExactUnwrappedAngles(t *testing.T) {
++	t.Parallel()
++
++	cases := []struct {
++		name             string
++		delta            int32
++		useKF            bool
++		wantUnwrappedPan int32
++		wantWrappedPan   cine.DeciDegree
++		wantTilt         cine.DeciDegree
++		wantRoll         cine.DeciDegree
++	}{
++		{name: "+180deg", delta: 1800, wantUnwrappedPan: 1800, wantWrappedPan: 1800},
++		{name: "-180deg", delta: -1800, wantUnwrappedPan: -1800, wantWrappedPan: 1800},
++		{name: "+270deg", delta: 2700, wantUnwrappedPan: 2700, wantWrappedPan: -900},
++		{name: "-270deg", delta: -2700, wantUnwrappedPan: -2700, wantWrappedPan: 900},
++		{name: "+360deg_full_turn", delta: 3600, wantUnwrappedPan: 3600, wantWrappedPan: 0},
++		{name: "-360deg_full_turn", delta: -3600, wantUnwrappedPan: -3600, wantWrappedPan: 0},
++		{name: "+540deg_1_5_turns", delta: 5400, wantUnwrappedPan: 5400, wantWrappedPan: 1800},
++		{
++			name:             "with_keyframe_alignment_+360deg",
++			delta:            3600,
++			useKF:            true,
++			wantUnwrappedPan: 3900,
++			wantWrappedPan:   300,
++			wantTilt:         120,
++			wantRoll:         -50,
++		},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			gimbal, _, eng, _ := newPanSweepTestStack(t, nil)
++
++			cue := cine.Cue{
++				ID:   "cue_sweep",
++				Name: tc.name,
++				Transition: cine.TransitionSpec{
++					DurationMS: 0,
++					Curve:      cine.EasingInOut,
++					PanSweep:   &cine.PanSweep{DeltaDeciDeg: tc.delta},
++				},
++			}
++			if tc.useKF {
++				cue.ShotID = "shot_a"
++				cue.KeyframeID = 1
++			}
++			if err := eng.LoadShotPlan(makeSweepPlan(cue)); err != nil {
++				t.Fatalf("LoadShotPlan: %v", err)
++			}
++			if err := eng.TriggerCue(context.Background(), "cue_sweep"); err != nil {
++				t.Fatalf("TriggerCue: %v", err)
++			}
++
++			tel := gimbal.Telemetry()
++			if tel.UnwrappedPanJointDeci != tc.wantUnwrappedPan {
++				t.Fatalf("UnwrappedPanJointDeci = %d, want %d (att=%+v)",
++					tel.UnwrappedPanJointDeci, tc.wantUnwrappedPan, tel.Attitude)
++			}
++			if tel.Attitude.Pan != tc.wantWrappedPan || tel.Attitude.Tilt != tc.wantTilt || tel.Attitude.Roll != tc.wantRoll {
++				t.Fatalf("Attitude = %+v, want Pan=%d Tilt=%d Roll=%d",
++					tel.Attitude, tc.wantWrappedPan, tc.wantTilt, tc.wantRoll)
++			}
++		})
++	}
++}
++
++func TestMultiTurnPanSweepTimedExecutionAndSiblingNonInterference(t *testing.T) {
++	t.Parallel()
++
++	gimbal, _, eng, _ := newPanSweepTestStack(t, nil)
++	plan := makeSweepPlan(
++		cine.Cue{
++			ID:   "cue_timed_360",
++			Name: "Timed 360 Sweep",
++			Transition: cine.TransitionSpec{
++				DurationMS: 90, // 3 waypoints of 120 deg -> ~30ms each
++				Curve:      cine.EasingInOut,
++				PanSweep:   &cine.PanSweep{DeltaDeciDeg: 3600},
++			},
++		},
++		cine.Cue{
++			ID:         "cue_sibling",
++			Name:       "Sibling Slot Cue",
++			ShotID:     "shot_b",
++			KeyframeID: 1,
++		},
++	)
++	if err := eng.LoadShotPlan(plan); err != nil {
++		t.Fatalf("LoadShotPlan: %v", err)
++	}
++
++	if err := eng.TriggerCue(context.Background(), "cue_timed_360"); err != nil {
++		t.Fatalf("TriggerCue(cue_timed_360): %v", err)
++	}
++	// Waypoint 0 (+1200) must already be dispatched synchronously before TriggerCue returned.
++	if got := gimbal.Telemetry().UnwrappedPanJointDeci; got < 1200 {
++		t.Fatalf("after TriggerCue return UnwrappedPanJointDeci = %d, want >= 1200", got)
++	}
++
++	// Triggering a sibling slot cue must NOT cancel our active local sweep.
++	if err := eng.TriggerCue(context.Background(), "cue_sibling"); err != nil {
++		t.Fatalf("TriggerCue(cue_sibling): %v", err)
++	}
++
++	waitForUnwrappedPan(t, gimbal, 3600, 2*time.Second)
++	if att := gimbal.Telemetry().Attitude; att.Pan != 0 {
++		t.Fatalf("final wrapped Pan = %d, want 0", att.Pan)
++	}
++}
++
++func TestMultiTurnPanSweepCancellationPaths(t *testing.T) {
++	t.Parallel()
++
++	longSweepCue := cine.Cue{
++		ID:   "cue_long_sweep",
++		Name: "Long 540 Sweep",
++		Transition: cine.TransitionSpec{
++			DurationMS: 5000, // 5 waypoints -> ~1000ms per waypoint
++			Curve:      cine.EasingLinear,
++			PanSweep:   &cine.PanSweep{DeltaDeciDeg: 5400},
++		},
++	}
++	shortCue := cine.Cue{
++		ID:         "cue_interrupt",
++		Name:       "Interrupt Cue",
++		ShotID:     "shot_a",
++		KeyframeID: 1,
++	}
++
++	cancelCases := []struct {
++		name   string
++		cancel func(t *testing.T, eng *scenesync.Engine, arb *arbitration.Arbitrator, srv *scenesync.Server)
++	}{
++		{
++			name: "new_local_cue",
++			cancel: func(t *testing.T, eng *scenesync.Engine, _ *arbitration.Arbitrator, _ *scenesync.Server) {
++				if err := eng.TriggerCue(context.Background(), "cue_interrupt"); err != nil {
++					t.Fatalf("TriggerCue(cue_interrupt): %v", err)
++				}
++			},
++		},
++		{
++			name: "passthrough_mode",
++			cancel: func(t *testing.T, eng *scenesync.Engine, _ *arbitration.Arbitrator, _ *scenesync.Server) {
++				if err := eng.SetOperatingMode(context.Background(), scenesync.OperatingPassthrough); err != nil {
++					t.Fatalf("SetOperatingMode(passthrough): %v", err)
++				}
++			},
++		},
++		{
++			name: "load_shot_plan",
++			cancel: func(t *testing.T, eng *scenesync.Engine, _ *arbitration.Arbitrator, _ *scenesync.Server) {
++				if err := eng.LoadShotPlan(makeSweepPlan(shortCue)); err != nil {
++					t.Fatalf("LoadShotPlan: %v", err)
++				}
++			},
++		},
++		{
++			name: "rebind_quiet",
++			cancel: func(t *testing.T, eng *scenesync.Engine, arb *arbitration.Arbitrator, _ *scenesync.Server) {
++				eng.RebindQuiet(arb.PortFor(arbitration.SourceChoreographed), arb, eng.CameraPort())
++			},
++		},
++		{
++			name: "engine_close",
++			cancel: func(_ *testing.T, eng *scenesync.Engine, _ *arbitration.Arbitrator, _ *scenesync.Server) {
++				eng.Close()
++			},
++		},
++		{
++			name: "http_control_emergency_halt",
++			cancel: func(t *testing.T, _ *scenesync.Engine, _ *arbitration.Arbitrator, srv *scenesync.Server) {
++				ts := httptest.NewServer(srv.Handler())
++				defer ts.Close()
++				st, body := doJSONRequest(t, ts.Client(), http.MethodPost, ts.URL+"/v1/control",
++					scenesync.ControlRequest{Action: "emergency_halt"}, nil)
++				if st != http.StatusOK {
++					t.Fatalf("POST /v1/control emergency_halt = %d (%s), want 200", st, string(body))
++				}
++			},
++		},
++		{
++			name: "http_control_move_to_attitude",
++			cancel: func(t *testing.T, _ *scenesync.Engine, _ *arbitration.Arbitrator, srv *scenesync.Server) {
++				ts := httptest.NewServer(srv.Handler())
++				defer ts.Close()
++				target := cine.Attitude{Pan: 150}
++				st, body := doJSONRequest(t, ts.Client(), http.MethodPost, ts.URL+"/v1/control",
++					scenesync.ControlRequest{Action: "move_to_attitude", Target: &target}, nil)
++				if st != http.StatusOK {
++					t.Fatalf("POST /v1/control move_to_attitude = %d (%s), want 200", st, string(body))
++				}
++			},
++		},
++		{
++			name: "http_control_recenter",
++			cancel: func(t *testing.T, _ *scenesync.Engine, _ *arbitration.Arbitrator, srv *scenesync.Server) {
++				ts := httptest.NewServer(srv.Handler())
++				defer ts.Close()
++				st, body := doJSONRequest(t, ts.Client(), http.MethodPost, ts.URL+"/v1/control",
++					scenesync.ControlRequest{Action: "recenter"}, nil)
++				if st != http.StatusOK {
++					t.Fatalf("POST /v1/control recenter = %d (%s), want 200", st, string(body))
++				}
++			},
++		},
++	}
++
++	for _, tc := range cancelCases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			gimbal, arb, eng, srv := newPanSweepTestStack(t, nil)
++			if err := eng.LoadShotPlan(makeSweepPlan(longSweepCue, shortCue)); err != nil {
++				t.Fatalf("LoadShotPlan: %v", err)
++			}
++			if err := eng.TriggerCue(context.Background(), "cue_long_sweep"); err != nil {
++				t.Fatalf("TriggerCue(cue_long_sweep): %v", err)
++			}
++			if got := gimbal.Telemetry().UnwrappedPanJointDeci; got != 1200 {
++				t.Fatalf("initial waypoint UnwrappedPanJointDeci = %d, want 1200", got)
++			}
++
++			tc.cancel(t, eng, arb, srv)
++			afterCancel := gimbal.Telemetry().UnwrappedPanJointDeci
++			// Verify no further sweep waypoints fire after synchronous cancellation.
++			time.Sleep(40 * time.Millisecond)
++			if got := gimbal.Telemetry().UnwrappedPanJointDeci; got != afterCancel {
++				t.Fatalf("sweep advanced after %s cancellation: before=%d after=%d", tc.name, afterCancel, got)
++			}
++		})
++	}
++}
++
++func TestMultiTurnPanSweepJointEnvelopeAdmissionHTTP(t *testing.T) {
++	t.Parallel()
++
++	env := ports.JointEnvelope{
++		MinPanDeci:     -3800,
++		MaxPanDeci:     3800,
++		MinTiltDeci:    -600,
++		MaxTiltDeci:    600,
++		MinRollDeci:    -450,
++		MaxRollDeci:    450,
++		SoftMarginDeci: 100, // effective pan [-3700, +3700]
++	}
++	gimbal, _, eng, srv := newPanSweepTestStack(t, &env)
++	plan := makeSweepPlan(
++		cine.Cue{
++			ID:   "cue_over_envelope",
++			Name: "540 Exceeds Envelope",
++			Transition: cine.TransitionSpec{
++				DurationMS: 0,
++				Curve:      cine.EasingLinear,
++				PanSweep:   &cine.PanSweep{DeltaDeciDeg: 5400},
++			},
++		},
++		cine.Cue{
++			ID:   "cue_within_envelope",
++			Name: "360 Within Envelope",
++			Transition: cine.TransitionSpec{
++				DurationMS: 0,
++				Curve:      cine.EasingLinear,
++				PanSweep:   &cine.PanSweep{DeltaDeciDeg: 3600},
++			},
++		},
++	)
++	if err := eng.LoadShotPlan(plan); err != nil {
++		t.Fatalf("LoadShotPlan: %v", err)
++	}
++
++	ts := httptest.NewServer(srv.Handler())
++	defer ts.Close()
++
++	// 1. Out-of-envelope multi-turn sweep MUST fail atomically pre-TX with 422 ERR_JOINT_LIMIT_EXCEEDED and zero motion.
++	st, body := doJSONRequest(t, ts.Client(), http.MethodPost, ts.URL+"/v1/cues/cue_over_envelope/trigger", nil, nil)
++	if st != http.StatusUnprocessableEntity {
++		t.Fatalf("POST /v1/cues/cue_over_envelope/trigger = %d (%s), want 422", st, string(body))
++	}
++	var errResp struct {
++		Code string `json:"code"`
++	}
++	if err := json.Unmarshal(body, &errResp); err != nil || errResp.Code != scenesync.ErrCodeJointLimitExceeded {
++		t.Fatalf("envelope reject error = %+v (err=%v), want ERR_JOINT_LIMIT_EXCEEDED", errResp, err)
++	}
++	if tel := gimbal.Telemetry(); tel.UnwrappedPanJointDeci != 0 || tel.Attitude != (cine.Attitude{}) {
++		t.Fatalf("rejected sweep moved gimbal: unwrapped=%d att=%+v", tel.UnwrappedPanJointDeci, tel.Attitude)
++	}
++
++	// 2. In-envelope 360-degree sweep succeeds with 200 OK and reaches UnwrappedPanJointDeci == 3600.
++	st, body = doJSONRequest(t, ts.Client(), http.MethodPost, ts.URL+"/v1/cues/cue_within_envelope/trigger", nil, nil)
++	if st != http.StatusOK {
++		t.Fatalf("POST /v1/cues/cue_within_envelope/trigger = %d (%s), want 200", st, string(body))
++	}
++	if got := gimbal.Telemetry().UnwrappedPanJointDeci; got != 3600 {
++		t.Fatalf("in-envelope 360 sweep UnwrappedPanJointDeci = %d, want 3600", got)
++	}
++}
++
++func TestMultiTurnPanSweepPreemptedByGamepadStopsCleanly(t *testing.T) {
++	t.Parallel()
++
++	gimbal, arb, eng, _ := newPanSweepTestStack(t, nil)
++	plan := makeSweepPlan(cine.Cue{
++		ID:   "cue_360",
++		Name: "Timed 360",
++		Transition: cine.TransitionSpec{
++			DurationMS: 120, // 3 waypoints of ~40ms
++			Curve:      cine.EasingLinear,
++			PanSweep:   &cine.PanSweep{DeltaDeciDeg: 3600},
++		},
++	})
++	if err := eng.LoadShotPlan(plan); err != nil {
++		t.Fatalf("LoadShotPlan: %v", err)
++	}
++	if err := eng.TriggerCue(context.Background(), "cue_360"); err != nil {
++		t.Fatalf("TriggerCue: %v", err)
++	}
++	if got := gimbal.Telemetry().UnwrappedPanJointDeci; got != 1200 {
++		t.Fatalf("initial waypoint UnwrappedPanJointDeci = %d, want 1200", got)
++	}
++
++	// Claim manual Gamepad priority; subsequent background waypoint must observe
++	// ErrSupersededByHigherPriority and stop without advancing to 3600.
++	if err := arb.SubmitVelocity(context.Background(), arbitration.SourceGamepad, cine.AngularVelocity{Pan: 100}); err != nil {
++		t.Fatalf("SubmitVelocity(gamepad): %v", err)
++	}
++	time.Sleep(150 * time.Millisecond)
++	if got := gimbal.Telemetry().UnwrappedPanJointDeci; got >= 2400 {
++		t.Fatalf("sweep was not preempted by SourceGamepad: UnwrappedPanJointDeci = %d", got)
++	}
++
++	// Verify Arbitrator still reports Gamepad preemption on direct SubmitAttitude.
++	if err := arb.SubmitAttitude(context.Background(), arbitration.SourceChoreographed, cine.Attitude{}, cine.TransitionSpec{}); !errors.Is(err, arbitration.ErrSupersededByHigherPriority) {
++		t.Fatalf("SubmitAttitude under gamepad = %v, want ErrSupersededByHigherPriority", err)
++	}
++}
++
++// TestMultiTurnPanSweepTimedTransitionsTelemetryGated verifies S20-1: with
++// SimGimbal timed transitions enabled and stepped asynchronously, telemetry
++// progress gating prevents direction reversal and reaches the exact unwrapped
++// +3600 DeciDegree target under EasingInOut.
++func TestMultiTurnPanSweepTimedTransitionsTelemetryGated(t *testing.T) {
++	t.Parallel()
++
++	gimbal, _, eng, _ := newPanSweepTestStack(t, nil)
++	gimbal.SetTimedTransitions(true)
++
++	stopStep := make(chan struct{})
++	stepDone := make(chan struct{})
++	go func() {
++		defer close(stepDone)
++		ticker := time.NewTicker(5 * time.Millisecond)
++		defer ticker.Stop()
++		for {
++			select {
++			case <-stopStep:
++				return
++			case <-ticker.C:
++				gimbal.Step(10 * time.Millisecond)
++			}
++		}
++	}()
++	t.Cleanup(func() {
++		close(stopStep)
++		<-stepDone
++	})
++
++	plan := makeSweepPlan(cine.Cue{
++		ID:   "cue_timed_sim_360",
++		Name: "Timed Sim 360",
++		Transition: cine.TransitionSpec{
++			DurationMS: 120,
++			Curve:      cine.EasingInOut,
++			PanSweep:   &cine.PanSweep{DeltaDeciDeg: 3600},
++		},
++	})
++	if err := eng.LoadShotPlan(plan); err != nil {
++		t.Fatalf("LoadShotPlan: %v", err)
++	}
++	if err := eng.TriggerCue(context.Background(), "cue_timed_sim_360"); err != nil {
++		t.Fatalf("TriggerCue: %v", err)
++	}
++
++	var maxSeen int32
++	deadline := time.Now().Add(3 * time.Second)
++	for time.Now().Before(deadline) {
++		cur := gimbal.Telemetry().UnwrappedPanJointDeci
++		if cur < maxSeen {
++			t.Fatalf("pan reversed direction during timed sweep: cur=%d < maxSeen=%d", cur, maxSeen)
++		}
++		if cur > maxSeen {
++			maxSeen = cur
++		}
++		if cur == 3600 {
++			if att := gimbal.Telemetry().Attitude; att.Pan != 0 {
++				t.Fatalf("final wrapped Pan = %d, want 0", att.Pan)
++			}
++			return
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	t.Fatalf("timed out waiting for timed sweep UnwrappedPanJointDeci == 3600 (last=%d)", gimbal.Telemetry().UnwrappedPanJointDeci)
++}
++
++// TestMultiTurnPanSweepSimControlCancellation verifies S20-2: POST /v1/sim/control
++// steerable actions ("recenter" and "jog") synchronously cancel an active timed
++// multi-turn PanSweep so subsequent waypoints cannot override the operator action.
++func TestMultiTurnPanSweepSimControlCancellation(t *testing.T) {
++	t.Parallel()
++
++	longSweepCue := cine.Cue{
++		ID:   "cue_sim_long",
++		Name: "Long Sim Sweep",
++		Transition: cine.TransitionSpec{
++			DurationMS: 5000,
++			Curve:      cine.EasingLinear,
++			PanSweep:   &cine.PanSweep{DeltaDeciDeg: 5400},
++		},
++	}
++
++	cases := []struct {
++		name string
++		req  scenesync.SimControlRequest
++	}{
++		{name: "sim_recenter", req: scenesync.SimControlRequest{Action: "recenter"}},
++		{name: "sim_jog", req: scenesync.SimControlRequest{Action: "jog", PanDPS: 0}},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			gimbal, _, eng, srv := newPanSweepTestStack(t, nil)
++			if err := eng.LoadShotPlan(makeSweepPlan(longSweepCue)); err != nil {
++				t.Fatalf("LoadShotPlan: %v", err)
++			}
++			if err := eng.TriggerCue(context.Background(), "cue_sim_long"); err != nil {
++				t.Fatalf("TriggerCue: %v", err)
++			}
++			if got := gimbal.Telemetry().UnwrappedPanJointDeci; got != 1200 {
++				t.Fatalf("initial waypoint UnwrappedPanJointDeci = %d, want 1200", got)
++			}
++
++			ts := httptest.NewServer(srv.Handler())
++			defer ts.Close()
++			st, body := doJSONRequest(t, ts.Client(), http.MethodPost, ts.URL+"/v1/sim/control", tc.req, nil)
++			if st != http.StatusOK {
++				t.Fatalf("POST /v1/sim/control %s = %d (%s), want 200", tc.name, st, string(body))
++			}
++
++			afterCancel := gimbal.Telemetry().UnwrappedPanJointDeci
++			time.Sleep(40 * time.Millisecond)
++			if got := gimbal.Telemetry().UnwrappedPanJointDeci; got != afterCancel {
++				t.Fatalf("sweep advanced after %s: before=%d after=%d", tc.name, afterCancel, got)
++			}
++		})
++	}
++}
++
++type hookCameraPort struct {
++	*sim.SimCamera
++	onZoom func()
++}
++
++func (h *hookCameraPort) DriveZoom(ctx context.Context, mode ports.ZoomMechanism, focalMM cine.EquivalentFocalMM) error {
++	if h.onZoom != nil {
++		h.onZoom()
++	}
++	return h.SimCamera.DriveZoom(ctx, mode, focalMM)
++}
++
++// TestMultiTurnPanSweepRaceWithCloseAndHaltNoZombie verifies S20-3: if Engine.Close()
++// or Arbitrator.EmergencyHalt() fires mid-TriggerCue (after Waypoint 0 is dispatched
++// and before startPanSweep executes), no background sweep goroutine is launched.
++func TestMultiTurnPanSweepRaceWithCloseAndHaltNoZombie(t *testing.T) {
++	t.Parallel()
++
++	cases := []struct {
++		name     string
++		raceHook func(eng *scenesync.Engine, arb *arbitration.Arbitrator)
++	}{
++		{
++			name: "engine_close_mid_trigger",
++			raceHook: func(eng *scenesync.Engine, _ *arbitration.Arbitrator) {
++				eng.Close()
++			},
++		},
++		{
++			name: "emergency_halt_mid_trigger",
++			raceHook: func(_ *scenesync.Engine, arb *arbitration.Arbitrator) {
++				_ = arb.TriggerEmergencyHalt(context.Background())
++			},
++		},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			gimbal := sim.NewSimGimbal()
++			arb, err := arbitration.New(arbitration.Options{
++				Downstream:           gimbal,
++				ManualReleaseHoldoff: -1,
++			})
++			if err != nil {
++				t.Fatalf("arbitration.New: %v", err)
++			}
++			t.Cleanup(func() { _ = arb.Close() })
++
++			cam := &hookCameraPort{SimCamera: sim.NewSimCamera()}
++			eng, err := scenesync.NewEngine(scenesync.EngineOptions{
++				InitialMode: scenesync.OperatingStaged,
++				RigName:     "Race-Cam",
++				SlotID:      "cam_a",
++				Gimbal:      arb.PortFor(arbitration.SourceChoreographed),
++				Arbitrator:  arb,
++				Camera:      cam,
++			})
++			if err != nil {
++				t.Fatalf("NewEngine: %v", err)
++			}
++			t.Cleanup(eng.Close)
++
++			cam.onZoom = func() { tc.raceHook(eng, arb) }
++
++			plan := cine.ShotPlan{
++				SceneID: "scene_race",
++				Name:    "Race Plan",
++				Shots: []cine.ShotSpec{
++					{
++						ID:     "shot_a",
++						Name:   "Race Shot",
++						Role:   cine.RoleMasterWide,
++						SlotID: "cam_a",
++						Keyframes: []cine.Keyframe{
++							{
++								ID:                1,
++								Name:              "KF 1",
++								Attitude:          cine.Attitude{},
++								EquivalentFocalMM: 50,
++							},
++						},
++					},
++				},
++				Cues: []cine.Cue{
++					{
++						ID:         "cue_race",
++						Name:       "Race 360",
++						ShotID:     "shot_a",
++						KeyframeID: 1,
++						Transition: cine.TransitionSpec{
++							DurationMS: 60, // 3 waypoints ~20ms each
++							Curve:      cine.EasingLinear,
++							PanSweep:   &cine.PanSweep{DeltaDeciDeg: 3600},
++						},
++					},
++				},
++			}
++			if err := eng.LoadShotPlan(plan); err != nil {
++				t.Fatalf("LoadShotPlan: %v", err)
++			}
++			if err := eng.TriggerCue(context.Background(), "cue_race"); err != nil {
++				t.Fatalf("TriggerCue: %v", err)
++			}
++			if got := gimbal.Telemetry().UnwrappedPanJointDeci; got != 1200 {
++				t.Fatalf("initial waypoint UnwrappedPanJointDeci = %d, want 1200", got)
++			}
++
++			// Wait longer than the 60ms sweep duration; zombie goroutine would advance to 3600.
++			time.Sleep(100 * time.Millisecond)
++			if got := gimbal.Telemetry().UnwrappedPanJointDeci; got != 1200 {
++				t.Fatalf("zombie sweep advanced after %s: UnwrappedPanJointDeci = %d, want 1200", tc.name, got)
++			}
++		})
++	}
++}
++
++// TestMultiTurnPanSweepRejectedLoadShotPlanDoesNotCancel verifies S20-4: a
++// LoadShotPlan rejected by ValidateAgainstScene leaves an active sweep running.
++func TestMultiTurnPanSweepRejectedLoadShotPlanDoesNotCancel(t *testing.T) {
++	t.Parallel()
++
++	gimbal, _, eng, _ := newPanSweepTestStack(t, nil)
++
++	scene := cine.Scene{
++		ID:   "scene_sweep",
++		Name: "Sweep Scene",
++		Ensemble: cine.Ensemble{
++			Slots: []cine.CameraSlot{
++				{ID: "cam_a", Label: "Cam A", DefaultRole: cine.RoleMasterWide, Realm: cine.RealmLiveAction},
++				{ID: "cam_b", Label: "Cam B", DefaultRole: cine.RoleTightIsolate, Realm: cine.RealmLiveAction},
++			},
++		},
++	}
++	if err := eng.LoadScene(scene); err != nil {
++		t.Fatalf("LoadScene: %v", err)
++	}
++
++	validPlan := makeSweepPlan(cine.Cue{
++		ID:   "cue_360",
++		Name: "Timed 360",
++		Transition: cine.TransitionSpec{
++			DurationMS: 120,
++			Curve:      cine.EasingLinear,
++			PanSweep:   &cine.PanSweep{DeltaDeciDeg: 3600},
++		},
++	})
++	if err := eng.LoadShotPlan(validPlan); err != nil {
++		t.Fatalf("LoadShotPlan(valid): %v", err)
++	}
++	if err := eng.TriggerCue(context.Background(), "cue_360"); err != nil {
++		t.Fatalf("TriggerCue: %v", err)
++	}
++
++	// LoadShotPlan with an unknown slot must fail ValidateAgainstScene without cancelling the sweep.
++	badPlan := cine.ShotPlan{
++		SceneID: "scene_sweep",
++		Name:    "Invalid Slot Plan",
++		Shots: []cine.ShotSpec{
++			{
++				ID:     "shot_bad",
++				Name:   "Bad Shot",
++				Role:   cine.RoleMasterWide,
++				SlotID: "cam_missing",
++			},
++		},
++	}
++	if err := eng.LoadShotPlan(badPlan); err == nil {
++		t.Fatal("LoadShotPlan(badPlan) = nil, want ValidateAgainstScene error")
++	}
++
++	waitForUnwrappedPan(t, gimbal, 3600, 2*time.Second)
++}
+diff --git a/internal/scenesync/stage_spots_test.go b/internal/scenesync/stage_spots_test.go
+index de08184..60d08ef 100644
+--- a/internal/scenesync/stage_spots_test.go
++++ b/internal/scenesync/stage_spots_test.go
+@@ -492,7 +492,7 @@ func TestStageSpotsHTTPConfigCueTelemetryAndErrors(t *testing.T) {
+ 		t.Fatalf("error code = %q, want %q", errResp.Code, scenesync.ErrCodeNotFound)
+ 	}
+ 
+-	// 3. PUT /v1/scene with multi-turn PanSweep cues -> trigger returns 400 ERR_INVALID_REQUEST atomically.
++	// 3. PUT /v1/scene with multi-turn PanSweep cues -> trigger executes via <=120.0 deg waypoints and returns 200 OK.
+ 	scene := makeStageSpotsScene()
+ 	scene.Cues = append(scene.Cues,
+ 		cine.Cue{
+@@ -501,7 +501,7 @@ func TestStageSpotsHTTPConfigCueTelemetryAndErrors(t *testing.T) {
+ 			ShotID:     "shot_a",
+ 			KeyframeID: 1,
+ 			Transition: cine.TransitionSpec{
+-				DurationMS: 1000,
++				DurationMS: 0,
+ 				Curve:      cine.EasingLinear,
+ 				PanSweep:   &cine.PanSweep{DeltaDeciDeg: 1800},
+ 			},
+@@ -512,7 +512,7 @@ func TestStageSpotsHTTPConfigCueTelemetryAndErrors(t *testing.T) {
+ 			ShotID:     "shot_a",
+ 			KeyframeID: 1,
+ 			Transition: cine.TransitionSpec{
+-				DurationMS: 2000,
++				DurationMS: 0,
+ 				Curve:      cine.EasingLinear,
+ 				PanSweep:   &cine.PanSweep{DeltaDeciDeg: -2700},
+ 			},
+@@ -522,20 +522,23 @@ func TestStageSpotsHTTPConfigCueTelemetryAndErrors(t *testing.T) {
+ 	if st != http.StatusOK {
+ 		t.Fatalf("PUT /v1/scene = %d (%s), want 200", st, string(body))
+ 	}
+-	for _, id := range []string{"cue_sweep_1800", "cue_sweep_neg2700"} {
+-		st, body = doJSONRequest(t, ts.Client(), http.MethodPost, ts.URL+"/v1/cues/"+id+"/trigger", nil, nil)
+-		if st != http.StatusBadRequest {
+-			t.Fatalf("POST /v1/cues/%s/trigger = %d (%s), want 400", id, st, string(body))
++	// Keyframe 1 Pan=1500: +1800 wraps to -300 (UnwrappedPanJointDeci=3300);
++	// then cue_sweep_neg2700 aligns to Keyframe 1 (1500) and sweeps -2700 to -1200.
++	wantPans := []struct {
++		id      string
++		wantPan cine.DeciDegree
++	}{
++		{id: "cue_sweep_1800", wantPan: -300},
++		{id: "cue_sweep_neg2700", wantPan: -1200},
++	}
++	for _, tc := range wantPans {
++		st, body = doJSONRequest(t, ts.Client(), http.MethodPost, ts.URL+"/v1/cues/"+tc.id+"/trigger", nil, nil)
++		if st != http.StatusOK {
++			t.Fatalf("POST /v1/cues/%s/trigger = %d (%s), want 200", tc.id, st, string(body))
+ 		}
+-		var resp struct {
+-			Code string `json:"code"`
++		if att := gimbal.Telemetry().Attitude; att.Pan != tc.wantPan {
++			t.Fatalf("after %s gimbal attitude pan = %d, want %d", tc.id, att.Pan, tc.wantPan)
+ 		}
+-		if err := json.Unmarshal(body, &resp); err != nil || resp.Code != scenesync.ErrCodeInvalidRequest {
+-			t.Fatalf("multi-turn sweep error = %+v (err=%v), want ERR_INVALID_REQUEST", resp, err)
+-		}
+-	}
+-	if att := gimbal.Telemetry().Attitude; att != (cine.Attitude{}) {
+-		t.Fatalf("rejected multi-turn sweeps mutated gimbal attitude to %+v", att)
+ 	}
+ 
+ 	// 4. Trigger valid RigMove + PanSweep + SyncRef cue over HTTP and verify GET /v1/telemetry.

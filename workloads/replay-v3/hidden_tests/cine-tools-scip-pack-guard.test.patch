@@ -1,0 +1,179 @@
+diff --git a/cmd/gem-pack/main_test.go b/cmd/gem-pack/main_test.go
+index 378b06a..2360a8e 100644
+--- a/cmd/gem-pack/main_test.go
++++ b/cmd/gem-pack/main_test.go
+@@ -115,6 +115,25 @@ func initGitRepo(t *testing.T, dir string) {
+ 	mustGit(t, dir, "commit", "-m", "initial")
+ }
+ 
++func TestRunMaxBytesGuard(t *testing.T) {
++	tmp := t.TempDir()
++	reposRoot := filepath.Join(tmp, "cine")
++	initGitRepo(t, filepath.Join(reposRoot, "cine-tools"))
++	outPath := filepath.Join(tmp, "cine-workspace.tar.gz")
++
++	if err := run([]string{"--repos", reposRoot, "--out", outPath, "--repos-list", "cine-tools", "--no-fetch", "--max-bytes", "-1"}); err == nil {
++		t.Fatalf("expected error for negative --max-bytes")
++	}
++
++	err := run([]string{"--repos", reposRoot, "--out", outPath, "--repos-list", "cine-tools", "--no-fetch", "--max-bytes", "64"})
++	if err == nil || !strings.Contains(err.Error(), "exceeds maximum size limit") {
++		t.Fatalf("expected oversize error, got %v", err)
++	}
++	if _, stErr := os.Stat(outPath); !os.IsNotExist(stErr) {
++		t.Fatalf("expected oversized archive not to be written, stat err=%v", stErr)
++	}
++}
++
+ func mustGit(t *testing.T, dir string, args ...string) {
+ 	t.Helper()
+ 	cmd := exec.Command("git", args...)
+diff --git a/internal/bundle/scip_test.go b/internal/bundle/scip_test.go
+new file mode 100644
+index 0000000..3490862
+--- /dev/null
++++ b/internal/bundle/scip_test.go
+@@ -0,0 +1,143 @@
++package bundle
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestPackMaxArchiveBytesGuardFailsWithoutOverwriting(t *testing.T) {
++	t.Parallel()
++
++	tmp := t.TempDir()
++	reposRoot := filepath.Join(tmp, "cine")
++	initTestRepo(t, filepath.Join(reposRoot, "cine-tools"), "")
++
++	outPath := filepath.Join(tmp, "cine-workspace.tar.gz")
++	const sentinel = "keep-existing-archive"
++	if err := os.WriteFile(outPath, []byte(sentinel), 0o644); err != nil {
++		t.Fatal(err)
++	}
++
++	var logBuf bytes.Buffer
++	_, err := Pack(context.Background(), PackOptions{
++		ReposRoot:       reposRoot,
++		Repos:           []string{"cine-tools"},
++		OutputPath:      outPath,
++		MaxArchiveBytes: 64, // impossibly small
++		NoFetch:         true,
++		Out:             &logBuf,
++	})
++	if !errors.Is(err, ErrArchiveTooLarge) {
++		t.Fatalf("expected ErrArchiveTooLarge, got: %v", err)
++	}
++	if !strings.Contains(err.Error(), "cine-tools.bundle") {
++		t.Fatalf("expected largest-entry breakdown in error, got: %v", err)
++	}
++
++	got, rErr := os.ReadFile(outPath)
++	if rErr != nil {
++		t.Fatal(rErr)
++	}
++	if string(got) != sentinel {
++		t.Fatalf("existing archive was overwritten on oversize failure: got %q", string(got))
++	}
++}
++
++func TestPackSCIPArchiveTarXZAndOversizeGuard(t *testing.T) {
++	t.Parallel()
++
++	if _, err := exec.LookPath("xz"); err != nil {
++		t.Skip("xz binary not installed")
++	}
++
++	tmp := t.TempDir()
++	reposRoot := filepath.Join(tmp, "cine")
++	goRepo := filepath.Join(reposRoot, "cine-domain")
++	initTestRepo(t, goRepo, "")
++	if err := os.WriteFile(filepath.Join(goRepo, "go.mod"), []byte("module github.com/bdkaizer/cine-domain\n\ngo 1.24\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	nonGoRepo := filepath.Join(reposRoot, "docs-only")
++	initTestRepo(t, nonGoRepo, "")
++
++	wsOut := filepath.Join(tmp, "cine-workspace.tar.gz")
++	scipOut := filepath.Join(tmp, "cine-scip.tar.xz")
++
++	fakeSCIPData := bytes.Repeat([]byte("scip-proto-payload-0123456789\n"), 200)
++	var generated []string
++	var logBuf bytes.Buffer
++
++	_, err := Pack(context.Background(), PackOptions{
++		ReposRoot:       reposRoot,
++		Repos:           []string{"cine-domain", "docs-only"},
++		OutputPath:      wsOut,
++		SCIPOutputPath:  scipOut,
++		MaxArchiveBytes: DefaultMaxArchiveBytes,
++		NoFetch:         true,
++		Out:             &logBuf,
++		SCIPGenerator: func(_ context.Context, repoDir, _, outSCIP string) error {
++			generated = append(generated, filepath.Base(repoDir))
++			return os.WriteFile(outSCIP, fakeSCIPData, 0o644)
++		},
++	})
++	if err != nil {
++		t.Fatalf("Pack with SCIPOutputPath failed: %v", err)
++	}
++
++	if len(generated) != 1 || generated[0] != "cine-domain" {
++		t.Fatalf("expected only Go repo cine-domain indexed, got %v", generated)
++	}
++
++	// Extract cine-scip.tar.xz with tar -xf (exact command used by spannercg-omni-boot-gemvm.sh).
++	extractDir := filepath.Join(tmp, "extracted")
++	if err := os.MkdirAll(extractDir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	cmd := exec.Command("tar", "-xf", scipOut, "-C", extractDir)
++	if out, err := cmd.CombinedOutput(); err != nil {
++		t.Fatalf("tar -xf %s failed: %v\n%s", scipOut, err, string(out))
++	}
++
++	gotSCIP, err := os.ReadFile(filepath.Join(extractDir, "cine-domain.scip"))
++	if err != nil {
++		t.Fatalf("missing cine-domain.scip in extracted tar.xz: %v", err)
++	}
++	if !bytes.Equal(gotSCIP, fakeSCIPData) {
++		t.Fatalf("extracted cine-domain.scip bytes mismatch")
++	}
++
++	rawManifest, err := os.ReadFile(filepath.Join(extractDir, "scip_manifest.json"))
++	if err != nil {
++		t.Fatalf("missing scip_manifest.json: %v", err)
++	}
++	var sm SCIPManifest
++	if err := json.Unmarshal(rawManifest, &sm); err != nil {
++		t.Fatalf("unmarshal scip_manifest.json: %v", err)
++	}
++	if len(sm.Repos) != 1 || sm.Repos[0].Name != "cine-domain" || sm.Repos[0].SCIPFile != "cine-domain.scip" {
++		t.Fatalf("unexpected scip_manifest.json: %+v", sm)
++	}
++
++	// Now verify MaxArchiveBytes fails cleanly on oversized SCIP archive.
++	_, err = Pack(context.Background(), PackOptions{
++		ReposRoot:       reposRoot,
++		Repos:           []string{"cine-domain"},
++		OutputPath:      filepath.Join(tmp, "ws2.tar.gz"),
++		SCIPOutputPath:  filepath.Join(tmp, "oversize.tar.xz"),
++		MaxArchiveBytes: 256, // workspace tar.gz > 256 too, so test with tiny SCIP-specific check below
++		NoFetch:         true,
++		SCIPGenerator: func(_ context.Context, _, _, outSCIP string) error {
++			return os.WriteFile(outSCIP, fakeSCIPData, 0o644)
++		},
++	})
++	if !errors.Is(err, ErrArchiveTooLarge) {
++		t.Fatalf("expected ErrArchiveTooLarge on oversize limit, got %v", err)
++	}
++}
