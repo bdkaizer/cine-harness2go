@@ -149,6 +149,9 @@ type mockCurator struct {
 }
 
 func (m *mockCurator) Call(_ context.Context, req proposer.CallRequest) (proposer.Reply, error) {
+	if req.Harvest != "context/harness" {
+		return proposer.Reply{OK: false, Error: "unexpected harvest path: " + req.Harvest}, nil
+	}
 	ws, err := m.editFn(req.ContextDir)
 	if err != nil {
 		return proposer.Reply{OK: false, Error: err.Error()}, err
@@ -189,15 +192,16 @@ func TestStageCuratorModeAndValidationGate(t *testing.T) {
 				return "", err
 			}
 			// Copy out because stageCurator defers removing ctxDir.
+			// Proposer Harvest="context/harness" returns the harvested harness root directly.
 			outWS := filepath.Join(tmp, "curator-out")
-			if err := os.MkdirAll(filepath.Join(outWS, "harness"), 0o755); err != nil {
+			if err := os.MkdirAll(outWS, 0o755); err != nil {
 				return "", err
 			}
 			tr, _, err := tree.ReadTree(surf, hDir)
 			if err != nil {
 				return "", err
 			}
-			if err := tree.WriteTree(surf, tr, filepath.Join(outWS, "harness"), false); err != nil {
+			if err := tree.WriteTree(surf, tr, outWS, false); err != nil {
 				return "", err
 			}
 			return outWS, nil

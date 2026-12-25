@@ -7,6 +7,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -130,7 +133,7 @@ func main() {
 		}
 	}
 
-	fmt.Println("=== changed-pkg race test & diff-scoped coverage ===")
+	fmt.Println("=== changed-pkg race test & diff-scoped coverage (changed pkgs only; not full ./...) ===")
 	if len(pkgs) == 0 {
 		fmt.Println("(no modified/untracked go files)")
 	} else {
@@ -313,6 +316,7 @@ func printCoverageSummary(
 	var touchedZero int
 	var untouchedZero int
 	var totalLine string
+	emptyFuncCache := make(map[string]map[int]bool)
 	for _, rawLine := range bytes.Split(out, []byte("\n")) {
 		line := strings.TrimSpace(string(rawLine))
 		if line == "" {
@@ -344,6 +348,9 @@ func printCoverageSummary(
 		rel = filepath.ToSlash(filepath.Clean(rel))
 		if _, ok := modNonTestGo[rel]; ok {
 			if pct == "0.0%" {
+				if isEmptyFuncAt(rel, lineNum, emptyFuncCache) {
+					continue
+				}
 				line += "  [UNCOVERED]"
 				if fields[1] != "main" {
 					if isTouchedLine(rel, lineNum, lineNum+5, untrackedSet, diffLines) {
@@ -468,15 +475,36 @@ func printUncoveredRanges(
 	}
 	touchedMerged := mergeBlocks(touchedMissed)
 	untouchedMerged := mergeBlocks(untouchedMissed)
+	var multiStmt []coverBlock
+	for _, r := range touchedMerged {
+		if r.stmts >= 3 {
+			multiStmt = append(multiStmt, r)
+		}
+	}
+	sort.Slice(multiStmt, func(i, j int) bool {
+		if multiStmt[i].stmts != multiStmt[j].stmts {
+			return multiStmt[i].stmts > multiStmt[j].stmts
+		}
+		if multiStmt[i].file != multiStmt[j].file {
+			return multiStmt[i].file < multiStmt[j].file
+		}
+		return multiStmt[i].startLine < multiStmt[j].startLine
+	})
+	if len(multiStmt) == 0 {
+		fmt.Println("Multi-statement (>=3 stmts) uncovered DIFF-CHANGED ranges: 0")
+	} else {
+		fmt.Printf("Multi-statement (>=3 stmts) uncovered DIFF-CHANGED ranges (%d):\n", len(multiStmt))
+		printRanges(multiStmt, 25, true)
+	}
 	if len(touchedMerged) == 0 {
 		fmt.Println("Uncovered DIFF-CHANGED lines: 0")
 	} else {
 		fmt.Printf("Uncovered DIFF-CHANGED lines (%d ranges):\n", len(touchedMerged))
-		printRanges(touchedMerged, 50)
+		printRanges(touchedMerged, 50, true)
 	}
 	if len(untouchedMerged) > 0 {
 		fmt.Printf("Pre-existing untouched uncovered ranges in modified files: %d (showing up to 10):\n", len(untouchedMerged))
-		printRanges(untouchedMerged, 10)
+		printRanges(untouchedMerged, 10, false)
 	}
 }
 
@@ -507,25 +535,100 @@ func mergeBlocks(missed []*coverBlock) []coverBlock {
 	return merged
 }
 
-func printRanges(merged []coverBlock, maxRanges int) {
+func printRanges(merged []coverBlock, maxRanges int, showSnippet bool) {
 	limit := len(merged)
 	if limit > maxRanges {
 		limit = maxRanges
+	}
+	var fileLines map[string][]string
+	if showSnippet {
+		fileLines = make(map[string][]string)
 	}
 	for _, r := range merged[:limit] {
 		unit := "stmts"
 		if r.stmts == 1 {
 			unit = "stmt"
 		}
+		snip := ""
+		if showSnippet {
+			if s := snippetForRange(fileLines, r.file, r.startLine, r.endLine); s != "" {
+				snip = "  | " + s
+			}
+		}
 		if r.startLine == r.endLine {
-			fmt.Printf("  - %s:%d (%d %s)\n", r.file, r.startLine, r.stmts, unit)
+			fmt.Printf("  - %s:%d (%d %s)%s\n", r.file, r.startLine, r.stmts, unit, snip)
 		} else {
-			fmt.Printf("  - %s:%d-%d (%d %s)\n", r.file, r.startLine, r.endLine, r.stmts, unit)
+			fmt.Printf("  - %s:%d-%d (%d %s)%s\n", r.file, r.startLine, r.endLine, r.stmts, unit, snip)
 		}
 	}
 	if len(merged) > maxRanges {
 		fmt.Printf("  - ... (+%d more ranges)\n", len(merged)-maxRanges)
 	}
+}
+
+func snippetForRange(cache map[string][]string, file string, startLine, endLine int) string {
+	lines, ok := cache[file]
+	if !ok {
+		data, err := os.ReadFile(filepath.FromSlash(file))
+		if err != nil {
+			cache[file] = nil
+			return ""
+		}
+		lines = strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+		cache[file] = lines
+	}
+	if len(lines) == 0 || startLine < 1 || startLine > len(lines) {
+		return ""
+	}
+	body := ""
+	for ln := startLine; ln <= endLine && ln <= len(lines); ln++ {
+		t := strings.TrimSpace(lines[ln-1])
+		if t == "" || t == "{" || t == "}" || strings.HasPrefix(t, "//") {
+			continue
+		}
+		body = t
+		break
+	}
+	if startLine > 1 && !strings.HasSuffix(body, "{") && !strings.HasPrefix(body, "if ") &&
+		!strings.HasPrefix(body, "case ") && !strings.HasPrefix(body, "default:") && !strings.HasPrefix(body, "else") {
+		prev := strings.TrimSpace(lines[startLine-2])
+		if strings.HasSuffix(prev, "{") || strings.HasSuffix(prev, ":") {
+			if body == "" {
+				body = prev
+			} else {
+				body = prev + " " + body
+			}
+		}
+	}
+	if body == "" {
+		body = strings.TrimSpace(lines[startLine-1])
+	}
+	body = strings.Join(strings.Fields(body), " ")
+	runes := []rune(body)
+	if len(runes) > 96 {
+		body = string(runes[:93]) + "..."
+	}
+	return body
+}
+
+func isEmptyFuncAt(filePath string, lineNum int, cache map[string]map[int]bool) bool {
+	m, ok := cache[filePath]
+	if !ok {
+		m = make(map[int]bool)
+		cache[filePath] = m
+		fset := token.NewFileSet()
+		if f, err := parser.ParseFile(fset, filepath.FromSlash(filePath), nil, 0); err == nil {
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil || len(fn.Body.List) != 0 {
+					continue
+				}
+				m[fset.Position(fn.Pos()).Line] = true
+				m[fset.Position(fn.Name.Pos()).Line] = true
+			}
+		}
+	}
+	return m[lineNum]
 }
 
 func isTouchedLine(file string, startLine, endLine int, untrackedSet map[string]bool, diffLines map[string]map[int]bool) bool {

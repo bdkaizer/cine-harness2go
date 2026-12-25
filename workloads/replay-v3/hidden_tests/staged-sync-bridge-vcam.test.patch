@@ -1,0 +1,1085 @@
+diff --git a/cmd/staged/sync_bridge_test.go b/cmd/staged/sync_bridge_test.go
+new file mode 100644
+index 0000000..71827ff
+--- /dev/null
++++ b/cmd/staged/sync_bridge_test.go
+@@ -0,0 +1,264 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/transport/rigd"
++	"github.com/bdkaizer/staged/internal/transport/vcam"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++func TestParseConfigSyncAndParallelBridgeValidation(t *testing.T) {
++	t.Parallel()
++
++	validJSON := []byte(`{
++		"parallel_bridge_url": "http://127.0.0.1:9090/v1/parallel-sync",
++		"sync": {
++			"frame_rate": {"num": 30000, "den": 1001},
++			"drop_frame": true,
++			"speed_ratio": {
++				"capture_fps": {"num": 60, "den": 1},
++				"playback_fps": {"num": 24, "den": 1}
++			},
++			"audio_sample_rate_hz": 48000
++		},
++		"units": [
++			{"unit_id": 1, "name": "A-Cam", "url": "http://127.0.0.1:11581"}
++		]
++	}`)
++	cfg, err := ParseConfig(validJSON)
++	if err != nil {
++		t.Fatalf("ParseConfig valid: %v", err)
++	}
++	if cfg.Sync == nil || !cfg.Sync.DropFrame || cfg.Sync.AudioSampleRateHz != 48000 {
++		t.Fatalf("cfg.Sync = %+v", cfg.Sync)
++	}
++	if cfg.ParallelBridgeURL != "http://127.0.0.1:9090/v1/parallel-sync" {
++		t.Fatalf("ParallelBridgeURL = %q", cfg.ParallelBridgeURL)
++	}
++
++	invalidCases := []struct {
++		name    string
++		raw     string
++		wantErr error
++	}{
++		{
++			name:    "invalid sync frame_rate",
++			raw:     `{"sync":{"frame_rate":{"num":0,"den":1}},"units":[{"unit_id":1,"url":"http://127.0.0.1:11581"}]}`,
++			wantErr: cine.ErrInvalidFrameRate,
++		},
++		{
++			name:    "unsupported drop_frame on 24fps",
++			raw:     `{"sync":{"frame_rate":{"num":24,"den":1},"drop_frame":true},"units":[{"unit_id":1,"url":"http://127.0.0.1:11581"}]}`,
++			wantErr: cine.ErrUnsupportedDropFrame,
++		},
++		{
++			name:    "invalid parallel_bridge_url scheme",
++			raw:     `{"parallel_bridge_url":"ftp://127.0.0.1:9090/vcam","units":[{"unit_id":1,"url":"http://127.0.0.1:11581"}]}`,
++			wantErr: vcam.ErrInvalidEndpointURL,
++		},
++		{
++			name:    "parallel_bridge_url with query",
++			raw:     `{"parallel_bridge_url":"http://127.0.0.1:9090/vcam?secret=1","units":[{"unit_id":1,"url":"http://127.0.0.1:11581"}]}`,
++			wantErr: vcam.ErrInvalidEndpointURL,
++		},
++	}
++	for _, tc := range invalidCases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			if _, err := ParseConfig([]byte(tc.raw)); !errors.Is(err, tc.wantErr) {
++				t.Fatalf("ParseConfig(%s) = %v, want %v", tc.name, err, tc.wantErr)
++			}
++		})
++	}
++}
++
++func TestRunWithConfigWiresClockSyncAndParallelBridge(t *testing.T) {
++	t.Parallel()
++
++	edge := newMockEdgeService(t, rigd.CapabilitiesResponse{
++		Service:         "mock-edge",
++		RigName:         "A-Cam",
++		Configured:      true,
++		ProtocolVersion: rigd.ProtocolVersion,
++		SlotID:          "cam_a",
++		MountKind:       unit.MountMotorizedExternal,
++		Capabilities: rigd.CapabilitySet{
++			SteerableMount: true,
++			CaptureControl: true,
++			OpticsControl:  true,
++		},
++	}, false)
++	defer edge.srv.Close()
++
++	var (
++		mu             sync.Mutex
++		bridgePayloads []unit.ParallelSyncPayload
++	)
++	bridgeDone := make(chan struct{}, 1)
++	vcamReceiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var p unit.ParallelSyncPayload
++		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
++			http.Error(w, err.Error(), http.StatusBadRequest)
++			return
++		}
++		mu.Lock()
++		bridgePayloads = append(bridgePayloads, p)
++		mu.Unlock()
++		w.WriteHeader(http.StatusOK)
++		select {
++		case bridgeDone <- struct{}{}:
++		default:
++		}
++	}))
++	defer vcamReceiver.Close()
++
++	dir := t.TempDir()
++	scene := cine.Scene{
++		ID:   "scene_e2e_bridge",
++		Name: "E2E Hybrid",
++		Ensemble: cine.Ensemble{
++			Slots: []cine.CameraSlot{{ID: "cam_a", Label: "Hero A", SteerableRequired: true}},
++		},
++		ParallelPairs: []cine.ParallelPair{
++			{
++				LiveShotSpec: cine.ShotSpec{
++					ID:                "live_a",
++					Name:              "Live A",
++					Role:              cine.RoleHeroFollow,
++					SlotID:            "cam_a",
++					EquivalentFocalMM: 35,
++					Keyframes: []cine.Keyframe{
++						{ID: 1, Name: "Match", Attitude: cine.Attitude{Pan: 150, Tilt: -10}},
++					},
++				},
++				AnimShotSpec: cine.ShotSpec{
++					ID:                "anim_a",
++					Name:              "Anim A",
++					Role:              cine.RoleHeroFollow,
++					EquivalentFocalMM: 35,
++				},
++			},
++		},
++	}
++	sceneBytes, err := json.Marshal(scene)
++	if err != nil {
++		t.Fatalf("Marshal scene: %v", err)
++	}
++	scenePath := filepath.Join(dir, "scene.json")
++	if err := os.WriteFile(scenePath, sceneBytes, 0o600); err != nil {
++		t.Fatalf("WriteFile scene: %v", err)
++	}
++
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("net.Listen: %v", err)
++	}
++
++	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		_ = ln.Close()
++		t.Fatalf("net.Listen(http probe): %v", err)
++	}
++	httpAddr := probeLn.Addr().String()
++	_ = probeLn.Close()
++
++	cfg := Config{
++		Listen:            ln.Addr().String(),
++		HTTPListen:        httpAddr,
++		ScenePath:         scenePath,
++		ParallelBridgeURL: vcamReceiver.URL + "/v1/parallel-sync",
++		Sync: &SyncConfig{
++			FrameRate:         cine.FrameRate24,
++			AudioSampleRateHz: 48000,
++		},
++		ShutdownMode: ShutdownNone,
++		Units: []UnitConfig{
++			{UnitID: 1, Name: "A-Cam", SlotID: "cam_a", URL: edge.srv.URL},
++		},
++	}
++
++	ctx, cancel := context.WithCancel(context.Background())
++	var out syncBuffer
++	errCh := make(chan error, 1)
++	go func() {
++		errCh <- runWithConfig(ctx, cfg, ln, &out)
++	}()
++
++	// Wait for HTTP panel to come up.
++	client := &http.Client{Timeout: 2 * time.Second}
++	stateURL := "http://" + httpAddr + "/api/panel"
++	deadline := time.Now().Add(3 * time.Second)
++	var ready bool
++	for time.Now().Before(deadline) {
++		resp, err := client.Get(stateURL)
++		if err == nil {
++			_ = resp.Body.Close()
++			if resp.StatusCode == http.StatusOK {
++				ready = true
++				break
++			}
++		}
++		time.Sleep(25 * time.Millisecond)
++	}
++	if !ready {
++		cancel()
++		t.Fatalf("HTTP panel did not become ready; logs:\n%s", out.String())
++	}
++
++	// Trigger ParallelPair sync via HTTP panel API.
++	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://"+httpAddr+"/api/parallel-pairs/0/sync", strings.NewReader(`{}`))
++	if err != nil {
++		cancel()
++		t.Fatalf("NewRequest: %v", err)
++	}
++	req.Header.Set("Content-Type", "application/json")
++	resp, err := client.Do(req)
++	if err != nil {
++		cancel()
++		t.Fatalf("POST parallel-pairs sync: %v", err)
++	}
++	_ = resp.Body.Close()
++	if resp.StatusCode != http.StatusOK {
++		cancel()
++		t.Fatalf("POST parallel-pairs sync status = %d, want 200", resp.StatusCode)
++	}
++
++	select {
++	case <-bridgeDone:
++	case <-time.After(2 * time.Second):
++		cancel()
++		t.Fatal("timed out waiting for outbound vcam bridge delivery")
++	}
++
++	cancel()
++	if err := <-errCh; err != nil {
++		t.Fatalf("runWithConfig exit error: %v", err)
++	}
++
++	mu.Lock()
++	defer mu.Unlock()
++	if len(bridgePayloads) != 1 {
++		t.Fatalf("bridgePayloads len = %d, want 1", len(bridgePayloads))
++	}
++	p := bridgePayloads[0]
++	if p.SceneID != "scene_e2e_bridge" || p.LiveUnitID != 1 || p.LiveAttitude.Pan != 150 {
++		t.Fatalf("payload = %+v", p)
++	}
++	if p.SyncRef == nil || p.SyncRef.Timecode == nil || p.SyncRef.AudioSample == nil || p.SyncRef.AudioSample.SampleRateHz != 48000 {
++		t.Fatalf("payload.SyncRef = %+v, want ClockSyncProvider Timecode + 48kHz AudioSample", p.SyncRef)
++	}
++}
+diff --git a/internal/surface/native/surface_bridge_test.go b/internal/surface/native/surface_bridge_test.go
+new file mode 100644
+index 0000000..2f76dce
+--- /dev/null
++++ b/internal/surface/native/surface_bridge_test.go
+@@ -0,0 +1,151 @@
++package native_test
++
++import (
++	"context"
++	"errors"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/surface/native"
++	"github.com/bdkaizer/staged/internal/transport/sim"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++type stubParallelBridge struct {
++	mu       sync.Mutex
++	payloads []unit.ParallelSyncPayload
++	err      error
++}
++
++func (b *stubParallelBridge) PublishParallelSync(_ context.Context, payload unit.ParallelSyncPayload) error {
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	b.payloads = append(b.payloads, payload.Clone())
++	return b.err
++}
++
++func TestNativeSurfaceSpotsCurrentSyncAndParallelBridge(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	if _, err := sim.NewDefaultStage(d); err != nil {
++		t.Fatalf("NewDefaultStage: %v", err)
++	}
++	syncProv, err := unit.NewClockSyncProvider(unit.ClockSyncConfig{
++		FrameRate: cine.FrameRate24,
++		NowFn:     func() time.Time { return time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC) },
++	})
++	if err != nil {
++		t.Fatalf("NewClockSyncProvider: %v", err)
++	}
++	orch, err := unit.NewOrchestrator(d, syncProv)
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++
++	ensemble := cine.Ensemble{
++		Slots: []cine.CameraSlot{{ID: "cam_a", Label: "Hero A", SteerableRequired: true}},
++	}
++	if err := d.Registry().BindEnsemble(ensemble, map[cine.SlotID]unit.UnitID{"cam_a": 1}); err != nil {
++		t.Fatalf("BindEnsemble: %v", err)
++	}
++
++	scene := cine.Scene{
++		ID:       "scene_bridge",
++		Name:     "Bridge Stage",
++		Ensemble: ensemble,
++		Spots: []cine.StageSpot{
++			{ID: "spot_1", Label: "Center Mark", Position: cine.StageCoordMM{XMM: 100, YMM: -200, ZMM: 1200}},
++		},
++		ParallelPairs: []cine.ParallelPair{
++			{
++				LiveShotSpec: cine.ShotSpec{
++					ID:                "live_hero",
++					Name:              "Live Hero",
++					Role:              cine.RoleHeroFollow,
++					SlotID:            "cam_a",
++					EquivalentFocalMM: 50,
++					Keyframes: []cine.Keyframe{
++						{ID: 1, Name: "Hero Match", Attitude: cine.Attitude{Pan: 220, Tilt: -30}},
++					},
++				},
++				AnimShotSpec: cine.ShotSpec{
++					ID:                "anim_hero",
++					Name:              "Anim Hero",
++					Role:              cine.RoleHeroFollow,
++					EquivalentFocalMM: 50,
++				},
++			},
++		},
++	}
++	if err := orch.LoadScene(scene); err != nil {
++		t.Fatalf("LoadScene: %v", err)
++	}
++
++	surf, err := native.NewSurface(d, orch)
++	if err != nil {
++		t.Fatalf("NewSurface: %v", err)
++	}
++
++	snap := surf.Snapshot()
++	if len(snap.Spots) != 1 || snap.Spots[0].ID != "spot_1" {
++		t.Fatalf("Snapshot.Spots = %+v, want spot_1", snap.Spots)
++	}
++	if snap.CurrentSync == nil || snap.CurrentSync.Timecode == nil || snap.CurrentSync.Timecode.Hours != 15 {
++		t.Fatalf("Snapshot.CurrentSync = %+v, want 15:00:00:00", snap.CurrentSync)
++	}
++
++	bridge := &stubParallelBridge{}
++	surf.SetParallelBridge(bridge)
++
++	evCh, unsub := d.Events().Subscribe(8)
++	defer unsub()
++
++	if err := surf.SyncParallelPair(context.Background(), 0, unit.ZoomPowerLens); err != nil {
++		t.Fatalf("SyncParallelPair: %v", err)
++	}
++
++	bridge.mu.Lock()
++	gotCount := len(bridge.payloads)
++	var gotPayload unit.ParallelSyncPayload
++	if gotCount > 0 {
++		gotPayload = bridge.payloads[0]
++	}
++	bridge.mu.Unlock()
++
++	if gotCount != 1 {
++		t.Fatalf("bridge received %d payloads, want 1", gotCount)
++	}
++	if gotPayload.SceneID != "scene_bridge" || gotPayload.LiveUnitID != 1 || gotPayload.LiveAttitude.Pan != 220 {
++		t.Fatalf("bridge payload = %+v", gotPayload)
++	}
++	if gotPayload.SyncRef == nil || gotPayload.SyncRef.Timecode == nil {
++		t.Fatalf("bridge payload SyncRef = %+v, want populated Timecode", gotPayload.SyncRef)
++	}
++
++	var sawSynced bool
++	timeout := time.After(time.Second)
++	for !sawSynced {
++		select {
++		case ev := <-evCh:
++			if synced, ok := ev.(unit.ParallelPairSyncedEvent); ok {
++				sawSynced = true
++				if synced.Payload.SceneID != "scene_bridge" || synced.Payload.LiveUnitID != 1 {
++					t.Fatalf("ParallelPairSyncedEvent payload = %+v", synced.Payload)
++				}
++			}
++		case <-timeout:
++			t.Fatal("timed out waiting for ParallelPairSyncedEvent")
++		}
++	}
++
++	// Verify bridge error propagation.
++	wantErr := errors.New("receiver offline")
++	surf.SetParallelBridge(&stubParallelBridge{err: wantErr})
++	if err := surf.SyncParallelPair(context.Background(), 0, unit.ZoomPowerLens); !errors.Is(err, wantErr) {
++		t.Fatalf("SyncParallelPair error = %v, want %v", err, wantErr)
++	}
++}
+diff --git a/internal/transport/vcam/bridge_test.go b/internal/transport/vcam/bridge_test.go
+new file mode 100644
+index 0000000..3d7eaaf
+--- /dev/null
++++ b/internal/transport/vcam/bridge_test.go
+@@ -0,0 +1,267 @@
++package vcam_test
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/transport/vcam"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++func sampleParallelPayload() unit.ParallelSyncPayload {
++	return unit.ParallelSyncPayload{
++		SceneID:    "scene_hybrid",
++		PairIndex:  0,
++		LiveUnitID: 1,
++		LiveSlotID: "cam_a",
++		LiveAttitude: cine.Attitude{
++			Pan:  180,
++			Tilt: -25,
++			Roll: 0,
++		},
++		EquivalentFocalMM: 50,
++		Pair: cine.ParallelPair{
++			LiveShotSpec: cine.ShotSpec{
++				ID:     "live_hero",
++				Name:   "Live Hero",
++				Role:   cine.RoleHeroFollow,
++				SlotID: "cam_a",
++			},
++			AnimShotSpec: cine.ShotSpec{
++				ID:   "anim_hero",
++				Name: "Anim Hero",
++				Role: cine.RoleHeroFollow,
++			},
++		},
++		SyncRef: &cine.SyncReference{
++			Opaque:    "utc:2026-12-16T12:00:00Z",
++			WallClock: "2026-12-16T12:00:00Z",
++		},
++	}
++}
++
++func TestNewHTTPBridgeURLValidation(t *testing.T) {
++	t.Parallel()
++
++	invalid := []string{
++		"",
++		"ftp://example.com/vcam",
++		"http://user:pass@127.0.0.1:9000/vcam",
++		"http://127.0.0.1:9000/vcam?token=leak",
++		"http://127.0.0.1:9000/vcam#frag",
++		"/relative/path",
++	}
++	for _, raw := range invalid {
++		if _, err := vcam.NewHTTPBridge(raw); !errors.Is(err, vcam.ErrInvalidEndpointURL) {
++			t.Fatalf("NewHTTPBridge(%q) = %v, want %v", raw, err, vcam.ErrInvalidEndpointURL)
++		}
++	}
++}
++
++func TestHTTPBridgePublishParallelSyncContract(t *testing.T) {
++	t.Parallel()
++
++	t.Run("200 OK with bearer token and canonical JSON", func(t *testing.T) {
++		t.Parallel()
++		var (
++			gotAuth string
++			gotCT   string
++			gotBody unit.ParallelSyncPayload
++		)
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			gotAuth = r.Header.Get("Authorization")
++			gotCT = r.Header.Get("Content-Type")
++			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
++				http.Error(w, err.Error(), http.StatusBadRequest)
++				return
++			}
++			w.WriteHeader(http.StatusAccepted)
++		}))
++		defer srv.Close()
++
++		bridge, err := vcam.NewHTTPBridge(
++			srv.URL+"/v1/parallel-sync",
++			vcam.WithHTTPClient(srv.Client()),
++			vcam.WithBearerToken("secret-token"),
++			vcam.WithTimeout(2*time.Second),
++		)
++		if err != nil {
++			t.Fatalf("NewHTTPBridge: %v", err)
++		}
++		if bridge.EndpointURL() != srv.URL+"/v1/parallel-sync" {
++			t.Fatalf("EndpointURL = %q", bridge.EndpointURL())
++		}
++
++		payload := sampleParallelPayload()
++		if err := bridge.PublishParallelSync(context.Background(), payload); err != nil {
++			t.Fatalf("PublishParallelSync: %v", err)
++		}
++		if gotAuth != "Bearer secret-token" || gotCT != "application/json" {
++			t.Fatalf("headers auth=%q ct=%q", gotAuth, gotCT)
++		}
++		if gotBody.SceneID != payload.SceneID || gotBody.LiveUnitID != 1 || gotBody.LiveAttitude.Pan != 180 {
++			t.Fatalf("decoded payload = %+v", gotBody)
++		}
++		if gotBody.SyncRef == nil || gotBody.SyncRef.WallClock != "2026-12-16T12:00:00Z" {
++			t.Fatalf("decoded SyncRef = %+v", gotBody.SyncRef)
++		}
++	})
++
++	t.Run("non-2xx returns ErrBridgeHTTPStatus", func(t *testing.T) {
++		t.Parallel()
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++			http.Error(w, "unavailable", http.StatusServiceUnavailable)
++		}))
++		defer srv.Close()
++
++		bridge, err := vcam.NewHTTPBridge(srv.URL, vcam.WithHTTPClient(srv.Client()))
++		if err != nil {
++			t.Fatalf("NewHTTPBridge: %v", err)
++		}
++		if err := bridge.PublishParallelSync(context.Background(), sampleParallelPayload()); !errors.Is(err, vcam.ErrBridgeHTTPStatus) {
++			t.Fatalf("PublishParallelSync = %v, want %v", err, vcam.ErrBridgeHTTPStatus)
++		}
++	})
++
++	t.Run("refuses redirects without leaking bearer token", func(t *testing.T) {
++		t.Parallel()
++		redirected := false
++		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++			redirected = true
++			w.WriteHeader(http.StatusOK)
++		}))
++		defer target.Close()
++
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
++		}))
++		defer srv.Close()
++
++		bridge, err := vcam.NewHTTPBridge(srv.URL, vcam.WithHTTPClient(srv.Client()), vcam.WithBearerToken("secret"))
++		if err != nil {
++			t.Fatalf("NewHTTPBridge: %v", err)
++		}
++		if err := bridge.PublishParallelSync(context.Background(), sampleParallelPayload()); !errors.Is(err, vcam.ErrBridgeHTTPStatus) {
++			t.Fatalf("PublishParallelSync redirect = %v, want %v", err, vcam.ErrBridgeHTTPStatus)
++		}
++		if redirected {
++			t.Fatal("bridge followed HTTP redirect")
++		}
++	})
++
++	t.Run("honors per-request timeout", func(t *testing.T) {
++		t.Parallel()
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			select {
++			case <-r.Context().Done():
++			case <-time.After(500 * time.Millisecond):
++			}
++			w.WriteHeader(http.StatusOK)
++		}))
++		defer srv.Close()
++
++		bridge, err := vcam.NewHTTPBridge(srv.URL, vcam.WithHTTPClient(srv.Client()), vcam.WithTimeout(40*time.Millisecond))
++		if err != nil {
++			t.Fatalf("NewHTTPBridge: %v", err)
++		}
++		if err := bridge.PublishParallelSync(context.Background(), sampleParallelPayload()); err == nil {
++			t.Fatal("expected timeout error")
++		}
++	})
++}
++
++func TestHTTPBridgeRunForwardsEventsAndHandlesErrors(t *testing.T) {
++	t.Parallel()
++
++	var (
++		mu       sync.Mutex
++		received []unit.ParallelSyncPayload
++		failNext = true
++	)
++	doneCh := make(chan struct{}, 2)
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		mu.Lock()
++		shouldFail := failNext
++		failNext = false
++		mu.Unlock()
++		if shouldFail {
++			w.WriteHeader(http.StatusBadGateway)
++			return
++		}
++		var p unit.ParallelSyncPayload
++		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
++			w.WriteHeader(http.StatusBadRequest)
++			return
++		}
++		mu.Lock()
++		received = append(received, p)
++		mu.Unlock()
++		w.WriteHeader(http.StatusOK)
++		doneCh <- struct{}{}
++	}))
++	defer srv.Close()
++
++	bridge, err := vcam.NewHTTPBridge(srv.URL, vcam.WithHTTPClient(srv.Client()))
++	if err != nil {
++		t.Fatalf("NewHTTPBridge: %v", err)
++	}
++
++	bus := unit.NewEventBus()
++	ctx, cancel := context.WithCancel(context.Background())
++	errCh := make(chan error, 2)
++	runDone := make(chan struct{})
++	go func() {
++		defer close(runDone)
++		bridge.Run(ctx, bus, func(err error) {
++			errCh <- err
++		})
++	}()
++
++	// Publish until Run's subscription is active and triggers the initial 502 callback.
++	deadline := time.After(2 * time.Second)
++	ticker := time.NewTicker(10 * time.Millisecond)
++	defer ticker.Stop()
++WaitFirstErr:
++	for {
++		bus.Publish(unit.ParallelPairSyncedEvent{Payload: sampleParallelPayload()})
++		select {
++		case err := <-errCh:
++			if !errors.Is(err, vcam.ErrBridgeHTTPStatus) {
++				t.Fatalf("onErr = %v, want %v", err, vcam.ErrBridgeHTTPStatus)
++			}
++			break WaitFirstErr
++		case <-ticker.C:
++		case <-deadline:
++			t.Fatal("timed out waiting for error callback")
++		}
++	}
++
++	// Second publish succeeds.
++	bus.Publish(unit.ParallelPairSyncedEvent{Payload: sampleParallelPayload()})
++	select {
++	case <-doneCh:
++	case <-time.After(time.Second):
++		t.Fatal("timed out waiting for second delivery")
++	}
++
++	cancel()
++	select {
++	case <-runDone:
++	case <-time.After(time.Second):
++		t.Fatal("Run did not exit on context cancel")
++	}
++
++	mu.Lock()
++	defer mu.Unlock()
++	if len(received) != 1 || received[0].SceneID != "scene_hybrid" {
++		t.Fatalf("received = %+v", received)
++	}
++}
+diff --git a/internal/unit/sync_trajectories_test.go b/internal/unit/sync_trajectories_test.go
+new file mode 100644
+index 0000000..280c4cd
+--- /dev/null
++++ b/internal/unit/sync_trajectories_test.go
+@@ -0,0 +1,379 @@
++package unit_test
++
++import (
++	"context"
++	"errors"
++	"math"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/transport/sim"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++func TestUTCSyncProviderPopulatesWallClockAndOpaque(t *testing.T) {
++	t.Parallel()
++
++	fixed := time.Date(2026, 12, 16, 14, 30, 45, 123_456_789, time.FixedZone("EST", -5*3600))
++	prov := unit.NewUTCSyncProvider(func() time.Time { return fixed })
++
++	ref, err := prov.CurrentSyncRef(context.Background())
++	if err != nil {
++		t.Fatalf("CurrentSyncRef: %v", err)
++	}
++	wantTS := fixed.UTC().Format(time.RFC3339Nano)
++	if ref.WallClock != wantTS {
++		t.Fatalf("WallClock = %q, want %q", ref.WallClock, wantTS)
++	}
++	if ref.Opaque != "utc:"+wantTS {
++		t.Fatalf("Opaque = %q, want %q", ref.Opaque, "utc:"+wantTS)
++	}
++	if err := ref.Validate(); err != nil {
++		t.Fatalf("ref.Validate(): %v", err)
++	}
++}
++
++func TestClockSyncProviderValidationAndGeneration(t *testing.T) {
++	t.Parallel()
++
++	t.Run("invalid configs", func(t *testing.T) {
++		t.Parallel()
++		cases := []struct {
++			name    string
++			cfg     unit.ClockSyncConfig
++			wantErr error
++		}{
++			{
++				name:    "zero frame rate",
++				cfg:     unit.ClockSyncConfig{},
++				wantErr: cine.ErrInvalidFrameRate,
++			},
++			{
++				name: "drop frame on 24fps",
++				cfg: unit.ClockSyncConfig{
++					FrameRate: cine.FrameRate24,
++					DropFrame: true,
++				},
++				wantErr: cine.ErrUnsupportedDropFrame,
++			},
++			{
++				name: "invalid speed ratio",
++				cfg: unit.ClockSyncConfig{
++					FrameRate:  cine.FrameRate24,
++					SpeedRatio: &cine.SpeedRatio{CaptureFPS: cine.FrameRate{}, PlaybackFPS: cine.FrameRate24},
++				},
++				wantErr: cine.ErrInvalidFrameRate,
++			},
++		}
++		for _, tc := range cases {
++			t.Run(tc.name, func(t *testing.T) {
++				t.Parallel()
++				if _, err := unit.NewClockSyncProvider(tc.cfg); !errors.Is(err, tc.wantErr) {
++					t.Fatalf("NewClockSyncProvider(%s) = %v, want %v", tc.name, err, tc.wantErr)
++				}
++			})
++		}
++	})
++
++	t.Run("non-drop 23.976 with speed ratio and audio clock", func(t *testing.T) {
++		t.Parallel()
++		fixed := time.Date(2026, 12, 16, 1, 2, 3, 500_000_000, time.UTC)
++		sr := &cine.SpeedRatio{CaptureFPS: cine.FrameRate60, PlaybackFPS: cine.FrameRate24}
++		prov, err := unit.NewClockSyncProvider(unit.ClockSyncConfig{
++			FrameRate:         cine.FrameRate23976,
++			SpeedRatio:        sr,
++			AudioSampleRateHz: 48000,
++			NowFn:             func() time.Time { return fixed },
++		})
++		if err != nil {
++			t.Fatalf("NewClockSyncProvider: %v", err)
++		}
++		// Mutate caller SpeedRatio to confirm defensive copy.
++		sr.CaptureFPS = cine.FrameRate24
++
++		ref, err := prov.CurrentSyncRef(context.Background())
++		if err != nil {
++			t.Fatalf("CurrentSyncRef: %v", err)
++		}
++		if err := ref.Validate(); err != nil {
++			t.Fatalf("ref.Validate(): %v", err)
++		}
++		if ref.Timecode == nil {
++			t.Fatal("Timecode is nil")
++		}
++		if ref.Timecode.Hours != 1 || ref.Timecode.Minutes != 2 || ref.Timecode.Seconds != 3 || ref.Timecode.Frames != 12 {
++			t.Fatalf("Timecode = %+v, want 01:02:03:12", ref.Timecode)
++		}
++		if ref.SpeedRatio == nil || ref.SpeedRatio.CaptureFPS != cine.FrameRate60 {
++			t.Fatalf("SpeedRatio = %+v, want CaptureFPS 60", ref.SpeedRatio)
++		}
++		wantSamples := uint64(3723)*48000 + 24000
++		if ref.AudioSample == nil || ref.AudioSample.SampleRateHz != 48000 || ref.AudioSample.SampleCount != wantSamples {
++			t.Fatalf("AudioSample = %+v, want %d @ 48000Hz", ref.AudioSample, wantSamples)
++		}
++	})
++
++	t.Run("drop-frame minute boundaries at 29.97 and 59.94", func(t *testing.T) {
++		t.Parallel()
++		cases := []struct {
++			name       string
++			rate       cine.FrameRate
++			minute     int
++			ns         int
++			wantFrames uint8
++		}{
++			{"29.97 minute 01 skips 00..01", cine.FrameRate2997, 1, 0, 2},
++			{"29.97 minute 10 keeps 00", cine.FrameRate2997, 10, 0, 0},
++			{"59.94 minute 01 skips 00..03", cine.FrameRate5994, 1, 0, 4},
++			{"59.94 minute 20 keeps 00", cine.FrameRate5994, 20, 0, 0},
++		}
++		for _, tc := range cases {
++			t.Run(tc.name, func(t *testing.T) {
++				t.Parallel()
++				fixed := time.Date(2026, 12, 16, 12, tc.minute, 0, tc.ns, time.UTC)
++				prov, err := unit.NewClockSyncProvider(unit.ClockSyncConfig{
++					FrameRate: tc.rate,
++					DropFrame: true,
++					NowFn:     func() time.Time { return fixed },
++				})
++				if err != nil {
++					t.Fatalf("NewClockSyncProvider: %v", err)
++				}
++				ref, err := prov.CurrentSyncRef(context.Background())
++				if err != nil {
++					t.Fatalf("CurrentSyncRef: %v", err)
++				}
++				if err := ref.Validate(); err != nil {
++					t.Fatalf("ref.Validate(): %v", err)
++				}
++				if !ref.Timecode.DropFrame || ref.Timecode.Frames != tc.wantFrames {
++					t.Fatalf("Timecode = %+v, want DropFrame=true Frames=%d", ref.Timecode, tc.wantFrames)
++				}
++			})
++		}
++	})
++}
++
++type badSyncProvider struct {
++	ref *cine.SyncReference
++}
++
++func (b badSyncProvider) CurrentSyncRef(_ context.Context) (*cine.SyncReference, error) {
++	return b.ref, nil
++}
++
++func TestOrchestratorStartTakeRejectsInvalidSyncRefAndRollsBack(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	if _, err := sim.NewDefaultStage(d); err != nil {
++		t.Fatalf("NewDefaultStage: %v", err)
++	}
++	orch, err := unit.NewOrchestrator(d, badSyncProvider{
++		ref: &cine.SyncReference{
++			WallClock: "not-a-timestamp",
++		},
++	})
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++	if err := orch.LoadScene(cine.Scene{ID: "scene_bad_sync", Name: "Bad Sync"}); err != nil {
++		t.Fatalf("LoadScene: %v", err)
++	}
++
++	if _, err := orch.StartTake(context.Background(), "", "bad_sync_take"); err == nil {
++		t.Fatal("StartTake succeeded with invalid SyncReference, want error")
++	}
++	if _, active := orch.ActiveTake(); active {
++		t.Fatal("ActiveTake is still active after invalid SyncReference rollback")
++	}
++	if tel, ok := d.Registry().Telemetry(1); ok && tel.CaptureState != unit.CaptureStandby {
++		t.Fatalf("Unit 1 capture state after rollback = %v, want standby", tel.CaptureState)
++	}
++}
++
++func TestInterpolatePanSweepAndStageCoordAndSampleTransition(t *testing.T) {
++	t.Parallel()
++
++	from := cine.Attitude{Pan: 1700, Tilt: -100, Roll: 50}
++	sweep := cine.PanSweep{DeltaDeciDeg: 4000} // +400 deg unwrapped clockwise
++
++	mid, err := unit.InterpolatePanSweep(from, sweep, cine.EasingLinear, 0.5)
++	if err != nil {
++		t.Fatalf("InterpolatePanSweep(0.5): %v", err)
++	}
++	// 1700 + 2000 = 3700 -> wraps to +100 deci-deg; Tilt/Roll unchanged.
++	if mid.Pan != 100 || mid.Tilt != -100 || mid.Roll != 50 {
++		t.Fatalf("mid = %+v, want Pan=100 Tilt=-100 Roll=50", mid)
++	}
++	if _, err := unit.InterpolatePanSweep(from, cine.PanSweep{DeltaDeciDeg: cine.MaxPanSweep + 1}, cine.EasingLinear, 0.5); !errors.Is(err, cine.ErrPanSweepOutOfRange) {
++		t.Fatalf("out-of-range PanSweep err = %v, want %v", err, cine.ErrPanSweepOutOfRange)
++	}
++	if _, err := unit.InterpolatePanSweep(from, sweep, cine.EasingLinear, math.NaN()); !errors.Is(err, unit.ErrInvalidProgress) {
++		t.Fatalf("NaN progress err = %v, want %v", err, unit.ErrInvalidProgress)
++	}
++
++	a := cine.StageCoordMM{XMM: -1000, YMM: 2000, ZMM: 500}
++	b := cine.StageCoordMM{XMM: 3000, YMM: -2000, ZMM: 1500}
++	coord, err := unit.InterpolateStageCoord(a, b, cine.EasingLinear, 0.5)
++	if err != nil {
++		t.Fatalf("InterpolateStageCoord: %v", err)
++	}
++	if coord != (cine.StageCoordMM{XMM: 1000, YMM: 0, ZMM: 1000}) {
++		t.Fatalf("coord = %+v, want {1000, 0, 1000}", coord)
++	}
++
++	mc := unit.NewMotionChoreographer(nil)
++	to := cine.Attitude{Pan: 0, Tilt: 100, Roll: -50}
++	spec := cine.TransitionSpec{
++		DurationMS: 2000,
++		Curve:      cine.EasingLinear,
++		PanSweep:   &cine.PanSweep{DeltaDeciDeg: 4000},
++	}
++	sampleMid, done, err := mc.SampleTransition(from, to, spec, 1000*time.Millisecond)
++	if err != nil || done {
++		t.Fatalf("SampleTransition(1s) = (%+v, %v, %v), want done=false err=nil", sampleMid, done, err)
++	}
++	if sampleMid.Pan != 100 || sampleMid.Tilt != 0 || sampleMid.Roll != 0 {
++		t.Fatalf("sampleMid = %+v, want Pan=100 Tilt=0 Roll=0", sampleMid)
++	}
++
++	sampleEnd, done, err := mc.SampleTransition(from, to, spec, 2000*time.Millisecond)
++	if err != nil || !done {
++		t.Fatalf("SampleTransition(2s) = (%+v, %v, %v), want done=true err=nil", sampleEnd, done, err)
++	}
++	wantEndPan := spec.PanSweep.TargetPan(from.Pan)
++	if sampleEnd.Pan != wantEndPan || sampleEnd.Tilt != 100 || sampleEnd.Roll != -50 {
++		t.Fatalf("sampleEnd = %+v, want Pan=%d Tilt=100 Roll=-50", sampleEnd, wantEndPan)
++	}
++
++	zeroSpec := cine.TransitionSpec{DurationMS: 0, PanSweep: &cine.PanSweep{DeltaDeciDeg: -3600}}
++	zeroEnd, done, err := mc.SampleTransition(from, to, zeroSpec, 0)
++	if err != nil || !done || zeroEnd.Pan != from.Pan {
++		t.Fatalf("SampleTransition(0ms) = (%+v, %v, %v)", zeroEnd, done, err)
++	}
++}
++
++func TestOrchestratorTriggerCueRigMoveAndDeepCloneIsolation(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	if _, err := sim.NewDefaultStage(d); err != nil {
++		t.Fatalf("NewDefaultStage: %v", err)
++	}
++	prov, err := unit.NewClockSyncProvider(unit.ClockSyncConfig{
++		FrameRate: cine.FrameRate24,
++		NowFn:     func() time.Time { return time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) },
++	})
++	if err != nil {
++		t.Fatalf("NewClockSyncProvider: %v", err)
++	}
++	orch, err := unit.NewOrchestrator(d, prov)
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++
++	syncRef, err := orch.CurrentSyncRef(context.Background())
++	if err != nil || syncRef == nil || syncRef.Timecode == nil {
++		t.Fatalf("CurrentSyncRef = (%+v, %v)", syncRef, err)
++	}
++
++	ensemble := cine.Ensemble{
++		Slots: []cine.CameraSlot{{ID: "cam_a", Label: "Hero A", SteerableRequired: true}},
++	}
++	if err := d.Registry().BindEnsemble(ensemble, map[cine.SlotID]unit.UnitID{"cam_a": 1}); err != nil {
++		t.Fatalf("BindEnsemble: %v", err)
++	}
++
++	scene := cine.Scene{
++		ID:       "scene_spots",
++		Name:     "Stage Floor Spots",
++		Ensemble: ensemble,
++		Spots: []cine.StageSpot{
++			{ID: "spot_a", Label: "Mark A", Position: cine.StageCoordMM{XMM: 0, YMM: 0, ZMM: 1200}},
++			{ID: "spot_b", Label: "Mark B", Position: cine.StageCoordMM{XMM: 2500, YMM: -500, ZMM: 1400}},
++		},
++	}
++	if err := orch.LoadScene(scene); err != nil {
++		t.Fatalf("LoadScene: %v", err)
++	}
++	// Mutate caller Spots slice to verify defensive cloning.
++	scene.Spots[0].Position.XMM = 99999
++
++	sweep := &cine.PanSweep{DeltaDeciDeg: 1800}
++	move := &cine.RigMove{
++		FromSpot:   "spot_a",
++		ToSpot:     "spot_b",
++		Transition: cine.TransitionSpec{DurationMS: 3000, Curve: cine.EasingInOut},
++		PanSweep:   sweep,
++	}
++	plan := cine.ShotPlan{
++		SceneID: "scene_spots",
++		Name:    "Dolly Cue Plan",
++		Shots: []cine.ShotSpec{
++			{
++				ID:     "shot_a",
++				Name:   "Hero Dolly",
++				Role:   cine.RoleHeroFollow,
++				SlotID: "cam_a",
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "End Mark", Attitude: cine.Attitude{Pan: 900, Tilt: -50}},
++				},
++			},
++		},
++		Cues: []cine.Cue{
++			{
++				ID:         "cue_dolly",
++				Name:       "Dolly A to B",
++				ShotID:     "shot_a",
++				KeyframeID: 1,
++				Transition: cine.TransitionSpec{DurationMS: 3000, Curve: cine.EasingInOut, PanSweep: sweep},
++				RigMove:    move,
++			},
++		},
++	}
++	if err := orch.LoadShotPlan(plan); err != nil {
++		t.Fatalf("LoadShotPlan: %v", err)
++	}
++	// Mutate caller pointers to verify LoadShotPlan deep cloning.
++	sweep.DeltaDeciDeg = 9999
++	move.ToSpot = "spot_a"
++
++	evCh, unsub := d.Events().Subscribe(8)
++	defer unsub()
++
++	res, err := orch.TriggerCue(context.Background(), "cue_dolly", unit.ZoomPowerLens)
++	if err != nil {
++		t.Fatalf("TriggerCue: %v", err)
++	}
++	if res.RigMove == nil || res.RigMove.FromSpot != "spot_a" || res.RigMove.ToSpot != "spot_b" {
++		t.Fatalf("res.RigMove = %+v, want spot_a -> spot_b", res.RigMove)
++	}
++	wantDisp := cine.StageCoordMM{XMM: 2500, YMM: -500, ZMM: 200}
++	if res.SpotDisplacement == nil || *res.SpotDisplacement != wantDisp {
++		t.Fatalf("res.SpotDisplacement = %+v, want %+v", res.SpotDisplacement, wantDisp)
++	}
++
++	var gotEvent unit.CueTriggeredEvent
++	timeout := time.After(time.Second)
++	for {
++		select {
++		case ev := <-evCh:
++			if cueEv, ok := ev.(unit.CueTriggeredEvent); ok {
++				gotEvent = cueEv
++				goto verified
++			}
++		case <-timeout:
++			t.Fatal("timed out waiting for CueTriggeredEvent")
++		}
++	}
++verified:
++	if gotEvent.RigMove == nil || gotEvent.RigMove.ToSpot != "spot_b" {
++		t.Fatalf("event.RigMove = %+v", gotEvent.RigMove)
++	}
++	if gotEvent.SpotDisplacement == nil || *gotEvent.SpotDisplacement != wantDisp {
++		t.Fatalf("event.SpotDisplacement = %+v, want %+v", gotEvent.SpotDisplacement, wantDisp)
++	}
++}

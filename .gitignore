@@ -16,7 +16,7 @@ __pycache__/
 /charness2go
 /spec/quint/traces/
 /spec/lean/.lake/
-/workloads/*-v2/bundles/*.bundle
+/workloads/*-v*/bundles/*.bundle
 
 # Checkouts, runtimes and data downloaded by harness2-setup.
 /dependencies/*

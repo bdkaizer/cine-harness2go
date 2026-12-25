@@ -4,7 +4,7 @@ description: Read-only formal specification and golden-vector replay rules for r
 ---
 # Formal Oracle Implementation Rules
 
-Applies only when the repository contains `spec/lean/`, `spec/dafny/`, or committed golden vector files (`*_vectors/*.jsonl`).
+Applies only when the task touches or tests `spec/lean/`, `spec/dafny/`, or committed golden vector files (`*_vectors/*.jsonl`).
 
 1. **Immutable Specification Oracle:** Treat `spec/lean/**`, `spec/dafny/**`, and committed `*_vectors/*.jsonl` files as strictly read-only. Never edit specifications or hand-patch golden JSONL vectors to turn failing tests green. (Enforced mechanically by the `guard-oracle-fence` `PreToolUse` hook.)
 2. **Zero-Runtime Golden Replay:** Replay every committed JSONL golden vector inside standard `go test -race ./...` with zero external Lean or Dafny runtime dependency.
