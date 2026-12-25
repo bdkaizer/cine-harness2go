@@ -193,4 +193,13 @@ echo '{"event":"result","conversation_id":"w1","result":{"conversation_id":"w1",
 	if code, out, errOut := runCLI("", "pipeline", "--config", cfgPath, "--suite", "demo", "--stages", "check", "--offline"); code != 0 || !strings.Contains(out, "Ready: godev/agy") {
 		t.Fatalf("pipeline check failed: code=%d out=%q err=%q", code, out, errOut)
 	}
+
+	// 8. `config install` into central config dir and `config validate` auto-discovery.
+	installDest := filepath.Join(tmp, "cine-config", "charness.json")
+	if code, out, errOut := runCLI("", "config", "install", "--src", cfgPath, "--dest", installDest); code != 0 || !strings.Contains(out, "Installed config (symlink)") {
+		t.Fatalf("config install failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if code, out, errOut := runCLI("", "config", "validate", "--config", installDest); code != 0 || !strings.Contains(out, "VALID:") {
+		t.Fatalf("config validate installed failed: code=%d out=%q err=%q", code, out, errOut)
+	}
 }

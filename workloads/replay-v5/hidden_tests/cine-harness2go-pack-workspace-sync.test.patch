@@ -1,0 +1,55 @@
+diff --git a/internal/bench/godev/cinetools_test.go b/internal/bench/godev/cinetools_test.go
+index 0fdb93d..8dc143c 100644
+--- a/internal/bench/godev/cinetools_test.go
++++ b/internal/bench/godev/cinetools_test.go
+@@ -254,3 +254,50 @@ echo '{"event":"result","conversation_id":"ct1","result":{"conversation_id":"ct1
+ 		}
+ 	}
+ }
++
++func TestRunGemPackScipOutAndRunGraphSync(t *testing.T) {
++	t.Parallel()
++
++	tmp := t.TempDir()
++	fakePack := filepath.Join(tmp, "gem-pack")
++	fakeSync := filepath.Join(tmp, "cine-graph-sync")
++	stub := "#!/bin/sh\nprintf '%s\\n' \"$*\"\n"
++	if err := os.WriteFile(fakePack, []byte(stub), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(fakeSync, []byte(stub), 0o755); err != nil {
++		t.Fatal(err)
++	}
++
++	ctx := context.Background()
++	packOut, err := godev.RunGemPack(ctx, godev.GemPackOptions{
++		Bin:         fakePack,
++		ReposRoot:   "/tmp/cine",
++		OutPath:     "/tmp/cine-workspace.tar.gz",
++		ScipOutPath: "/tmp/cine-scip.tar.xz",
++		ReposList:   "cine-domain,cine-fx",
++		NoFetch:     true,
++	})
++	if err != nil {
++		t.Fatalf("RunGemPack: %v", err)
++	}
++	wantPack := "--repos /tmp/cine --out /tmp/cine-workspace.tar.gz --scip-out /tmp/cine-scip.tar.xz --repos-list cine-domain,cine-fx --no-fetch"
++	if packOut != wantPack {
++		t.Fatalf("RunGemPack args = %q, want %q", packOut, wantPack)
++	}
++
++	syncOut, err := godev.RunGraphSync(ctx, godev.GraphSyncOptions{
++		Bin:       fakeSync,
++		ReposRoot: "/tmp/cine",
++		ScipTar:   "/tmp/cine-scip.tar.xz",
++		ReposList: "cine-domain,cine-fx",
++		GraphDir:  "/tmp/cine-graph-all",
++	})
++	if err != nil {
++		t.Fatalf("RunGraphSync: %v", err)
++	}
++	wantSync := "--repos-dir /tmp/cine --scip-tar /tmp/cine-scip.tar.xz --repos cine-domain,cine-fx --graph-dir /tmp/cine-graph-all"
++	if syncOut != wantSync {
++		t.Fatalf("RunGraphSync args = %q, want %q", syncOut, wantSync)
++	}
++}

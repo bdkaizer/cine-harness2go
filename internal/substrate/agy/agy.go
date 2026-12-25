@@ -67,6 +67,7 @@ type Options struct {
 	EnforceModelMatch bool
 	KeepSessions      bool
 	SpannerCG         SpannerCGOptions
+	Gopls             GoplsOptions
 	Launcher          substrate.Launcher
 	Sem               *syncx.Weighted
 	OnSession         func(ctx context.Context) error
@@ -570,7 +571,7 @@ func (s *Substrate) runRolloutAttempt(
 	if err := InstallGlobalToolFence(isolatedHome, fenceOpts); err != nil {
 		return RolloutResult{RunDir: rs.RunDir, Error: err.Error()}
 	}
-	if err := InstallSpannerCGMCP(isolatedHome, s.opts.SpannerCG); err != nil {
+	if err := InstallRolloutMCPs(isolatedHome, s.opts.SpannerCG, s.opts.Gopls, goCache, goModCache, goPath, rs.GoProxyOff); err != nil {
 		return RolloutResult{RunDir: rs.RunDir, Error: err.Error()}
 	}
 

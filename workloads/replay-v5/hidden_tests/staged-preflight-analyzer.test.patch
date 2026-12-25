@@ -1,0 +1,795 @@
+diff --git a/internal/preflight/preflight_test.go b/internal/preflight/preflight_test.go
+new file mode 100644
+index 0000000..3eb2631
+--- /dev/null
++++ b/internal/preflight/preflight_test.go
+@@ -0,0 +1,789 @@
++package preflight_test
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"strings"
++	"sync"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/preflight"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++type stubSteerable struct{}
++
++func (stubSteerable) JogAxes(context.Context, cine.AngularVelocity) error { return nil }
++func (stubSteerable) MoveToAttitude(context.Context, cine.Attitude, cine.TransitionSpec) error {
++	return nil
++}
++func (stubSteerable) Recenter(context.Context) error                            { return nil }
++func (stubSteerable) EmergencyHalt(context.Context) error                       { return nil }
++func (stubSteerable) ClearEmergencyHalt(context.Context) error                  { return nil }
++func (stubSteerable) SetFollowMode(context.Context, unit.FollowMode) error      { return nil }
++func (stubSteerable) SetMotorPower(context.Context, unit.MotorPowerState) error { return nil }
++func (stubSteerable) MotorPower(context.Context) (unit.MotorPowerState, error) {
++	return unit.MotorsAwake, nil
++}
++
++type stubCapture struct{}
++
++func (stubCapture) StartCapture(context.Context) error { return nil }
++func (stubCapture) StopCapture(context.Context) error  { return nil }
++func (stubCapture) CaptureState(context.Context) (unit.CaptureState, error) {
++	return unit.CaptureStandby, nil
++}
++
++type stubOptics struct{}
++
++func (stubOptics) PulseAutofocus(context.Context) error              { return nil }
++func (stubOptics) DriveFocus(context.Context, cine.Millimeter) error { return nil }
++func (stubOptics) DriveZoom(context.Context, unit.ZoomMechanism, cine.EquivalentFocalMM) error {
++	return nil
++}
++func (stubOptics) SelectLens(context.Context, string) error { return nil }
++
++type stubShading struct{}
++
++func (stubShading) SetISO(context.Context, uint32) error               { return nil }
++func (stubShading) SetShutter(context.Context, uint16) error           { return nil }
++func (stubShading) SetIris(context.Context, uint16) error              { return nil }
++func (stubShading) SetWhiteBalance(context.Context, cine.Kelvin) error { return nil }
++func (stubShading) TriggerCustomKey(context.Context, string) error     { return nil }
++
++func registerOnline(t *testing.T, reg *unit.Registry, u *unit.CameraUnit, power unit.MotorPowerState) {
++	t.Helper()
++	if err := reg.Register(u); err != nil {
++		t.Fatalf("Register(%d): %v", u.ID, err)
++	}
++	if err := reg.UpdateTelemetry(unit.Telemetry{
++		UnitID:     u.ID,
++		Online:     true,
++		MotorPower: power,
++		Tally:      unit.TallyStandby,
++	}); err != nil {
++		t.Fatalf("UpdateTelemetry(%d): %v", u.ID, err)
++	}
++}
++
++func baseScene() cine.Scene {
++	return cine.Scene{
++		ID:    "scene_main",
++		Name:  "Main Stage",
++		Space: cine.StageSpace{Name: "Stage A"},
++		Ensemble: cine.Ensemble{
++			Slots: []cine.CameraSlot{
++				{ID: "cam_a", Label: "Hero A", SteerableRequired: true},
++				{ID: "cam_b", Label: "Static B", SteerableRequired: false},
++			},
++		},
++		Spots: []cine.StageSpot{
++			{ID: "spot_1", Label: "Mark 1", Position: cine.StageCoordMM{XMM: 0, YMM: 0, ZMM: 0}},
++			{ID: "spot_2", Label: "Mark 2", Position: cine.StageCoordMM{XMM: 1000, YMM: 0, ZMM: 0}},
++		},
++	}
++}
++
++func basePlan() cine.ShotPlan {
++	return cine.ShotPlan{
++		SceneID: "scene_main",
++		Name:    "Act 1",
++		Shots: []cine.ShotSpec{
++			{
++				ID:     "shot_a",
++				Name:   "Hero Medium",
++				Role:   cine.RoleHeroFollow,
++				SlotID: "cam_a",
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "KF1"},
++				},
++			},
++		},
++		Cues: []cine.Cue{
++			{
++				ID:         "cue_1",
++				Name:       "Move Hero",
++				ShotID:     "shot_a",
++				KeyframeID: 1,
++				Mask:       cine.MaskAll,
++				RigMove: &cine.RigMove{
++					FromSpot: "spot_1",
++					ToSpot:   "spot_2",
++				},
++			},
++		},
++	}
++}
++
++func fullReadyRegistry(t *testing.T) *unit.Registry {
++	t.Helper()
++	reg := unit.NewRegistry()
++	registerOnline(t, reg, &unit.CameraUnit{
++		ID:             1,
++		Name:           "RS5 A",
++		MountKind:      unit.MountMotorizedExternal,
++		SteerableMount: stubSteerable{},
++		CaptureControl: stubCapture{},
++		OpticsControl:  stubOptics{},
++		ShadingControl: stubShading{},
++	}, unit.MotorsAwake)
++	registerOnline(t, reg, &unit.CameraUnit{
++		ID:             2,
++		Name:           "Action 5",
++		MountKind:      unit.MountManualHead,
++		CaptureControl: stubCapture{},
++	}, "")
++	if err := reg.BindSlot("cam_a", 1); err != nil {
++		t.Fatalf("BindSlot(cam_a): %v", err)
++	}
++	if err := reg.BindSlot("cam_b", 2); err != nil {
++		t.Fatalf("BindSlot(cam_b): %v", err)
++	}
++	return reg
++}
++
++func findCode(findings []preflight.Finding, code string) (preflight.Finding, bool) {
++	for _, f := range findings {
++		if f.Code == code {
++			return f, true
++		}
++	}
++	return preflight.Finding{}, false
++}
++
++func countCode(findings []preflight.Finding, code string) int {
++	n := 0
++	for _, f := range findings {
++		if f.Code == code {
++			n++
++		}
++	}
++	return n
++}
++
++func TestAnalyzeInputSentinels(t *testing.T) {
++	t.Parallel()
++
++	sc := baseScene()
++	if _, err := preflight.Analyze(&sc, nil, nil, preflight.Options{}); !errors.Is(err, preflight.ErrNilRegistry) {
++		t.Fatalf("Analyze(nil reg) = %v, want %v", err, preflight.ErrNilRegistry)
++	}
++	reg := unit.NewRegistry()
++	if _, err := preflight.Analyze(nil, nil, reg, preflight.Options{}); !errors.Is(err, preflight.ErrNoStageDocuments) {
++		t.Fatalf("Analyze(nil docs) = %v, want %v", err, preflight.ErrNoStageDocuments)
++	}
++}
++
++func TestAnalyzeHappyPathReady(t *testing.T) {
++	t.Parallel()
++
++	sc := baseScene()
++	pl := basePlan()
++	reg := fullReadyRegistry(t)
++
++	rep, err := preflight.Analyze(&sc, &pl, reg, preflight.Options{
++		RequireAllSlotsOnline:    true,
++		RequireCaptureUnits:      true,
++		AllowManualMountFallback: false,
++	})
++	if err != nil {
++		t.Fatalf("Analyze: %v", err)
++	}
++	if !rep.Ready || rep.ErrorCount != 0 || rep.WarningCount != 0 || rep.InfoCount != 0 {
++		t.Fatalf("unexpected report: %+v", rep)
++	}
++	if rep.SceneID != "scene_main" {
++		t.Fatalf("SceneID = %q, want scene_main", rep.SceneID)
++	}
++	if len(rep.Slots) != 2 || rep.Slots[0].SlotID != "cam_a" || rep.Slots[1].SlotID != "cam_b" {
++		t.Fatalf("Slots = %+v, want sorted [cam_a, cam_b]", rep.Slots)
++	}
++	if !rep.Slots[0].HasSteerable || !rep.Slots[0].HasCapture || !rep.Slots[0].HasOptics || !rep.Slots[0].HasShading {
++		t.Fatalf("cam_a capabilities = %+v, want all true", rep.Slots[0])
++	}
++	if rep.Slots[1].HasSteerable || !rep.Slots[1].HasCapture {
++		t.Fatalf("cam_b capabilities = %+v, want steerable=false capture=true", rep.Slots[1])
++	}
++}
++
++func TestAnalyzeDocumentValidationIsolation(t *testing.T) {
++	t.Parallel()
++
++	t.Run("invalid scene and invalid plan emit both codes", func(t *testing.T) {
++		t.Parallel()
++		reg := fullReadyRegistry(t)
++		badScene := cine.Scene{ID: "bad-id"} // invalid identifier
++		badPlan := cine.ShotPlan{SceneID: "bad-plan-id"}
++		rep, err := preflight.Analyze(&badScene, &badPlan, reg, preflight.Options{})
++		if err != nil {
++			t.Fatalf("Analyze: %v", err)
++		}
++		if rep.Ready {
++			t.Fatalf("expected not ready")
++		}
++		if _, ok := findCode(rep.Findings, preflight.CodeInvalidScene); !ok {
++			t.Fatalf("expected INVALID_SCENE, got %+v", rep.Findings)
++		}
++		if _, ok := findCode(rep.Findings, preflight.CodeInvalidShotPlan); !ok {
++			t.Fatalf("expected INVALID_SHOT_PLAN, got %+v", rep.Findings)
++		}
++	})
++
++	t.Run("invalid scene and valid plan emit only INVALID_SCENE", func(t *testing.T) {
++		t.Parallel()
++		reg := fullReadyRegistry(t)
++		badScene := baseScene()
++		badScene.Name = "   "
++		validPlan := basePlan()
++		rep, err := preflight.Analyze(&badScene, &validPlan, reg, preflight.Options{})
++		if err != nil {
++			t.Fatalf("Analyze: %v", err)
++		}
++		if countCode(rep.Findings, preflight.CodeInvalidScene) != 1 {
++			t.Fatalf("expected 1 INVALID_SCENE, got %+v", rep.Findings)
++		}
++		if countCode(rep.Findings, preflight.CodeInvalidShotPlan) != 0 {
++			t.Fatalf("expected 0 INVALID_SHOT_PLAN, got %+v", rep.Findings)
++		}
++	})
++
++	t.Run("valid scene and cross-document mismatch emit INVALID_SHOT_PLAN", func(t *testing.T) {
++		t.Parallel()
++		reg := fullReadyRegistry(t)
++		sc := baseScene()
++		pl := basePlan()
++		pl.SceneID = "other_scene"
++		rep, err := preflight.Analyze(&sc, &pl, reg, preflight.Options{})
++		if err != nil {
++			t.Fatalf("Analyze: %v", err)
++		}
++		if countCode(rep.Findings, preflight.CodeInvalidScene) != 0 {
++			t.Fatalf("expected 0 INVALID_SCENE, got %+v", rep.Findings)
++		}
++		if countCode(rep.Findings, preflight.CodeInvalidShotPlan) != 1 {
++			t.Fatalf("expected 1 INVALID_SHOT_PLAN, got %+v", rep.Findings)
++		}
++	})
++}
++
++func TestAnalyzeSlotTelemetryAndCapturePolicies(t *testing.T) {
++	t.Parallel()
++
++	t.Run("unbound slot and steerable mismatch", func(t *testing.T) {
++		t.Parallel()
++		sc := baseScene()
++		reg := unit.NewRegistry()
++		registerOnline(t, reg, &unit.CameraUnit{
++			ID:        2,
++			Name:      "Action 5",
++			MountKind: unit.MountManualHead,
++		}, "")
++		// Bind manual unit to steerable-required slot, leave cam_b unbound.
++		if err := reg.BindSlot("cam_a", 2); err != nil {
++			t.Fatalf("BindSlot: %v", err)
++		}
++
++		rep, err := preflight.Analyze(&sc, nil, reg, preflight.Options{RequireCaptureUnits: true})
++		if err != nil {
++			t.Fatalf("Analyze: %v", err)
++		}
++		if rep.Ready {
++			t.Fatalf("expected not ready")
++		}
++		if f, ok := findCode(rep.Findings, preflight.CodeUnboundSlot); !ok || f.SlotID != "cam_b" || f.Severity != preflight.SeverityError {
++			t.Fatalf("missing/invalid UNBOUND_SLOT: %+v", rep.Findings)
++		}
++		if f, ok := findCode(rep.Findings, preflight.CodeSlotSteerableMismatch); !ok || f.SlotID != "cam_a" || f.UnitID != 2 {
++			t.Fatalf("missing/invalid SLOT_STEERABLE_MISMATCH: %+v", rep.Findings)
++		}
++		if _, ok := findCode(rep.Findings, preflight.CodeMissingCaptureControl); !ok {
++			t.Fatalf("missing MISSING_CAPTURE_CONTROL: %+v", rep.Findings)
++		}
++	})
++
++	t.Run("offline and missing telemetry severity toggle", func(t *testing.T) {
++		t.Parallel()
++		sc := baseScene()
++		reg := unit.NewRegistry()
++		if err := reg.Register(&unit.CameraUnit{
++			ID:             1,
++			Name:           "RS5 A",
++			MountKind:      unit.MountMotorizedExternal,
++			SteerableMount: stubSteerable{},
++		}); err != nil {
++			t.Fatalf("Register(1): %v", err)
++		}
++		// Unit 1 has NO telemetry; unit 2 has Online: false.
++		if err := reg.Register(&unit.CameraUnit{
++			ID:        2,
++			Name:      "Action 5",
++			MountKind: unit.MountManualHead,
++		}); err != nil {
++			t.Fatalf("Register(2): %v", err)
++		}
++		if err := reg.UpdateTelemetry(unit.Telemetry{UnitID: 2, Online: false}); err != nil {
++			t.Fatalf("UpdateTelemetry(2): %v", err)
++		}
++		if err := reg.BindSlot("cam_a", 1); err != nil {
++			t.Fatalf("BindSlot(cam_a): %v", err)
++		}
++		if err := reg.BindSlot("cam_b", 2); err != nil {
++			t.Fatalf("BindSlot(cam_b): %v", err)
++		}
++
++		warnRep, err := preflight.Analyze(&sc, nil, reg, preflight.Options{RequireAllSlotsOnline: false})
++		if err != nil {
++			t.Fatalf("Analyze(warn): %v", err)
++		}
++		if !warnRep.Ready || warnRep.WarningCount != 2 {
++			t.Fatalf("expected ready with 2 warnings, got %+v", warnRep)
++		}
++
++		errRep, err := preflight.Analyze(&sc, nil, reg, preflight.Options{RequireAllSlotsOnline: true})
++		if err != nil {
++			t.Fatalf("Analyze(err): %v", err)
++		}
++		if errRep.Ready || errRep.ErrorCount != 2 {
++			t.Fatalf("expected not ready with 2 errors, got %+v", errRep)
++		}
++	})
++
++	t.Run("emergency halt and locked motors only on steerable", func(t *testing.T) {
++		t.Parallel()
++		sc := baseScene()
++		sc.Ensemble.Slots = append(sc.Ensemble.Slots, cine.CameraSlot{ID: "cam_c", Label: "Unlocked"})
++		reg := fullReadyRegistry(t)
++		registerOnline(t, reg, &unit.CameraUnit{
++			ID:             3,
++			Name:           "RS5 C",
++			MountKind:      unit.MountMotorizedExternal,
++			SteerableMount: stubSteerable{},
++		}, unit.MotorsAsleepUnlocked)
++		if err := reg.BindSlot("cam_c", 3); err != nil {
++			t.Fatalf("BindSlot(cam_c): %v", err)
++		}
++		if err := reg.UpdateTelemetry(unit.Telemetry{
++			UnitID:          1,
++			Online:          true,
++			EmergencyHalted: true,
++			MotorPower:      unit.MotorsAsleepLocked,
++		}); err != nil {
++			t.Fatalf("UpdateTelemetry(1): %v", err)
++		}
++		if err := reg.UpdateTelemetry(unit.Telemetry{
++			UnitID:     2,
++			Online:     true,
++			MotorPower: unit.MotorsAsleepLocked, // manual mount should NOT trigger UNIT_MOTORS_LOCKED
++		}); err != nil {
++			t.Fatalf("UpdateTelemetry(2): %v", err)
++		}
++
++		rep, err := preflight.Analyze(&sc, nil, reg, preflight.Options{})
++		if err != nil {
++			t.Fatalf("Analyze: %v", err)
++		}
++		if rep.Ready {
++			t.Fatalf("expected not ready due to E-Stop")
++		}
++		if f, ok := findCode(rep.Findings, preflight.CodeUnitEmergencyHalted); !ok || f.UnitID != 1 || f.Severity != preflight.SeverityError {
++			t.Fatalf("missing/invalid UNIT_EMERGENCY_HALTED: %+v", rep.Findings)
++		}
++		if countCode(rep.Findings, preflight.CodeUnitMotorsLocked) != 1 {
++			t.Fatalf("expected exactly 1 UNIT_MOTORS_LOCKED (unit 1 only), got %+v", rep.Findings)
++		}
++	})
++
++	t.Run("plan-only RequireCaptureUnits checks registry bindings", func(t *testing.T) {
++		t.Parallel()
++		pl := basePlan()
++		emptyReg := unit.NewRegistry()
++		repEmpty, err := preflight.Analyze(nil, &pl, emptyReg, preflight.Options{RequireCaptureUnits: true})
++		if err != nil {
++			t.Fatalf("Analyze(empty): %v", err)
++		}
++		if _, ok := findCode(repEmpty.Findings, preflight.CodeMissingCaptureControl); !ok {
++			t.Fatalf("expected MISSING_CAPTURE_CONTROL in plan-only empty reg, got %+v", repEmpty.Findings)
++		}
++		if repEmpty.SceneID != "scene_main" {
++			t.Fatalf("expected plan SceneID fallback, got %q", repEmpty.SceneID)
++		}
++
++		readyReg := fullReadyRegistry(t)
++		if err := readyReg.BindSlot("cam_dup", 1); err != nil {
++			t.Fatalf("BindSlot(cam_dup): %v", err)
++		}
++		repReady, err := preflight.Analyze(nil, &pl, readyReg, preflight.Options{RequireCaptureUnits: true})
++		if err != nil {
++			t.Fatalf("Analyze(ready): %v", err)
++		}
++		if _, ok := findCode(repReady.Findings, preflight.CodeMissingCaptureControl); ok {
++			t.Fatalf("unexpected MISSING_CAPTURE_CONTROL when capture unit bound: %+v", repReady.Findings)
++		}
++		if !repReady.Ready {
++			t.Fatalf("expected plan-only ready, got %+v", repReady)
++		}
++	})
++}
++
++func TestAnalyzeCuesMasksSpotsAndParallelPairs(t *testing.T) {
++	t.Parallel()
++
++	t.Run("manual mount fallback allow vs disallow and selective masks", func(t *testing.T) {
++		t.Parallel()
++		sc := baseScene()
++		pl := cine.ShotPlan{
++			SceneID: "scene_main",
++			Shots: []cine.ShotSpec{
++				{ID: "shot_m", Name: "Manual", Role: cine.RoleMasterWide, SlotID: "cam_b", Keyframes: []cine.Keyframe{{ID: 1}}},
++			},
++			Cues: []cine.Cue{
++				{ID: "cue_all", Name: "All", ShotID: "shot_m", KeyframeID: 1, Mask: 0}, // defaults to MaskAll
++				{ID: "cue_zoom", Name: "ZoomOnly", ShotID: "shot_m", KeyframeID: 1, Mask: cine.MaskZoom},
++				{ID: "cue_exp", Name: "ExpOnly", ShotID: "shot_m", KeyframeID: 1, Mask: cine.MaskExposure},
++			},
++		}
++		reg := fullReadyRegistry(t)
++
++		disallow, err := preflight.Analyze(&sc, &pl, reg, preflight.Options{AllowManualMountFallback: false})
++		if err != nil {
++			t.Fatalf("Analyze(disallow): %v", err)
++		}
++		if f, ok := findCode(disallow.Findings, preflight.CodeManualMountFallback); !ok || f.Severity != preflight.SeverityError || f.CueID != "cue_all" {
++			t.Fatalf("expected MANUAL_MOUNT_FALLBACK error on cue_all only, got %+v", disallow.Findings)
++		}
++		if countCode(disallow.Findings, preflight.CodeManualMountFallback) != 1 {
++			t.Fatalf("expected 1 MANUAL_MOUNT_FALLBACK, got %+v", disallow.Findings)
++		}
++		if countCode(disallow.Findings, preflight.CodeMissingOpticsControl) != 2 {
++			t.Fatalf("expected 2 MISSING_OPTICS_CONTROL (cue_all, cue_zoom), got %+v", disallow.Findings)
++		}
++		if countCode(disallow.Findings, preflight.CodeMissingShadingControl) != 2 {
++			t.Fatalf("expected 2 MISSING_SHADING_CONTROL (cue_all, cue_exp), got %+v", disallow.Findings)
++		}
++
++		allow, err := preflight.Analyze(&sc, &pl, reg, preflight.Options{AllowManualMountFallback: true})
++		if err != nil {
++			t.Fatalf("Analyze(allow): %v", err)
++		}
++		if f, ok := findCode(allow.Findings, preflight.CodeManualMountFallback); !ok || f.Severity != preflight.SeverityInfo || !strings.Contains(f.Message, "ManualFramingPrompt") {
++			t.Fatalf("expected MANUAL_MOUNT_FALLBACK info with ManualFramingPrompt, got %+v", allow.Findings)
++		}
++	})
++
++	t.Run("missing keyframe, missing spots without shot_id, and plan-to-scene fallback", func(t *testing.T) {
++		t.Parallel()
++		sc := baseScene()
++		sc.Shots = []cine.ShotSpec{
++			{ID: "shot_a", Name: "Scene Hero", Role: cine.RoleHeroFollow, SlotID: "cam_a", Keyframes: []cine.Keyframe{{ID: 2}}},
++		}
++		pl := cine.ShotPlan{
++			SceneID: "scene_main",
++			Shots: []cine.ShotSpec{
++				{ID: "shot_a", Name: "Plan Hero", Role: cine.RoleHeroFollow, SlotID: "cam_a", Keyframes: []cine.Keyframe{{ID: 1}}},
++			},
++			Cues: []cine.Cue{
++				{ID: "cue_fallback", Name: "FallbackKF", ShotID: "shot_a", KeyframeID: 2},
++				{ID: "cue_missing_kf", Name: "MissingKF", ShotID: "shot_a", KeyframeID: 99},
++				{ID: "cue_spots", Name: "BadSpots", RigMove: &cine.RigMove{FromSpot: "no_from", ToSpot: "no_to"}},
++			},
++		}
++		reg := fullReadyRegistry(t)
++
++		rep, err := preflight.Analyze(&sc, &pl, reg, preflight.Options{})
++		if err != nil {
++			t.Fatalf("Analyze: %v", err)
++		}
++		if f, ok := findCode(rep.Findings, preflight.CodeMissingKeyframe); !ok || f.CueID != "cue_missing_kf" {
++			t.Fatalf("expected MISSING_KEYFRAME on cue_missing_kf only, got %+v", rep.Findings)
++		}
++		if countCode(rep.Findings, preflight.CodeMissingKeyframe) != 1 {
++			t.Fatalf("expected 1 MISSING_KEYFRAME (cue_fallback should resolve from scene), got %+v", rep.Findings)
++		}
++		if countCode(rep.Findings, preflight.CodeMissingSpot) != 2 {
++			t.Fatalf("expected 2 MISSING_SPOT, got %+v", rep.Findings)
++		}
++	})
++
++	t.Run("empty SlotID uses FocusTarget and scene cues run when plan is nil", func(t *testing.T) {
++		t.Parallel()
++		sc := baseScene()
++		sc.Shots = []cine.ShotSpec{
++			{ID: "shot_focus", Name: "FocusShot", Role: cine.RoleHeroFollow, Keyframes: []cine.Keyframe{{ID: 1}}},
++		}
++		sc.Cues = []cine.Cue{
++			{ID: "cue_focus", Name: "FocusCue", ShotID: "shot_focus", KeyframeID: 1, Mask: cine.MaskZoom},
++		}
++		reg := fullReadyRegistry(t)
++		if _, err := reg.SetFocusTarget(2); err != nil {
++			t.Fatalf("SetFocusTarget: %v", err)
++		}
++		rep, err := preflight.Analyze(&sc, nil, reg, preflight.Options{})
++		if err != nil {
++			t.Fatalf("Analyze: %v", err)
++		}
++		if f, ok := findCode(rep.Findings, preflight.CodeMissingOpticsControl); !ok || f.UnitID != 2 || f.CueID != "cue_focus" {
++			t.Fatalf("expected MISSING_OPTICS_CONTROL on FocusTarget unit 2, got %+v", rep.Findings)
++		}
++
++		// When FocusTarget is unset (0) and shot.SlotID is empty, cue resolves to no unit without error.
++		noFocusReg := unit.NewRegistry()
++		repNoFocus, err := preflight.Analyze(&sc, nil, noFocusReg, preflight.Options{})
++		if err != nil {
++			t.Fatalf("Analyze(no focus): %v", err)
++		}
++		if _, ok := findCode(repNoFocus.Findings, preflight.CodeMissingOpticsControl); ok {
++			t.Fatalf("unexpected MISSING_OPTICS_CONTROL when no FocusTarget is set: %+v", repNoFocus.Findings)
++		}
++	})
++
++	t.Run("parallel pair checks bound, unbound, and empty slot", func(t *testing.T) {
++		t.Parallel()
++		sc := baseScene()
++		sc.Ensemble.Slots = append(sc.Ensemble.Slots, cine.CameraSlot{ID: "cam_p", Label: "Parallel"})
++		sc.ParallelPairs = []cine.ParallelPair{
++			{LiveShotSpec: cine.ShotSpec{ID: "live_bound", Role: cine.RoleMasterWide, SlotID: "cam_a"}, AnimShotSpec: cine.ShotSpec{ID: "anim_1", Role: cine.RoleMasterWide}},
++			{LiveShotSpec: cine.ShotSpec{ID: "live_unbound", Role: cine.RoleMasterWide, SlotID: "cam_p"}, AnimShotSpec: cine.ShotSpec{ID: "anim_2", Role: cine.RoleMasterWide}},
++			{LiveShotSpec: cine.ShotSpec{ID: "live_empty", Role: cine.RoleMasterWide}, AnimShotSpec: cine.ShotSpec{ID: "anim_3", Role: cine.RoleMasterWide}},
++		}
++		reg := fullReadyRegistry(t)
++		rep, err := preflight.Analyze(&sc, nil, reg, preflight.Options{})
++		if err != nil {
++			t.Fatalf("Analyze: %v", err)
++		}
++		if countCode(rep.Findings, preflight.CodeMissingParallelSlot) != 1 {
++			t.Fatalf("expected 1 MISSING_PARALLEL_SLOT, got %+v", rep.Findings)
++		}
++		if f, ok := findCode(rep.Findings, preflight.CodeMissingParallelSlot); !ok || f.SlotID != "cam_p" || f.ShotID != "live_unbound" || f.Severity != preflight.SeverityWarning {
++			t.Fatalf("unexpected MISSING_PARALLEL_SLOT: %+v", f)
++		}
++	})
++}
++
++func TestAnalyzeDeterminismNonMutationAndRace(t *testing.T) {
++	t.Parallel()
++
++	sc1 := cine.Scene{
++		ID:    "scene_det",
++		Name:  "Det",
++		Space: cine.StageSpace{Name: "Stage"},
++		Ensemble: cine.Ensemble{
++			Slots: []cine.CameraSlot{
++				{ID: "slot_z", Label: "Z"},
++				{ID: "slot_a", Label: "A"},
++			},
++		},
++		Subjects: []cine.Subject{
++			{ID: "sub_z", Name: "Z"},
++			{ID: "sub_a", Name: "A"},
++		},
++		Shots: []cine.ShotSpec{
++			{ID: "shot_z", Name: "Z", Role: cine.RoleMasterWide, SlotID: "slot_z"},
++			{ID: "shot_a", Name: "A", Role: cine.RoleMasterWide, SlotID: "slot_a"},
++		},
++		ParallelPairs: []cine.ParallelPair{
++			{LiveShotSpec: cine.ShotSpec{ID: "live_z", Role: cine.RoleMasterWide, SlotID: "slot_a"}, AnimShotSpec: cine.ShotSpec{ID: "anim_z", Role: cine.RoleMasterWide}},
++			{LiveShotSpec: cine.ShotSpec{ID: "live_a", Role: cine.RoleMasterWide, SlotID: "slot_a"}, AnimShotSpec: cine.ShotSpec{ID: "anim_a", Role: cine.RoleMasterWide}},
++		},
++		Cues: []cine.Cue{
++			{ID: "cue_z", Name: "Z", ShotID: "shot_z", KeyframeID: 9},
++			{ID: "cue_a", Name: "A", ShotID: "shot_a", KeyframeID: 9},
++		},
++	}
++	sc2 := cine.Scene{
++		ID:    "scene_det",
++		Name:  "Det",
++		Space: cine.StageSpace{Name: "Stage"},
++		Ensemble: cine.Ensemble{
++			Slots: []cine.CameraSlot{
++				{ID: "slot_a", Label: "A"},
++				{ID: "slot_z", Label: "Z"},
++			},
++		},
++		Subjects: []cine.Subject{
++			{ID: "sub_a", Name: "A"},
++			{ID: "sub_z", Name: "Z"},
++		},
++		Shots: []cine.ShotSpec{
++			{ID: "shot_a", Name: "A", Role: cine.RoleMasterWide, SlotID: "slot_a"},
++			{ID: "shot_z", Name: "Z", Role: cine.RoleMasterWide, SlotID: "slot_z"},
++		},
++		ParallelPairs: []cine.ParallelPair{
++			{LiveShotSpec: cine.ShotSpec{ID: "live_a", Role: cine.RoleMasterWide, SlotID: "slot_a"}, AnimShotSpec: cine.ShotSpec{ID: "anim_a", Role: cine.RoleMasterWide}},
++			{LiveShotSpec: cine.ShotSpec{ID: "live_z", Role: cine.RoleMasterWide, SlotID: "slot_a"}, AnimShotSpec: cine.ShotSpec{ID: "anim_z", Role: cine.RoleMasterWide}},
++		},
++		Cues: []cine.Cue{
++			{ID: "cue_a", Name: "A", ShotID: "shot_a", KeyframeID: 9},
++			{ID: "cue_z", Name: "Z", ShotID: "shot_z", KeyframeID: 9},
++		},
++	}
++	pl1 := cine.ShotPlan{
++		SceneID: "scene_det",
++		Shots: []cine.ShotSpec{
++			{ID: "shot_z", Name: "Z", Role: cine.RoleMasterWide, SlotID: "slot_z"},
++			{ID: "shot_a", Name: "A", Role: cine.RoleMasterWide, SlotID: "slot_a"},
++		},
++		Cues: []cine.Cue{
++			{ID: "cue_z", Name: "Z", ShotID: "shot_z", KeyframeID: 9},
++			{ID: "cue_a", Name: "A", ShotID: "shot_a", KeyframeID: 9},
++		},
++	}
++	pl2 := cine.ShotPlan{
++		SceneID: "scene_det",
++		Shots: []cine.ShotSpec{
++			{ID: "shot_a", Name: "A", Role: cine.RoleMasterWide, SlotID: "slot_a"},
++			{ID: "shot_z", Name: "Z", Role: cine.RoleMasterWide, SlotID: "slot_z"},
++		},
++		Cues: []cine.Cue{
++			{ID: "cue_a", Name: "A", ShotID: "shot_a", KeyframeID: 9},
++			{ID: "cue_z", Name: "Z", ShotID: "shot_z", KeyframeID: 9},
++		},
++	}
++
++	reg := unit.NewRegistry()
++	r1, err := preflight.Analyze(&sc1, &pl1, reg, preflight.Options{})
++	if err != nil {
++		t.Fatalf("Analyze(sc1): %v", err)
++	}
++	r2, err := preflight.Analyze(&sc2, &pl2, reg, preflight.Options{})
++	if err != nil {
++		t.Fatalf("Analyze(sc2): %v", err)
++	}
++	// Caller slice order must remain untouched.
++	if sc1.Ensemble.Slots[0].ID != "slot_z" || sc1.Cues[0].ID != "cue_z" || sc1.Subjects[0].ID != "sub_z" || pl1.Shots[0].ID != "shot_z" {
++		t.Fatalf("Analyze mutated caller slices: slots=%+v cues=%+v subjects=%+v planShots=%+v", sc1.Ensemble.Slots, sc1.Cues, sc1.Subjects, pl1.Shots)
++	}
++
++	j1, err := preflight.MarshalReportJSON(r1)
++	if err != nil {
++		t.Fatalf("MarshalReportJSON(r1): %v", err)
++	}
++	j2, err := preflight.MarshalReportJSON(r2)
++	if err != nil {
++		t.Fatalf("MarshalReportJSON(r2): %v", err)
++	}
++	if !bytes.Equal(j1, j2) {
++		t.Fatalf("JSON output differed:\n%s\nvs\n%s", j1, j2)
++	}
++	if preflight.FormatSummary(r1) != preflight.FormatSummary(r2) {
++		t.Fatalf("FormatSummary output differed")
++	}
++
++	// Concurrent Analyze + live registry mutations under -race.
++	liveReg := fullReadyRegistry(t)
++	scLive := baseScene()
++	plLive := basePlan()
++	var wg sync.WaitGroup
++	for i := range 8 {
++		wg.Add(1)
++		go func(n int) {
++			defer wg.Done()
++			for j := range 20 {
++				if (n+j)%3 == 0 {
++					_ = liveReg.UpdateTelemetry(unit.Telemetry{
++						UnitID:          1,
++						Online:          j%2 == 0,
++						EmergencyHalted: j%5 == 0,
++						MotorPower:      unit.MotorsAwake,
++					})
++					_, _ = liveReg.SetTally(1, unit.TallyProgramRolling)
++				}
++				if _, err := preflight.Analyze(&scLive, &plLive, liveReg, preflight.Options{}); err != nil {
++					t.Errorf("concurrent Analyze failed: %v", err)
++				}
++			}
++		}(i)
++	}
++	wg.Wait()
++}
++
++func TestFormatSummaryAndMarshalJSON(t *testing.T) {
++	t.Parallel()
++
++	// Empty nil slices serialize as [] and HTML chars are unescaped.
++	raw, err := preflight.MarshalReportJSON(preflight.Report{
++		Ready: true,
++		Findings: []preflight.Finding{
++			{Severity: preflight.SeverityInfo, Code: "INFO_TAG", Message: "a < b & c > d"},
++		},
++	})
++	if err != nil {
++		t.Fatalf("MarshalReportJSON: %v", err)
++	}
++	if !bytes.Contains(raw, []byte(`"slots": []`)) {
++		t.Fatalf("expected nil Slots normalized to [], got:\n%s", raw)
++	}
++	if !bytes.Contains(raw, []byte(`a < b & c > d`)) {
++		t.Fatalf("expected SetEscapeHTML(false), got:\n%s", raw)
++	}
++	var roundTrip preflight.Report
++	if err := json.Unmarshal(raw, &roundTrip); err != nil {
++		t.Fatalf("json.Unmarshal: %v", err)
++	}
++
++	nilFindingsRaw, err := preflight.MarshalReportJSON(preflight.Report{})
++	if err != nil {
++		t.Fatalf("MarshalReportJSON(empty): %v", err)
++	}
++	if !bytes.Contains(nilFindingsRaw, []byte(`"findings": []`)) {
++		t.Fatalf("expected nil Findings normalized to [], got:\n%s", nilFindingsRaw)
++	}
++
++	// Sanitization of C0, DEL, and C1 control sequences across FormatSummary.
++	dirty := preflight.Report{
++		SceneID:      cine.SceneID("sc\r\n\x1b[31m\x7f\u0085\u009b"),
++		Ready:        false,
++		ErrorCount:   1,
++		WarningCount: 1,
++		Slots: []preflight.SlotReadiness{
++			{SlotID: "cam_u", Bound: false},
++			{
++				SlotID:          "cam_h",
++				Bound:           true,
++				UnitID:          1,
++				UnitName:        "Rig\n\x1b[32m\u009b",
++				MountKind:       unit.MountMotorizedExternal,
++				Online:          true,
++				EmergencyHalted: true,
++				HasSteerable:    true,
++				MotorPower:      unit.MotorsAsleepLocked,
++			},
++		},
++		Findings: []preflight.Finding{
++			{
++				Severity: preflight.SeverityError,
++				Code:     preflight.CodeUnitEmergencyHalted,
++				SlotID:   "cam_h",
++				UnitID:   1,
++				ShotID:   "sh\n1",
++				CueID:    "cu\r2",
++				Message:  "halted\r\n\x1b[31m\x7f\u0085\u009bnow",
++			},
++		},
++	}
++	summary := preflight.FormatSummary(dirty)
++	if !strings.Contains(summary, "NOT READY") || !strings.Contains(summary, "UNBOUND") || !strings.Contains(summary, "[E-STOP]") || !strings.Contains(summary, "[MOTORS_LOCKED]") {
++		t.Fatalf("unexpected summary:\n%s", summary)
++	}
++	for _, r := range summary {
++		if r == '\n' {
++			continue
++		}
++		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
++			t.Fatalf("summary contains unsanitized control rune U+%04X:\n%q", r, summary)
++		}
++	}
++
++	readySummary := preflight.FormatSummary(preflight.Report{
++		Ready: true,
++		Slots: []preflight.SlotReadiness{
++			{SlotID: "cam_a", Bound: true, UnitID: 1, UnitName: "A", MountKind: unit.MountMotorizedExternal, Online: true},
++		},
++	})
++	if !strings.Contains(readySummary, "READY (scene=(none))") || !strings.Contains(readySummary, "ONLINE") {
++		t.Fatalf("unexpected ready summary:\n%s", readySummary)
++	}
++}

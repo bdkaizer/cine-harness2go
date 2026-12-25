@@ -1,0 +1,717 @@
+diff --git a/pkg/cesium/cesium_test.go b/pkg/cesium/cesium_test.go
+new file mode 100644
+index 0000000..a0ad097
+--- /dev/null
++++ b/pkg/cesium/cesium_test.go
+@@ -0,0 +1,711 @@
++package cesium_test
++
++import (
++	"encoding/json"
++	"errors"
++	"math"
++	"regexp"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/cine-fx/pkg/cesium"
++	"github.com/bdkaizer/cine-fx/pkg/coords"
++	"github.com/bdkaizer/cine-fx/pkg/geopose"
++)
++
++var negZeroTokenRe = regexp.MustCompile(`(?:^|[\s,\[])-0(?:\.0+)?(?:$|[\s,\]])`)
++
++func assertNear(t *testing.T, label string, got, want, tol float64) {
++	t.Helper()
++	if math.Abs(got-want) > tol {
++		t.Fatalf("%s: got %.12f, want %.12f (diff %.3e > tol %.3e)", label, got, want, math.Abs(got-want), tol)
++	}
++}
++
++func assertNoNegativeZero(t *testing.T, data []byte) {
++	t.Helper()
++	if match := negZeroTokenRe.FindString(string(data)); match != "" {
++		t.Fatalf("found negative zero JSON token %q in:\n%s", match, string(data))
++	}
++}
++
++func testOrigin() cine.GeoPose {
++	return cine.GeoPose{
++		Latitude:        37.7749,
++		Longitude:       -122.4194,
++		ElevationMeters: 25.0,
++		HeadingDeg:      0.0,
++	}
++}
++
++func testScene(origin *cine.GeoPose) cine.Scene {
++	return cine.Scene{
++		ID:   "scene_alpha",
++		Name: "Stage Alpha <Exterior> & Rig",
++		Space: cine.StageSpace{
++			Name:      "Main Stage",
++			Origin:    cine.StageCoord{X: 0, Y: 0, Z: 0},
++			GeoOrigin: origin,
++		},
++		Ensemble: cine.Ensemble{
++			Slots: []cine.CameraSlot{
++				{
++					ID:          "cam_b",
++					Label:       "Camera B",
++					DefaultRole: cine.RoleEstablishing,
++					Vantage: cine.Vantage{
++						PlacementTag: "slot_b_mark",
++						Position:     cine.StageCoord{X: 5, Y: 2, Z: 1.5},
++					},
++				},
++				{
++					ID:          "cam_a",
++					Label:       "Camera A",
++					DefaultRole: cine.RoleEstablishing,
++					Vantage: cine.Vantage{
++						PlacementTag: "slot_a_mark",
++						Position:     cine.StageCoord{X: -3, Y: 4, Z: 2.0},
++					},
++				},
++				{
++					ID:          "cam_spare",
++					Label:       "Spare Camera",
++					DefaultRole: cine.RoleEstablishing,
++					Vantage: cine.Vantage{
++						PlacementTag: "spare_mark",
++						Position:     cine.StageCoord{X: 10, Y: -5, Z: 3.0},
++					},
++				},
++			},
++		},
++		Look: cine.LookProfile{
++			WhiteBalanceKelvin: 5600,
++			ShutterAngleDeg:    180,
++		},
++		Spots: []cine.StageSpot{
++			{
++				ID:       "spot_end",
++				Label:    "End Mark",
++				Position: cine.StageCoordMM{XMM: 6000, YMM: 8000, ZMM: 2000},
++			},
++			{
++				ID:       "spot_start",
++				Label:    "Start Mark",
++				Position: cine.StageCoordMM{XMM: -2000, YMM: 1000, ZMM: 1500},
++			},
++		},
++		Subjects: []cine.Subject{
++			{
++				ID:       "subj_z",
++				Name:     "Zulu Subject",
++				Position: cine.StageCoord{X: 0, Y: 10, Z: 1.7},
++			},
++			{
++				ID:       "subj_a",
++				Name:     "Alpha Subject",
++				Position: cine.StageCoord{X: 2, Y: 6, Z: 1.6},
++			},
++		},
++		Shots: []cine.ShotSpec{
++			{
++				ID:                "shot_2",
++				Name:              "Shot Two",
++				Role:              cine.RoleEstablishing,
++				SlotID:            "cam_b",
++				EquivalentFocalMM: 50,
++				// Intentionally zero Vantage to verify fallback to Ensemble slot.
++				Keyframes: []cine.Keyframe{
++					{
++						ID:       1,
++						Name:     "Start",
++						Attitude: cine.Attitude{Pan: 100, Tilt: -50, Roll: 25},
++					},
++					{
++						ID:                2,
++						Name:              "End",
++						Attitude:          cine.Attitude{Pan: 450, Tilt: 120, Roll: -30},
++						EquivalentFocalMM: 85,
++					},
++				},
++			},
++			{
++				ID:                "shot_1",
++				Name:              "Shot One",
++				Role:              cine.RoleEstablishing,
++				SlotID:            "cam_a",
++				EquivalentFocalMM: 35,
++				Vantage: cine.Vantage{
++					PlacementTag: "shot_1_override",
++					Position:     cine.StageCoord{X: -4, Y: 3, Z: 1.8},
++					BaseHeading:  900,
++				},
++				Keyframes: []cine.Keyframe{
++					{
++						ID:       1,
++						Name:     "Open",
++						Attitude: cine.Attitude{Pan: -150, Tilt: 80, Roll: 0},
++					},
++				},
++			},
++		},
++		Cues: []cine.Cue{
++			{
++				ID:         "cue_b",
++				Name:       "Dolly Cue",
++				ShotID:     "shot_2",
++				KeyframeID: 2,
++				Transition: cine.TransitionSpec{DurationMS: 500, Curve: cine.EasingLinear},
++				RigMove: &cine.RigMove{
++					FromSpot:   "spot_start",
++					ToSpot:     "spot_end",
++					Transition: cine.TransitionSpec{DurationMS: 1250, Curve: cine.EasingLinear},
++				},
++			},
++			{
++				ID:         "cue_a",
++				Name:       "Subsecond Cue",
++				ShotID:     "shot_1",
++				KeyframeID: 1,
++				Transition: cine.TransitionSpec{DurationMS: 500, Curve: cine.EasingLinear},
++			},
++		},
++	}
++}
++
++func TestStageToWGS84_AnalyticalAndCardinals(t *testing.T) {
++	t.Parallel()
++
++	// Non-degenerate basis check at (lat=0, lon=90):
++	// +East -> -X, +North -> +Z, +Up -> +Y.
++	eq90 := cine.GeoPose{Latitude: 0, Longitude: 90, ElevationMeters: 0, HeadingDeg: 0}
++	baseECEF, err := geopose.GeodeticToECEF(0, 90, 0)
++	if err != nil {
++		t.Fatalf("GeodeticToECEF: %v", err)
++	}
++
++	_, _, _, ecefEast, err := cesium.StageToWGS84(eq90, cine.StageCoord{X: 100, Y: 0, Z: 0})
++	if err != nil {
++		t.Fatalf("StageToWGS84 east: %v", err)
++	}
++	assertNear(t, "east dx", ecefEast.X-baseECEF.X, -100, 1e-9)
++	assertNear(t, "east dy", ecefEast.Y-baseECEF.Y, 0, 1e-9)
++	assertNear(t, "east dz", ecefEast.Z-baseECEF.Z, 0, 1e-9)
++
++	_, _, _, ecefNorth, err := cesium.StageToWGS84(eq90, cine.StageCoord{X: 0, Y: 100, Z: 0})
++	if err != nil {
++		t.Fatalf("StageToWGS84 north: %v", err)
++	}
++	assertNear(t, "north dx", ecefNorth.X-baseECEF.X, 0, 1e-9)
++	assertNear(t, "north dy", ecefNorth.Y-baseECEF.Y, 0, 1e-9)
++	assertNear(t, "north dz", ecefNorth.Z-baseECEF.Z, 100, 1e-9)
++
++	_, _, _, ecefUp, err := cesium.StageToWGS84(eq90, cine.StageCoord{X: 0, Y: 0, Z: 100})
++	if err != nil {
++		t.Fatalf("StageToWGS84 up: %v", err)
++	}
++	assertNear(t, "up dx", ecefUp.X-baseECEF.X, 0, 1e-9)
++	assertNear(t, "up dy", ecefUp.Y-baseECEF.Y, 100, 1e-9)
++	assertNear(t, "up dz", ecefUp.Z-baseECEF.Z, 0, 1e-9)
++
++	// Mid-latitude cardinal directions with HeadingDeg = 0.
++	origin := testOrigin()
++	latN, lonN, elevN, _, err := cesium.StageToWGS84(origin, cine.StageCoord{X: 0, Y: 50, Z: 0})
++	if err != nil {
++		t.Fatalf("StageToWGS84 +Y north: %v", err)
++	}
++	if latN <= origin.Latitude {
++		t.Fatalf("+Y should increase latitude: got %v <= %v", latN, origin.Latitude)
++	}
++	assertNear(t, "+Y lon unchanged", lonN, origin.Longitude, 1e-9)
++	if elevN <= origin.ElevationMeters {
++		// Curvature lifts slightly above tangent ellipsoid surface.
++		t.Fatalf("expected slight ellipsoidal curvature rise, got %v <= %v", elevN, origin.ElevationMeters)
++	}
++
++	latE, lonE, _, _, err := cesium.StageToWGS84(origin, cine.StageCoord{X: 50, Y: 0, Z: 0})
++	if err != nil {
++		t.Fatalf("StageToWGS84 +X east: %v", err)
++	}
++	if lonE <= origin.Longitude {
++		t.Fatalf("+X should increase longitude: got %v <= %v", lonE, origin.Longitude)
++	}
++	assertNear(t, "+X lat ~unchanged", latE, origin.Latitude, 1e-6)
++
++	latU, lonU, elevU, _, err := cesium.StageToWGS84(origin, cine.StageCoord{X: 0, Y: 0, Z: 50})
++	if err != nil {
++		t.Fatalf("StageToWGS84 +Z up: %v", err)
++	}
++	assertNear(t, "+Z lat", latU, origin.Latitude, 1e-9)
++	assertNear(t, "+Z lon", lonU, origin.Longitude, 1e-9)
++	assertNear(t, "+Z elev", elevU, origin.ElevationMeters+50, 1e-6)
++
++	// HeadingDeg = 90 rotates stage +Y to East.
++	origin90 := origin
++	origin90.HeadingDeg = 90
++	_, lon90Y, _, _, err := cesium.StageToWGS84(origin90, cine.StageCoord{X: 0, Y: 50, Z: 0})
++	if err != nil {
++		t.Fatalf("StageToWGS84 heading 90 +Y: %v", err)
++	}
++	if lon90Y <= origin90.Longitude {
++		t.Fatalf("HeadingDeg=90 +Y should increase longitude: got %v <= %v", lon90Y, origin90.Longitude)
++	}
++
++	// Round-trip against geopose.ECEFToStage.
++	in := cine.StageCoord{X: 12.5, Y: -34.25, Z: 7.75}
++	_, _, _, ecef, err := cesium.StageToWGS84(origin, in)
++	if err != nil {
++		t.Fatalf("StageToWGS84 round-trip: %v", err)
++	}
++	back, err := geopose.ECEFToStage(origin, ecef)
++	if err != nil {
++		t.Fatalf("ECEFToStage: %v", err)
++	}
++	assertNear(t, "round-trip X", back.X, in.X, 1e-9)
++	assertNear(t, "round-trip Y", back.Y, in.Y, 1e-9)
++	assertNear(t, "round-trip Z", back.Z, in.Z, 1e-9)
++
++	// Negative zero normalization.
++	negZero := math.Copysign(0, -1)
++	latZ, lonZ, elevZ, _, err := cesium.StageToWGS84(cine.GeoPose{Latitude: negZero, Longitude: negZero, ElevationMeters: negZero}, cine.StageCoord{X: negZero, Y: negZero, Z: negZero})
++	if err != nil {
++		t.Fatalf("StageToWGS84 neg zero: %v", err)
++	}
++	for name, v := range map[string]float64{"lat": latZ, "lon": lonZ, "elev": elevZ} {
++		if math.Signbit(v) {
++			t.Fatalf("%s retained negative zero sign bit", name)
++		}
++	}
++
++	// Invalid & overflow inputs.
++	if _, _, _, _, err := cesium.StageToWGS84(cine.GeoPose{Latitude: 91}, cine.StageCoord{}); !errors.Is(err, cine.ErrInvalidGeoPose) {
++		t.Fatalf("expected ErrInvalidGeoPose for lat=91, got %v", err)
++	}
++	if _, _, _, _, err := cesium.StageToWGS84(origin, cine.StageCoord{X: math.NaN()}); err == nil || !strings.Contains(err.Error(), "must be finite") {
++		t.Fatalf("expected finite error for NaN stage coord, got %v", err)
++	}
++	if _, _, _, _, err := cesium.StageToWGS84(origin, cine.StageCoord{X: math.MaxFloat64, Y: math.MaxFloat64}); err == nil || !errors.Is(err, geopose.ErrInvalidCoordinate) {
++		t.Fatalf("expected ErrInvalidCoordinate for MaxFloat64 overflow stage coord, got %v", err)
++	}
++}
++
++func TestBuildCZML_ValidationErrors(t *testing.T) {
++	t.Parallel()
++	epoch := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
++	origin := testOrigin()
++
++	t.Run("missing geo origin", func(t *testing.T) {
++		t.Parallel()
++		_, err := cesium.BuildCZML(testScene(nil), nil, cesium.DefaultOptions(epoch))
++		if !errors.Is(err, cesium.ErrMissingGeoOrigin) {
++			t.Fatalf("got %v, want ErrMissingGeoOrigin", err)
++		}
++	})
++
++	t.Run("zero epoch", func(t *testing.T) {
++		t.Parallel()
++		_, err := cesium.BuildCZML(testScene(&origin), nil, cesium.DefaultOptions(time.Time{}))
++		if !errors.Is(err, cesium.ErrInvalidEpoch) {
++			t.Fatalf("got %v, want ErrInvalidEpoch", err)
++		}
++	})
++
++	t.Run("invalid fps", func(t *testing.T) {
++		t.Parallel()
++		opts := cesium.DefaultOptions(epoch)
++		opts.FPS = cine.FrameRate{Num: 0, Den: 1}
++		_, err := cesium.BuildCZML(testScene(&origin), nil, opts)
++		if !errors.Is(err, cesium.ErrInvalidOptions) {
++			t.Fatalf("got %v, want ErrInvalidOptions", err)
++		}
++	})
++
++	t.Run("invalid scene", func(t *testing.T) {
++		t.Parallel()
++		sc := testScene(&origin)
++		sc.Name = ""
++		_, err := cesium.BuildCZML(sc, nil, cesium.DefaultOptions(epoch))
++		if !errors.Is(err, cine.ErrEmptySceneName) {
++			t.Fatalf("got %v, want ErrEmptySceneName", err)
++		}
++	})
++
++	t.Run("mismatched shot plan", func(t *testing.T) {
++		t.Parallel()
++		plan := cine.ShotPlan{SceneID: "other_scene"}
++		_, err := cesium.BuildCZML(testScene(&origin), &plan, cesium.DefaultOptions(epoch))
++		if !errors.Is(err, cine.ErrSceneIDMismatch) {
++			t.Fatalf("got %v, want ErrSceneIDMismatch", err)
++		}
++	})
++}
++
++func TestBuildCZML_SchemaQuaternionsRigMoveAndDeterminism(t *testing.T) {
++	t.Parallel()
++	epoch := time.Date(2026, 12, 25, 12, 0, 0, 0, time.FixedZone("EST", -5*3600))
++	origin := testOrigin()
++	sc := testScene(&origin)
++	opts := cesium.Options{
++		Epoch:           epoch, // zero FPS defaults to 24/1
++		IncludeSubjects: true,
++	}
++
++	packets, err := cesium.BuildCZML(sc, nil, opts)
++	if err != nil {
++		t.Fatalf("BuildCZML: %v", err)
++	}
++	if len(packets) != 5 {
++		t.Fatalf("got %d packets, want 5 (1 doc + 2 cues + 2 subjects)", len(packets))
++	}
++
++	// Packet 0: canonical CZML document packet.
++	doc := packets[0]
++	if doc.ID != "document" || doc.Version != "1.0" || doc.Name != sc.Name {
++		t.Fatalf("unexpected document packet: %+v", doc)
++	}
++	wantInterval := "2026-12-25T17:00:00Z/2026-12-25T17:00:01.25Z"
++	if doc.Clock == nil || doc.Clock.Interval != wantInterval || doc.Clock.CurrentTime != "2026-12-25T17:00:00Z" || doc.Clock.Multiplier != 1 {
++		t.Fatalf("unexpected clock: %+v (want interval %s)", doc.Clock, wantInterval)
++	}
++
++	// Camera packet 1: shot_1 / cue_a (sub-second 500ms).
++	cam1 := packets[1]
++	if cam1.ID != "camera/shot_1/cue_a" {
++		t.Fatalf("got cam1.ID %q, want camera/shot_1/cue_a", cam1.ID)
++	}
++	if cam1.Availability != "2026-12-25T17:00:00Z/2026-12-25T17:00:00.5Z" {
++		t.Fatalf("unexpected sub-second availability: %q", cam1.Availability)
++	}
++	if cam1.Properties["scene_id"] != "scene_alpha" ||
++		cam1.Properties["shot_id"] != "shot_1" ||
++		cam1.Properties["slot_id"] != "cam_a" ||
++		cam1.Properties["equivalent_focal_mm"] != float64(35) {
++		t.Fatalf("unexpected cam1 properties: %+v", cam1.Properties)
++	}
++
++	// Component-by-component unitQuaternion check in CZML scalar-last [x, y, z, w] order,
++	// including non-zero Vantage.BaseHeading composition.
++	wantAtt := sc.Shots[1].Vantage.StageAttitude(sc.Shots[1].Keyframes[0].Attitude)
++	wantQ, err := coords.AttitudeToQuat(wantAtt)
++	if err != nil {
++		t.Fatalf("AttitudeToQuat: %v", err)
++	}
++	uq := cam1.Orientation.UnitQuaternion
++	if len(uq) < 5 || len(uq)%5 != 0 {
++		t.Fatalf("invalid unitQuaternion length %d", len(uq))
++	}
++	assertNear(t, "q.x", uq[1], wantQ.X, 1e-12)
++	assertNear(t, "q.y", uq[2], wantQ.Y, 1e-12)
++	assertNear(t, "q.z", uq[3], wantQ.Z, 1e-12)
++	assertNear(t, "q.w", uq[4], wantQ.W, 1e-12)
++	for i := 0; i < len(uq); i += 5 {
++		norm := math.Hypot(math.Hypot(uq[i+1], uq[i+2]), math.Hypot(uq[i+3], uq[i+4]))
++		assertNear(t, "unit quat norm", norm, 1.0, 1e-6)
++	}
++
++	// Camera packet 2: shot_2 / cue_b (RigMove 1250ms > transition 500ms).
++	cam2 := packets[2]
++	if cam2.ID != "camera/shot_2/cue_b" {
++		t.Fatalf("got cam2.ID %q, want camera/shot_2/cue_b", cam2.ID)
++	}
++	if cam2.Availability != wantInterval {
++		t.Fatalf("rig move should extend availability to %s, got %s", wantInterval, cam2.Availability)
++	}
++	if cam2.Properties["equivalent_focal_mm"] != float64(85) {
++		t.Fatalf("expected keyframe equivalent_focal_mm 85, got %v", cam2.Properties["equivalent_focal_mm"])
++	}
++	cart := cam2.Position.Cartesian
++	if len(cart) < 8 || len(cart)%4 != 0 {
++		t.Fatalf("invalid cartesian length %d", len(cart))
++	}
++	_, _, _, wantStartECEF, _ := cesium.StageToWGS84(origin, cine.StageCoord{X: -2, Y: 1, Z: 1.5})
++	_, _, _, wantEndECEF, _ := cesium.StageToWGS84(origin, cine.StageCoord{X: 6, Y: 8, Z: 2.0})
++	assertNear(t, "rig start X", cart[1], wantStartECEF.X, 1e-9)
++	assertNear(t, "rig start Y", cart[2], wantStartECEF.Y, 1e-9)
++	assertNear(t, "rig start Z", cart[3], wantStartECEF.Z, 1e-9)
++	assertNear(t, "rig end dt", cart[len(cart)-4], 1.25, 1e-9)
++	assertNear(t, "rig end X", cart[len(cart)-3], wantEndECEF.X, 1e-9)
++	assertNear(t, "rig end Y", cart[len(cart)-2], wantEndECEF.Y, 1e-9)
++	assertNear(t, "rig end Z", cart[len(cart)-1], wantEndECEF.Z, 1e-9)
++
++	// Subjects sorted by Subject.ID.
++	if packets[3].ID != "subject/subj_a" || packets[4].ID != "subject/subj_z" {
++		t.Fatalf("unexpected subject packet order: %s, %s", packets[3].ID, packets[4].ID)
++	}
++
++	// JSON marshaling invariants: non-escaped HTML, no -0 tokens, deterministic order.
++	raw1, err := cesium.MarshalCZMLJSON(packets)
++	if err != nil {
++		t.Fatalf("MarshalCZMLJSON: %v", err)
++	}
++	assertNoNegativeZero(t, raw1)
++	if !strings.Contains(string(raw1), "<Exterior> & Rig") {
++		t.Fatalf("expected unescaped HTML characters in CZML JSON:\n%s", string(raw1))
++	}
++
++	// Reverse input slices and verify byte-for-byte determinism.
++	rev := testScene(&origin)
++	rev.Shots[0], rev.Shots[1] = rev.Shots[1], rev.Shots[0]
++	rev.Cues[0], rev.Cues[1] = rev.Cues[1], rev.Cues[0]
++	rev.Subjects[0], rev.Subjects[1] = rev.Subjects[1], rev.Subjects[0]
++	rev.Spots[0], rev.Spots[1] = rev.Spots[1], rev.Spots[0]
++	packets2, err := cesium.BuildCZML(rev, nil, opts)
++	if err != nil {
++		t.Fatalf("BuildCZML rev: %v", err)
++	}
++	raw2, err := cesium.MarshalCZMLJSON(packets2)
++	if err != nil {
++		t.Fatalf("MarshalCZMLJSON rev: %v", err)
++	}
++	if string(raw1) != string(raw2) {
++		t.Fatalf("CZML output is not deterministic across reversed input slices")
++	}
++
++	// MarshalCZMLJSON(nil) returns [].
++	nilRaw, err := cesium.MarshalCZMLJSON(nil)
++	if err != nil {
++		t.Fatalf("MarshalCZMLJSON(nil): %v", err)
++	}
++	if strings.TrimSpace(string(nilRaw)) != "[]" {
++		t.Fatalf("expected [], got %q", string(nilRaw))
++	}
++}
++
++func TestBuildCZML_StaticShotsAndPlanOverride(t *testing.T) {
++	t.Parallel()
++	epoch := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
++	origin := testOrigin()
++	sc := testScene(&origin)
++	sc.Cues = nil
++	opts := cesium.DefaultOptions(epoch)
++	opts.DocumentName = "Custom Name"
++	opts.IncludeSubjects = false
++
++	packets, err := cesium.BuildCZML(sc, nil, opts)
++	if err != nil {
++		t.Fatalf("BuildCZML static: %v", err)
++	}
++	// 1 doc + 2 static shots (subjects omitted).
++	if len(packets) != 3 {
++		t.Fatalf("got %d packets, want 3", len(packets))
++	}
++	if packets[0].Name != "Custom Name" {
++		t.Fatalf("got document name %q, want Custom Name", packets[0].Name)
++	}
++	if packets[1].ID != "camera/shot_1" || packets[2].ID != "camera/shot_2" {
++		t.Fatalf("unexpected static shot IDs: %s, %s", packets[1].ID, packets[2].ID)
++	}
++
++	// ShotPlan overrides scene shots/cues.
++	plan := cine.ShotPlan{
++		SceneID: sc.ID,
++		Shots:   []cine.ShotSpec{sc.Shots[1]},
++	}
++	planPackets, err := cesium.BuildCZML(sc, &plan, opts)
++	if err != nil {
++		t.Fatalf("BuildCZML with plan: %v", err)
++	}
++	if len(planPackets) != 2 || planPackets[1].ID != "camera/shot_1" {
++		t.Fatalf("unexpected plan packets: %+v", planPackets)
++	}
++}
++
++func TestBuildGeoJSON_RFC7946AndDeterminism(t *testing.T) {
++	t.Parallel()
++	origin := testOrigin()
++	sc := testScene(&origin)
++	opts := cesium.DefaultOptions(time.Time{})
++
++	fc, err := cesium.BuildGeoJSON(sc, nil, opts)
++	if err != nil {
++		t.Fatalf("BuildGeoJSON: %v", err)
++	}
++	if fc.Type != "FeatureCollection" {
++		t.Fatalf("got type %q, want FeatureCollection", fc.Type)
++	}
++
++	// 1 GeoOrigin + 3 Vantages (shot_1 override, cam_b via shot_2 fallback, cam_spare uncovered)
++	// + 2 StageSpots + 2 Subjects + 1 RigMove LineString = 9 features.
++	if len(fc.Features) != 9 {
++		t.Fatalf("got %d features, want 9", len(fc.Features))
++	}
++
++	byID := make(map[string]cesium.Feature, len(fc.Features))
++	for _, f := range fc.Features {
++		byID[f.ID] = f
++	}
++
++	// Verify RFC 7946 [lon, lat, elevM] ordering on GeoOrigin (lon != lat).
++	geoOrig, ok := byID["geo_origin"]
++	if !ok {
++		t.Fatal("missing geo_origin feature")
++	}
++	coordsOrig, ok := geoOrig.Geometry.Coordinates.([]float64)
++	if !ok || len(coordsOrig) != 3 {
++		t.Fatalf("unexpected geo_origin coordinates: %#v", geoOrig.Geometry.Coordinates)
++	}
++	assertNear(t, "geo_origin lon", coordsOrig[0], origin.Longitude, 1e-12)
++	assertNear(t, "geo_origin lat", coordsOrig[1], origin.Latitude, 1e-12)
++	assertNear(t, "geo_origin elev", coordsOrig[2], origin.ElevationMeters, 1e-12)
++
++	// Verify vantage fallback and uncovered slot inclusion.
++	for _, wantID := range []string{"vantage/shot/shot_1", "vantage/slot/cam_b", "vantage/slot/cam_spare"} {
++		if _, ok := byID[wantID]; !ok {
++			t.Fatalf("missing expected vantage feature %q", wantID)
++		}
++	}
++
++	// Verify RigMove LineString endpoints match FromSpot and ToSpot.
++	rm, ok := byID["rig_move/cue_b"]
++	if !ok || rm.Geometry.Type != "LineString" {
++		t.Fatalf("missing or invalid rig_move feature: %+v", rm)
++	}
++	line, ok := rm.Geometry.Coordinates.([][]float64)
++	if !ok || len(line) != 2 {
++		t.Fatalf("unexpected LineString coordinates: %#v", rm.Geometry.Coordinates)
++	}
++	fromLat, fromLon, fromElev, _, _ := cesium.StageToWGS84(origin, cine.StageCoord{X: -2, Y: 1, Z: 1.5})
++	toLat, toLon, toElev, _, _ := cesium.StageToWGS84(origin, cine.StageCoord{X: 6, Y: 8, Z: 2.0})
++	assertNear(t, "line start lon", line[0][0], fromLon, 1e-12)
++	assertNear(t, "line start lat", line[0][1], fromLat, 1e-12)
++	assertNear(t, "line start elev", line[0][2], fromElev, 1e-12)
++	assertNear(t, "line end lon", line[1][0], toLon, 1e-12)
++	assertNear(t, "line end lat", line[1][1], toLat, 1e-12)
++	assertNear(t, "line end elev", line[1][2], toElev, 1e-12)
++
++	raw1, err := cesium.MarshalGeoJSON(fc)
++	if err != nil {
++		t.Fatalf("MarshalGeoJSON: %v", err)
++	}
++	assertNoNegativeZero(t, raw1)
++
++	// Reversed slice determinism.
++	rev := testScene(&origin)
++	rev.Shots[0], rev.Shots[1] = rev.Shots[1], rev.Shots[0]
++	rev.Cues[0], rev.Cues[1] = rev.Cues[1], rev.Cues[0]
++	rev.Subjects[0], rev.Subjects[1] = rev.Subjects[1], rev.Subjects[0]
++	rev.Spots[0], rev.Spots[1] = rev.Spots[1], rev.Spots[0]
++	rev.Ensemble.Slots[0], rev.Ensemble.Slots[1] = rev.Ensemble.Slots[1], rev.Ensemble.Slots[0]
++	fc2, err := cesium.BuildGeoJSON(rev, nil, opts)
++	if err != nil {
++		t.Fatalf("BuildGeoJSON rev: %v", err)
++	}
++	raw2, err := cesium.MarshalGeoJSON(fc2)
++	if err != nil {
++		t.Fatalf("MarshalGeoJSON rev: %v", err)
++	}
++	if string(raw1) != string(raw2) {
++		t.Fatalf("GeoJSON output is not deterministic across reversed input slices")
++	}
++
++	// IncludeSubjects=false omits subjects.
++	optsNoSubj := opts
++	optsNoSubj.IncludeSubjects = false
++	fcNoSubj, err := cesium.BuildGeoJSON(sc, nil, optsNoSubj)
++	if err != nil {
++		t.Fatalf("BuildGeoJSON no subjects: %v", err)
++	}
++	if len(fcNoSubj.Features) != 7 {
++		t.Fatalf("got %d features without subjects, want 7", len(fcNoSubj.Features))
++	}
++
++	// Empty/nil Features marshals as "features": [].
++	emptyRaw, err := cesium.MarshalGeoJSON(cesium.FeatureCollection{Type: "FeatureCollection"})
++	if err != nil {
++		t.Fatalf("MarshalGeoJSON empty: %v", err)
++	}
++	var decoded map[string]any
++	if err := json.Unmarshal(emptyRaw, &decoded); err != nil {
++		t.Fatalf("unmarshal empty geojson: %v", err)
++	}
++	feats, ok := decoded["features"].([]any)
++	if !ok || len(feats) != 0 {
++		t.Fatalf("expected non-null empty features array, got %s", string(emptyRaw))
++	}
++}
++
++func TestBuildGeoJSON_ValidationErrors(t *testing.T) {
++	t.Parallel()
++	origin := testOrigin()
++
++	if _, err := cesium.BuildGeoJSON(testScene(nil), nil, cesium.DefaultOptions(time.Time{})); !errors.Is(err, cesium.ErrMissingGeoOrigin) {
++		t.Fatalf("got %v, want ErrMissingGeoOrigin", err)
++	}
++	sc := testScene(&origin)
++	sc.Name = ""
++	if _, err := cesium.BuildGeoJSON(sc, nil, cesium.DefaultOptions(time.Time{})); !errors.Is(err, cine.ErrEmptySceneName) {
++		t.Fatalf("got %v, want ErrEmptySceneName", err)
++	}
++	plan := cine.ShotPlan{SceneID: "mismatch"}
++	if _, err := cesium.BuildGeoJSON(testScene(&origin), &plan, cesium.DefaultOptions(time.Time{})); !errors.Is(err, cine.ErrSceneIDMismatch) {
++		t.Fatalf("got %v, want ErrSceneIDMismatch", err)
++	}
++	badOpts := cesium.Options{FPS: cine.FrameRate{Num: 0, Den: 1}}
++	if _, err := cesium.BuildGeoJSON(testScene(&origin), nil, badOpts); !errors.Is(err, cesium.ErrInvalidOptions) {
++		t.Fatalf("got %v, want ErrInvalidOptions", err)
++	}
++}
++
++func TestBuildGeoJSON_SharedSlotFallbackDeterminism(t *testing.T) {
++	t.Parallel()
++	origin := testOrigin()
++	opts := cesium.DefaultOptions(time.Time{})
++
++	makeScene := func(reverse bool) cine.Scene {
++		sc := testScene(&origin)
++		// Two shots with zero Vantage sharing cam_b.
++		sA := cine.ShotSpec{
++			ID:     "shot_a",
++			Name:   "Shared A",
++			Role:   cine.RoleEstablishing,
++			SlotID: "cam_b",
++		}
++		sZ := cine.ShotSpec{
++			ID:     "shot_z",
++			Name:   "Shared Z",
++			Role:   cine.RoleEstablishing,
++			SlotID: "cam_b",
++		}
++		if reverse {
++			sc.Shots = []cine.ShotSpec{sZ, sA}
++		} else {
++			sc.Shots = []cine.ShotSpec{sA, sZ}
++		}
++		sc.Cues = nil
++		return sc
++	}
++
++	fc1, err := cesium.BuildGeoJSON(makeScene(false), nil, opts)
++	if err != nil {
++		t.Fatalf("BuildGeoJSON forward: %v", err)
++	}
++	fc2, err := cesium.BuildGeoJSON(makeScene(true), nil, opts)
++	if err != nil {
++		t.Fatalf("BuildGeoJSON reverse: %v", err)
++	}
++	raw1, err := cesium.MarshalGeoJSON(fc1)
++	if err != nil {
++		t.Fatalf("MarshalGeoJSON forward: %v", err)
++	}
++	raw2, err := cesium.MarshalGeoJSON(fc2)
++	if err != nil {
++		t.Fatalf("MarshalGeoJSON reverse: %v", err)
++	}
++	if string(raw1) != string(raw2) {
++		t.Fatalf("GeoJSON shared-slot fallback is not deterministic:\n%s\nvs\n%s", string(raw1), string(raw2))
++	}
++	found := false
++	for _, f := range fc1.Features {
++		if f.ID == "vantage/slot/cam_b" {
++			found = true
++			if f.Properties["shot_id"] != "shot_a" {
++				t.Fatalf("expected deterministic earliest shot_id shot_a, got %v", f.Properties["shot_id"])
++			}
++		}
++	}
++	if !found {
++		t.Fatal("missing expected feature vantage/slot/cam_b")
++	}
++}

@@ -20,6 +20,23 @@ const ConfigSchemaVersion = 1
 // DefaultConfigFileName is the auto-discovered project config filename.
 const DefaultConfigFileName = "charness.json"
 
+// DefaultCentralConfigPath returns the central cine config path (`~/cine/.config/charness.json`).
+func DefaultCentralConfigPath() string {
+	if dir := strings.TrimSpace(Env("CHARNESS_CONFIG_DIR", "")); dir != "" {
+		return filepath.Join(expandHomePath(dir), DefaultConfigFileName)
+	}
+	return expandHomePath("~/cine/.config/" + DefaultConfigFileName)
+}
+
+// InstallResult describes the result of installing `charness.json` into a central config location.
+type InstallResult struct {
+	SrcPath     string
+	DestPath    string
+	BaseDir     string
+	Mode        string // "symlink" or "copy"
+	SuitesCount int
+}
+
 // ProjectConfig is the versioned JSON configuration schema (`charness.json`)
 // unifying runtime, suite, verification, daily-driver work, eval, lesson
 // promotion, and web management settings.
@@ -29,6 +46,7 @@ type ProjectConfig struct {
 	Suites        map[string]SuiteConfig `json:"suites,omitempty"`
 	Verify        VerifyConfig           `json:"verify"`
 	Work          WorkConfig             `json:"work"`
+	GemVM         GemVMConfig            `json:"gemvm,omitzero"`
 	Eval          EvalConfig             `json:"eval"`
 	Promote       PromoteConfig          `json:"promote"`
 	Web           WebConfig              `json:"web"`
@@ -36,7 +54,11 @@ type ProjectConfig struct {
 
 // RuntimeConfig holds model, CLI binary, sandbox, and root directory defaults.
 type RuntimeConfig struct {
+	ProjectRoot    string          `json:"project_root,omitempty"`
 	RunsDir        string          `json:"runs_dir"`
+	DBPath         string          `json:"db_path,omitempty"`
+	DBBackupDir    string          `json:"db_backup_dir,omitempty"`
+	DBBackupKeep   int             `json:"db_backup_keep,omitempty"`
 	AgyBin         string          `json:"agy_bin,omitempty"`
 	AgySandbox     bool            `json:"agy_sandbox"`
 	MaxConcurrency int             `json:"max_concurrency"`
@@ -44,6 +66,26 @@ type RuntimeConfig struct {
 	BaseHarness    string          `json:"base_harness,omitempty"`
 	Models         ModelConfig     `json:"models"`
 	SpannerCG      SpannerCGConfig `json:"spannercg,omitzero"`
+	Gopls          GoplsConfig     `json:"gopls,omitzero"`
+}
+
+// GoplsConfig configures optional local workspace-scoped `gopls mcp` injection
+// into solver/worker rollouts (leak-free even on replay benchmarks because it
+// only indexes the worker's own isolated checkout).
+type GoplsConfig struct {
+	Enabled bool   `json:"enabled"`
+	Bin     string `json:"bin,omitempty"` // optional path to gopls binary; auto-detected when empty
+}
+
+// GemVMConfig configures `charness2go gemvm` pack/ingest/integrate defaults for
+// the Google Drive (`gdrive/gem/git/{in,out}`) + `github-vm-sync` workflow.
+type GemVMConfig struct {
+	InDir            string `json:"in_dir,omitempty"`
+	OutDir           string `json:"out_dir,omitempty"`
+	DefaultSpannerCG bool   `json:"default_spannercg,omitempty"`
+	MaxLessons       int    `json:"max_lessons,omitempty"`
+	AutoBackup       *bool  `json:"auto_backup,omitempty"`
+	KeepBrief        bool   `json:"keep_brief,omitempty"`
 }
 
 // SpannerCGConfig configures optional warm SpannerCG MCP injection into solver rollouts.
@@ -85,6 +127,7 @@ type SuiteConfig struct {
 	MaxTasks     int      `json:"max_tasks,omitempty"`
 	GoProxyOff   *bool    `json:"go_proxy_off,omitempty"`
 	SpannerCG    *bool    `json:"spannercg,omitempty"`
+	Gopls        *bool    `json:"gopls,omitempty"`
 }
 
 // VerifyConfig configures default post-hoc Go verification and coverage telemetry.
@@ -165,6 +208,9 @@ func DefaultProjectConfig() ProjectConfig {
 		SchemaVersion: ConfigSchemaVersion,
 		Runtime: RuntimeConfig{
 			RunsDir:        "./runs",
+			DBPath:         "~/.local/share/cine-harness2go/charness.db",
+			DBBackupDir:    "~/gdrive/gem/git/state",
+			DBBackupKeep:   10,
 			AgySandbox:     false,
 			MaxConcurrency: DefaultMaxConcurrency,
 			GoProxyOff:     true,
@@ -199,6 +245,12 @@ func DefaultProjectConfig() ProjectConfig {
 			Delivery: DeliveryConfig{
 				NoPush: true,
 			},
+		},
+		GemVM: GemVMConfig{
+			InDir:            "~/gdrive/gem/git/in",
+			OutDir:           "~/gdrive/gem/git/out",
+			DefaultSpannerCG: true,
+			MaxLessons:       5,
 		},
 		Eval: EvalConfig{
 			OutputDir:             "./runs/evals",
@@ -248,9 +300,12 @@ func ParseProjectConfig(raw []byte) (ProjectConfig, error) {
 }
 
 // LoadProjectConfig reads and validates a ProjectConfig JSON file, returning the
-// parsed config and the absolute base directory of the file.
+// parsed config and the absolute base directory for resolving relative paths.
+// If path is a symlink, baseDir is derived from the resolved target so a central
+// symlink (e.g. `~/cine/.config/charness.json -> <repo>/charness.json`) resolves
+// repo-relative paths cleanly. An explicit `runtime.project_root` overrides baseDir.
 func LoadProjectConfig(path string) (ProjectConfig, string, error) {
-	absPath, err := filepath.Abs(path)
+	absPath, err := filepath.Abs(expandHomePath(path))
 	if err != nil {
 		return ProjectConfig{}, "", err
 	}
@@ -262,12 +317,20 @@ func LoadProjectConfig(path string) (ProjectConfig, string, error) {
 	if err != nil {
 		return ProjectConfig{}, "", fmt.Errorf("%s: %w", path, err)
 	}
-	return cfg, filepath.Dir(absPath), nil
+	resolvedPath := absPath
+	if evalPath, eErr := filepath.EvalSymlinks(absPath); eErr == nil && evalPath != "" {
+		resolvedPath = evalPath
+	}
+	baseDir := filepath.Dir(resolvedPath)
+	if strings.TrimSpace(cfg.Runtime.ProjectRoot) != "" {
+		baseDir = ResolveHomeOrConfigPath(baseDir, cfg.Runtime.ProjectRoot)
+	}
+	return cfg, baseDir, nil
 }
 
 // LoadEffectiveConfig loads configuration using the standard precedence chain:
 //
-//	built-in defaults < auto-discovered ./charness.json < explicit configPath < HARNESS2_* env vars
+//	built-in defaults < ~/cine/.config/charness.json < ./charness.json < CHARNESS_CONFIG < explicit configPath < HARNESS2_* env vars
 //
 // Returns the effective config, the base directory for resolving relative paths,
 // and the path of the loaded config file (empty if none existed).
@@ -282,19 +345,34 @@ func LoadEffectiveConfig(cwd, configPath string) (ProjectConfig, string, string,
 
 	target := strings.TrimSpace(configPath)
 	if target == "" {
-		cand := filepath.Join(absCwd, DefaultConfigFileName)
-		if st, stErr := os.Stat(cand); stErr == nil && st.Mode().IsRegular() {
-			target = cand
+		if envCfg := strings.TrimSpace(Env("CHARNESS_CONFIG", "")); envCfg != "" {
+			target = envCfg
+		}
+	}
+	if target == "" {
+		candidates := []string{
+			filepath.Join(absCwd, DefaultConfigFileName),
+			DefaultCentralConfigPath(),
+		}
+		for _, cand := range candidates {
+			if cand == "" {
+				continue
+			}
+			if st, stErr := os.Stat(cand); stErr == nil && st.Mode().IsRegular() {
+				target = cand
+				break
+			}
 		}
 	}
 	if target != "" {
-		loaded, dir, lErr := LoadProjectConfig(target)
+		expanded := expandHomePath(target)
+		loaded, dir, lErr := LoadProjectConfig(expanded)
 		if lErr != nil {
 			return ProjectConfig{}, "", "", lErr
 		}
 		cfg = loaded
 		baseDir = dir
-		absTarget, _ := filepath.Abs(target)
+		absTarget, _ := filepath.Abs(expanded)
 		loadedPath = absTarget
 	}
 
@@ -308,6 +386,12 @@ func LoadEffectiveConfig(cwd, configPath string) (ProjectConfig, string, string,
 func (c *ProjectConfig) ApplyEnvOverrides() error {
 	if v := Env("HARNESS2_RUNS_DIR", ""); v != "" {
 		c.Runtime.RunsDir = v
+	}
+	if v := Env("CHARNESS_DB", Env("HARNESS2_DB_PATH", "")); v != "" {
+		c.Runtime.DBPath = v
+	}
+	if v := Env("CHARNESS_DB_BACKUP_DIR", Env("HARNESS2_DB_BACKUP_DIR", "")); v != "" {
+		c.Runtime.DBBackupDir = v
 	}
 	if v := Env("HARNESS2_AGY_BIN", ""); v != "" {
 		c.Runtime.AgyBin = v
@@ -353,6 +437,13 @@ func (c *ProjectConfig) ApplyEnvOverrides() error {
 	}
 	if v := Env("HARNESS2_SPANNERCG_BIN", ""); v != "" {
 		c.Runtime.SpannerCG.Bin = v
+	}
+	if v := Env("HARNESS2_GOPLS", ""); v != "" {
+		low := strings.ToLower(v)
+		c.Runtime.Gopls.Enabled = low == "1" || low == "true" || low == "yes"
+	}
+	if v := Env("HARNESS2_GOPLS_BIN", ""); v != "" {
+		c.Runtime.Gopls.Bin = v
 	}
 	return nil
 }
@@ -402,8 +493,20 @@ func (c ProjectConfig) ToRuntime(baseDir string) Runtime {
 	if spMaxFiles <= 0 {
 		spMaxFiles = 2
 	}
+	dbPath := ResolveDBPath("", "", c, baseDir, "")
+	dbBackupDir := ResolveHomeOrConfigPath(baseDir, c.Runtime.DBBackupDir)
+	if dbBackupDir == "" {
+		dbBackupDir = expandHomePath("~/gdrive/gem/git/state")
+	}
+	dbBackupKeep := c.Runtime.DBBackupKeep
+	if dbBackupKeep <= 0 {
+		dbBackupKeep = 10
+	}
 	return Runtime{
 		RunsDir:              runsDir,
+		DBPath:               dbPath,
+		DBBackupDir:          dbBackupDir,
+		DBBackupKeep:         dbBackupKeep,
 		AgyBin:               agyBin,
 		AgySandbox:           c.Runtime.AgySandbox,
 		MaxConcurrency:       maxConc,
@@ -417,7 +520,50 @@ func (c ProjectConfig) ToRuntime(baseDir string) Runtime {
 		SpannerCGProjectPath: spProjPath,
 		SpannerCGBin:         strings.TrimSpace(c.Runtime.SpannerCG.Bin),
 		SpannerCGMaxFiles:    spMaxFiles,
+		GoplsEnabled:         c.Runtime.Gopls.Enabled,
+		GoplsBin:             strings.TrimSpace(c.Runtime.Gopls.Bin),
 	}
+}
+
+// DefaultDBPath returns the default local SSD SQLite path (`~/.local/share/cine-harness2go/charness.db`).
+func DefaultDBPath() string {
+	return expandHomePath("~/.local/share/cine-harness2go/charness.db")
+}
+
+// ResolveDBPath resolves the SQLite DB path using the precedence chain:
+//
+//  1. explicit flagDB (`--db`)
+//  2. explicit envDB (or `CHARNESS_DB` / `HARNESS2_DB_PATH` env vars)
+//  3. `cfg.Runtime.DBPath` (when explicitly non-default or when explicitRunsDir == "")
+//  4. `<explicitRunsDir>/charness.db` when an isolated `--runs-dir` was explicitly supplied
+//  5. DefaultDBPath() (`~/.local/share/cine-harness2go/charness.db`)
+func ResolveDBPath(flagDB, envDB string, cfg ProjectConfig, baseDir, explicitRunsDir string) string {
+	if s := strings.TrimSpace(flagDB); s != "" {
+		return ResolveHomeOrConfigPath("", s)
+	}
+	if s := strings.TrimSpace(envDB); s != "" {
+		return ResolveHomeOrConfigPath("", s)
+	}
+	if v := Env("CHARNESS_DB", Env("HARNESS2_DB_PATH", "")); v != "" {
+		return ResolveHomeOrConfigPath("", v)
+	}
+	if r := strings.TrimSpace(explicitRunsDir); r != "" {
+		return filepath.Join(ResolveHomeOrConfigPath("", r), "charness.db")
+	}
+	if s := strings.TrimSpace(cfg.Runtime.DBPath); s != "" {
+		return ResolveHomeOrConfigPath(baseDir, s)
+	}
+	return DefaultDBPath()
+}
+
+// ResolveHomeOrConfigPath expands `~/` first, then resolves relative paths against baseDir (or cwd if empty).
+func ResolveHomeOrConfigPath(baseDir, p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	expanded := expandHomePath(trimmed)
+	return ResolveConfigPath(baseDir, expanded)
 }
 
 // ResolveSuite returns a copy of the named suite with paths resolved against baseDir
@@ -488,15 +634,105 @@ func ResolveConfigPath(baseDir, p string) string {
 }
 
 // SaveProjectConfig validates and writes cfg atomically as pretty-printed JSON.
+// If path is an existing symlink, it writes atomically to the symlink target so
+// central symlinks (e.g. `~/cine/.config/charness.json`) stay linked to the repo file.
 func SaveProjectConfig(path string, cfg ProjectConfig) error {
 	if err := ValidateProjectConfig(cfg); err != nil {
 		return err
+	}
+	target := expandHomePath(path)
+	if lst, err := os.Lstat(target); err == nil && lst.Mode()&os.ModeSymlink != 0 {
+		if resolved, rErr := filepath.EvalSymlinks(target); rErr == nil && resolved != "" {
+			target = resolved
+		}
 	}
 	enc, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return fsx.AtomicWrite(path, append(enc, '\n'), 0o644)
+	return fsx.AtomicWrite(target, append(enc, '\n'), 0o644)
+}
+
+// InstallConfigFile installs a validated `charness.json` into destPath (defaulting
+// to `~/cine/.config/charness.json`). By default it installs an atomic symlink
+// pointing to the source file so edits stay in sync with Git; when copyMode is true
+// it writes a standalone copy with `runtime.project_root` pinned to the source baseDir.
+func InstallConfigFile(srcPath, destPath string, copyMode bool) (InstallResult, error) {
+	srcExpanded := expandHomePath(strings.TrimSpace(srcPath))
+	if srcExpanded == "" {
+		return InstallResult{}, errors.New("config: install source path is required")
+	}
+	absSrc, err := filepath.Abs(srcExpanded)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	cfg, baseDir, err := LoadProjectConfig(absSrc)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	evalSrc := absSrc
+	if resolved, rErr := filepath.EvalSymlinks(absSrc); rErr == nil && resolved != "" {
+		evalSrc = resolved
+	}
+
+	destExpanded := expandHomePath(strings.TrimSpace(destPath))
+	if destExpanded == "" {
+		destExpanded = DefaultCentralConfigPath()
+	}
+	absDest, err := filepath.Abs(destExpanded)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(absDest), 0o755); err != nil {
+		return InstallResult{}, fmt.Errorf("config: create %s: %w", filepath.Dir(absDest), err)
+	}
+
+	mode := "symlink"
+	if copyMode {
+		mode = "copy"
+		if strings.TrimSpace(cfg.Runtime.ProjectRoot) == "" {
+			cfg.Runtime.ProjectRoot = baseDir
+		}
+		if lst, lErr := os.Lstat(absDest); lErr == nil && lst.Mode()&os.ModeSymlink != 0 {
+			if rmErr := os.Remove(absDest); rmErr != nil {
+				return InstallResult{}, fmt.Errorf("config: remove existing symlink %s: %w", absDest, rmErr)
+			}
+		}
+		if err := SaveProjectConfig(absDest, cfg); err != nil {
+			return InstallResult{}, err
+		}
+	} else {
+		if absDest == evalSrc {
+			return InstallResult{
+				SrcPath:     evalSrc,
+				DestPath:    absDest,
+				BaseDir:     baseDir,
+				Mode:        mode,
+				SuitesCount: len(cfg.Suites),
+			}, nil
+		}
+		tmpLink := fmt.Sprintf("%s.tmp.%d", absDest, os.Getpid())
+		_ = os.Remove(tmpLink)
+		if err := os.Symlink(evalSrc, tmpLink); err != nil {
+			return InstallResult{}, fmt.Errorf("config: symlink %s -> %s: %w", absDest, evalSrc, err)
+		}
+		if err := os.Rename(tmpLink, absDest); err != nil {
+			_ = os.Remove(tmpLink)
+			return InstallResult{}, fmt.Errorf("config: install symlink %s: %w", absDest, err)
+		}
+	}
+
+	verified, verifiedBase, err := LoadProjectConfig(absDest)
+	if err != nil {
+		return InstallResult{}, fmt.Errorf("config: verify installed %s: %w", absDest, err)
+	}
+	return InstallResult{
+		SrcPath:     evalSrc,
+		DestPath:    absDest,
+		BaseDir:     verifiedBase,
+		Mode:        mode,
+		SuitesCount: len(verified.Suites),
+	}, nil
 }
 
 // ValidateProjectConfig checks semantic bounds and allowed enum values on cfg.
@@ -668,7 +904,11 @@ func ProjectConfigJSONSchema() map[string]any {
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
+					"project_root":    map[string]any{"type": "string"},
 					"runs_dir":        map[string]any{"type": "string"},
+					"db_path":         map[string]any{"type": "string"},
+					"db_backup_dir":   map[string]any{"type": "string"},
+					"db_backup_keep":  map[string]any{"type": "integer", "minimum": 1},
 					"agy_bin":         map[string]any{"type": "string"},
 					"agy_sandbox":     map[string]any{"type": "boolean"},
 					"max_concurrency": map[string]any{"type": "integer", "minimum": 1},
@@ -682,6 +922,26 @@ func ProjectConfigJSONSchema() map[string]any {
 							"proposer": map[string]any{"type": "string"},
 							"selector": map[string]any{"type": "string"},
 							"judge":    map[string]any{"type": "string"},
+						},
+					},
+					"spannercg": map[string]any{
+						"type":                 "object",
+						"additionalProperties": false,
+						"properties": map[string]any{
+							"enabled":      map[string]any{"type": "boolean"},
+							"backend":      map[string]any{"type": "string", "enum": []string{"sqlite", "omni", "cloud"}},
+							"endpoint":     map[string]any{"type": "string"},
+							"project_path": map[string]any{"type": "string"},
+							"bin":          map[string]any{"type": "string"},
+							"max_files":    map[string]any{"type": "integer", "minimum": 1},
+						},
+					},
+					"gopls": map[string]any{
+						"type":                 "object",
+						"additionalProperties": false,
+						"properties": map[string]any{
+							"enabled": map[string]any{"type": "boolean"},
+							"bin":     map[string]any{"type": "string"},
 						},
 					},
 				},
@@ -707,6 +967,8 @@ func ProjectConfigJSONSchema() map[string]any {
 						"only_tasks":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 						"max_tasks":     map[string]any{"type": "integer", "minimum": 0},
 						"go_proxy_off":  map[string]any{"type": "boolean"},
+						"spannercg":     map[string]any{"type": "boolean"},
+						"gopls":         map[string]any{"type": "boolean"},
 					},
 				},
 			},
@@ -758,6 +1020,18 @@ func ProjectConfigJSONSchema() map[string]any {
 							"graph_sync_bin":      map[string]any{"type": "string"},
 						},
 					},
+				},
+			},
+			"gemvm": map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"in_dir":            map[string]any{"type": "string"},
+					"out_dir":           map[string]any{"type": "string"},
+					"default_spannercg": map[string]any{"type": "boolean"},
+					"max_lessons":       map[string]any{"type": "integer", "minimum": 0},
+					"auto_backup":       map[string]any{"type": "boolean"},
+					"keep_brief":        map[string]any{"type": "boolean"},
 				},
 			},
 			"eval": map[string]any{

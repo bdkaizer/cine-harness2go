@@ -1,0 +1,89 @@
+{
+  "name": "cine-replay-v5",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "cine-tools-gem-apply-scip-sync",
+      "domain": "cli-tools",
+      "bundle": "bundles/cine-tools-gem-apply-scip-sync.bundle",
+      "prompt_file": "prompts/cine-tools-gem-apply-scip-sync.md",
+      "timeout_sec": 900,
+      "verify": {
+        "test_patch": "hidden_tests/cine-tools-gem-apply-scip-sync.test.patch",
+        "go_test_packages": [
+          "./cmd/gem-apply/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "cine-harness2go-pack-workspace-sync",
+      "domain": "workflow-cli",
+      "bundle": "bundles/cine-harness2go-pack-workspace-sync.bundle",
+      "prompt_file": "prompts/cine-harness2go-pack-workspace-sync.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/cine-harness2go-pack-workspace-sync.test.patch",
+        "go_test_packages": [
+          "./internal/bench/godev/...",
+          "./internal/config/...",
+          "./cmd/charness2go/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-fx-previs-analyzer",
+      "domain": "kinematic-previs",
+      "bundle": "bundles/cine-fx-previs-analyzer.bundle",
+      "prompt_file": "prompts/cine-fx-previs-analyzer.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/cine-fx-previs-analyzer.test.patch",
+        "go_test_packages": [
+          "./pkg/previs/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-fx-cesium-czml",
+      "domain": "geospatial-3d",
+      "bundle": "bundles/cine-fx-cesium-czml.bundle",
+      "prompt_file": "prompts/cine-fx-cesium-czml.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/cine-fx-cesium-czml.test.patch",
+        "go_test_packages": [
+          "./pkg/cesium/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "staged-preflight-analyzer",
+      "domain": "shoot-readiness",
+      "bundle": "bundles/staged-preflight-analyzer.bundle",
+      "prompt_file": "prompts/staged-preflight-analyzer.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/staged-preflight-analyzer.test.patch",
+        "go_test_packages": [
+          "./internal/preflight/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    }
+  ]
+}

@@ -92,16 +92,158 @@ func ResolveSpannerCGBin(explicit string) (string, error) {
 	return "", fmt.Errorf("agy: spannercg CLI not found on PATH or ~/.nvm; install with `npm i -g @google-cloud/spannercg` or set runtime.spannercg.bin")
 }
 
+// GoplsOptions configures optional local workspace-scoped `gopls mcp` server
+// injection into each rollout's isolated `$HOME/.gemini/config/mcp_config.json`.
+// Leak-free even on time-travel replays because `gopls mcp` only indexes the
+// worker's own isolated checkout and pinned GOMODCACHE.
+type GoplsOptions struct {
+	Enabled bool
+	Bin     string // optional path to gopls binary; auto-detected from PATH or ~/go/bin/gopls
+}
+
+// ResolveGoplsBin locates the local `gopls` binary (PATH, ~/go/bin/gopls,
+// ~/.local/bin/gopls, or GOPATH/bin/gopls).
+func ResolveGoplsBin(explicit string) (string, error) {
+	if p := strings.TrimSpace(explicit); p != "" {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			abs, aErr := filepath.Abs(p)
+			if aErr == nil {
+				return abs, nil
+			}
+			return p, nil
+		}
+		if found, err := exec.LookPath(p); err == nil && found != "" {
+			return found, nil
+		}
+		return "", fmt.Errorf("agy: gopls binary not found at %q", p)
+	}
+
+	if found, err := exec.LookPath("gopls"); err == nil && found != "" {
+		return found, nil
+	}
+	var cands []string
+	if gp := strings.TrimSpace(os.Getenv("GOPATH")); gp != "" {
+		cands = append(cands, filepath.Join(gp, "bin", "gopls"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cands = append(cands,
+			filepath.Join(home, "go", "bin", "gopls"),
+			filepath.Join(home, ".local", "bin", "gopls"),
+		)
+	}
+	for _, cand := range cands {
+		if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("agy: gopls binary not found on PATH or ~/go/bin; install with `go install golang.org/x/tools/gopls@latest` or set runtime.gopls.bin")
+}
+
 // InstallSpannerCGMCP writes `<isolatedHome>/.gemini/config/mcp_config.json`
 // registering the local warm `spannercg serve --mcp` stdio server with
 // `spannercg_explore` marked eager. When cfg.Enabled is false, this is a no-op.
 func InstallSpannerCGMCP(isolatedHome string, cfg SpannerCGOptions) error {
-	if !cfg.Enabled {
+	return InstallRolloutMCPs(isolatedHome, cfg, GoplsOptions{}, "", "", "", false)
+}
+
+// InstallRolloutMCPs writes `<isolatedHome>/.gemini/config/mcp_config.json`
+// registering any enabled rollout MCP servers (`spannercg` and/or local
+// workspace-scoped `gopls mcp`). When neither is enabled, this is a no-op.
+func InstallRolloutMCPs(isolatedHome string, spanner SpannerCGOptions, goplsCfg GoplsOptions, goCache, goModCache, goPath string, goProxyOff bool) error {
+	if !spanner.Enabled && !goplsCfg.Enabled {
 		return nil
 	}
+	doc := agyMCPConfig{
+		MCPServers: map[string]agyMCPServer{},
+	}
+
+	if spanner.Enabled {
+		srv, err := buildSpannerCGServer(isolatedHome, spanner)
+		if err != nil {
+			return err
+		}
+		doc.MCPServers["spannercg"] = srv
+	}
+
+	if goplsCfg.Enabled {
+		srv, err := buildGoplsServer(goplsCfg, goCache, goModCache, goPath, goProxyOff)
+		if err != nil {
+			return err
+		}
+		doc.MCPServers["gopls"] = srv
+	}
+
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("agy: marshal mcp_config.json: %w", err)
+	}
+	dst := filepath.Join(isolatedHome, ".gemini", "config", "mcp_config.json")
+	if err := fsx.AtomicWrite(dst, append(raw, '\n'), 0o600); err != nil {
+		return fmt.Errorf("agy: write %s: %w", dst, err)
+	}
+	return nil
+}
+
+func buildGoplsServer(cfg GoplsOptions, goCache, goModCache, goPath string, goProxyOff bool) (agyMCPServer, error) {
+	bin, err := ResolveGoplsBin(cfg.Bin)
+	if err != nil {
+		return agyMCPServer{}, err
+	}
+	envMap := map[string]string{
+		"GOWORK": "off",
+	}
+	if goCache != "" {
+		envMap["GOCACHE"] = goCache
+	}
+	if goModCache != "" {
+		envMap["GOMODCACHE"] = goModCache
+	}
+	if goPath != "" {
+		envMap["GOPATH"] = goPath
+	}
+	if goProxyOff {
+		envMap["GOPROXY"] = "off"
+	}
+	// Ensure `gopls` can always invoke `go` and `gofmt` inside isolated rollouts.
+	pathDirs := []string{filepath.Dir(bin)}
+	if goBin, err := exec.LookPath("go"); err == nil && goBin != "" {
+		if resolved, rErr := filepath.EvalSymlinks(goBin); rErr == nil {
+			pathDirs = append(pathDirs, filepath.Dir(resolved))
+		}
+		pathDirs = append(pathDirs, filepath.Dir(goBin))
+	} else {
+		pathDirs = append(pathDirs, "/usr/local/go/bin")
+	}
+	hostPath := os.Getenv("PATH")
+	if hostPath == "" {
+		hostPath = "/usr/local/bin:/usr/bin:/bin"
+	}
+	for _, d := range pathDirs {
+		if d != "" && !strings.Contains(hostPath, d) {
+			hostPath = d + string(os.PathListSeparator) + hostPath
+		}
+	}
+	envMap["PATH"] = hostPath
+
+	return agyMCPServer{
+		Command:  bin,
+		Args:     []string{"mcp"},
+		Disabled: false,
+		Env:      envMap,
+		// Mark only the 3 highest-signal read/check tools eager so the rest
+		// stay lazy and don't bloat worker tool context.
+		Tools: map[string]agyMCPToolCfg{
+			"go_package_api":       {Eager: true},
+			"go_diagnostics":       {Eager: true},
+			"go_symbol_references": {Eager: true},
+		},
+	}, nil
+}
+
+func buildSpannerCGServer(isolatedHome string, cfg SpannerCGOptions) (agyMCPServer, error) {
 	bin, err := ResolveSpannerCGBin(cfg.Bin)
 	if err != nil {
-		return err
+		return agyMCPServer{}, err
 	}
 	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
 	if backend == "" {
@@ -117,10 +259,10 @@ func InstallSpannerCGMCP(isolatedHome string, cfg SpannerCGOptions) error {
 			}
 		}
 		if projectPath == "" {
-			return fmt.Errorf("agy: spannercg sqlite backend requires project_path")
+			return agyMCPServer{}, fmt.Errorf("agy: spannercg sqlite backend requires project_path")
 		}
 		if _, stErr := os.Stat(filepath.Join(projectPath, ".spannercg")); stErr != nil {
-			return fmt.Errorf("agy: spannercg sqlite index not found at %s/.spannercg (run cine-graph-sync first): %w", projectPath, stErr)
+			return agyMCPServer{}, fmt.Errorf("agy: spannercg sqlite index not found at %s/.spannercg (run cine-graph-sync first): %w", projectPath, stErr)
 		}
 		// Point XDG_CONFIG_HOME to the isolated home so spannercg never reads
 		// a host-level Omni/Cloud config.json when running in pure SQLite mode.
@@ -169,29 +311,15 @@ func InstallSpannerCGMCP(isolatedHome string, cfg SpannerCGOptions) error {
 		}
 	}
 
-	doc := agyMCPConfig{
-		MCPServers: map[string]agyMCPServer{
-			"spannercg": {
-				Command:  cmdBin,
-				Args:     cmdArgs,
-				Disabled: false,
-				Env:      envMap,
-				Tools: map[string]agyMCPToolCfg{
-					"spannercg_explore": {Eager: true},
-				},
-			},
+	return agyMCPServer{
+		Command:  cmdBin,
+		Args:     cmdArgs,
+		Disabled: false,
+		Env:      envMap,
+		Tools: map[string]agyMCPToolCfg{
+			"spannercg_explore": {Eager: true},
 		},
-	}
-
-	raw, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("agy: marshal mcp_config.json: %w", err)
-	}
-	dst := filepath.Join(isolatedHome, ".gemini", "config", "mcp_config.json")
-	if err := fsx.AtomicWrite(dst, append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("agy: write %s: %w", dst, err)
-	}
-	return nil
+	}, nil
 }
 
 // SeedWorkspaceSpannerCG ensures wsDir has a `spannercg.json` pointing at the

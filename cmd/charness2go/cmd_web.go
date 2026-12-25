@@ -17,6 +17,7 @@ func runWebCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fs.SetOutput(stderr)
 
 	cfgPath := fs.String("config", "", "Path to charness.json (defaults to ./charness.json)")
+	dbFlag := fs.String("db", "", "SQLite database path override")
 	addr := fs.String("addr", "", "Listen address (defaults to config web.addr or 127.0.0.1:8787)")
 	allowRemote := fs.Bool("allow-remote", false, "Allow binding to non-loopback network interfaces")
 
@@ -35,6 +36,7 @@ func runWebCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	srv, err := web.NewServer(web.Options{
 		ConfigPath:  strings.TrimSpace(*cfgPath),
 		BaseDir:     cwd,
+		DBPath:      strings.TrimSpace(*dbFlag),
 		Addr:        strings.TrimSpace(*addr),
 		AllowRemote: *allowRemote,
 		Dispatch: func(jctx context.Context, jargs []string, jout, jerr io.Writer) int {

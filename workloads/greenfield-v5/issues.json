@@ -1,0 +1,70 @@
+{
+  "issues": [
+    {
+      "id": "fx13-freed-ingest",
+      "domain": "tracking-ingest",
+      "repo": "../../../cine-fx",
+      "base_ref": "main",
+      "branch": "feat/fx13-freed-ingest",
+      "pr_title": "feat(freed): add FreeD D1 binary ingest codec, SLERP/low-pass smoother, and UDP listener",
+      "prompt_file": "prompts/fx13-freed-ingest.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx14-usd-ascii-exporter",
+      "domain": "scene-interchange",
+      "repo": "../../../cine-fx",
+      "base_ref": "main",
+      "branch": "feat/fx14-usd-ascii-exporter",
+      "pr_title": "feat(usda): add deterministic OpenUSD ASCII stage/camera exporter and cine-fx-usda CLI",
+      "prompt_file": "prompts/fx14-usd-ascii-exporter.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-cue-sequencer",
+      "domain": "show-automation",
+      "repo": "../../../staged",
+      "base_ref": "main",
+      "branch": "feat/staged-cue-sequencer",
+      "pr_title": "feat(sequencer): add automated ShotPlan cue-list runner with authority preemption interlock",
+      "prompt_file": "prompts/staged-cue-sequencer.md",
+      "run_verify": true,
+      "verify": {
+        "go_test_packages": [
+          "./internal/sequencer/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-take-journal",
+      "domain": "take-persistence",
+      "repo": "../../../staged",
+      "base_ref": "main",
+      "branch": "feat/staged-take-journal",
+      "pr_title": "feat(journal): add crash-resilient checksummed NDJSON take journal and EventBus recorder",
+      "prompt_file": "prompts/staged-take-journal.md",
+      "run_verify": true,
+      "verify": {
+        "go_test_packages": [
+          "./internal/journal/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

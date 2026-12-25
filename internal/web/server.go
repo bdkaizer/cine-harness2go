@@ -19,6 +19,7 @@ import (
 	"sync"
 
 	"github.com/bdkaizer/cine-harness2go/internal/config"
+	"github.com/bdkaizer/cine-harness2go/internal/core/store"
 )
 
 //go:embed ui/*
@@ -31,6 +32,7 @@ type DispatchFunc func(ctx context.Context, args []string, stdout, stderr io.Wri
 type Options struct {
 	ConfigPath  string
 	BaseDir     string
+	DBPath      string
 	Addr        string
 	AllowRemote bool
 	Dispatch    DispatchFunc
@@ -46,6 +48,7 @@ type Server struct {
 	cfg     config.ProjectConfig
 	promoMu sync.Mutex
 
+	db   *store.Store
 	jobs *JobManager
 	mux  *http.ServeMux
 }
@@ -105,18 +108,36 @@ func NewServer(opts Options) (*Server, error) {
 	}
 
 	runsDir := cfg.ToRuntime(resolvedDir).RunsDir
-	jm := NewJobManager(filepath.Join(runsDir, "_web_jobs"), opts.Dispatch)
+	dbPath := strings.TrimSpace(opts.DBPath)
+	if dbPath == "" {
+		dbPath = config.ResolveDBPath("", "", cfg, resolvedDir, "")
+	}
+	db, dbErr := store.Open(dbPath)
+	if dbErr != nil {
+		// Fall back to runsDir-local SQLite if default XDG path is unavailable (e.g., strict sandbox).
+		db, _ = store.Open(filepath.Join(runsDir, "charness.db"))
+	}
+	jm := NewJobManagerWithStore(filepath.Join(runsDir, "_web_jobs"), db, opts.Dispatch)
 
 	s := &Server{
 		configPath: cfgPath,
 		baseDir:    resolvedDir,
 		addr:       addr,
 		cfg:        cfg,
+		db:         db,
 		jobs:       jm,
 		mux:        http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s, nil
+}
+
+// Close releases the underlying SQLite store held by the Server.
+func (s *Server) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
 }
 
 // Addr returns the configured TCP listen address.
@@ -146,8 +167,10 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	case <-ctx.Done():
 		_ = srv.Close()
 		s.jobs.CancelAll()
+		_ = s.Close()
 		return nil
 	case sErr := <-errCh:
+		_ = s.Close()
 		return sErr
 	}
 }
@@ -210,6 +233,18 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/harnesses/{name}", s.handleGetHarness)
 	s.mux.HandleFunc("PUT /api/harnesses/{name}/file", s.handlePutHarnessFile)
 	s.mux.HandleFunc("POST /api/harnesses/{name}/validate", s.handleValidateHarness)
+
+	// SQLite Store & Gemini VM Dispatches
+	s.mux.HandleFunc("GET /api/db/status", s.handleDBStatus)
+	s.mux.HandleFunc("POST /api/db/backup", s.handleDBBackup)
+	s.mux.HandleFunc("POST /api/db/migrate", s.handleDBMigrate)
+	s.mux.HandleFunc("GET /api/db/lessons", s.handleDBLessons)
+	s.mux.HandleFunc("GET /api/gemvm/repos", s.handleGemVMRepos)
+	s.mux.HandleFunc("GET /api/gemvm/dispatches", s.handleListVMDispatches)
+	s.mux.HandleFunc("GET /api/gemvm/dispatches/{id}", s.handleGetVMDispatch)
+	s.mux.HandleFunc("POST /api/gemvm/pack", s.handleGemVMPack)
+	s.mux.HandleFunc("POST /api/gemvm/ingest", s.handleGemVMIngest)
+	s.mux.HandleFunc("POST /api/gemvm/dispatches/{id}/integrate", s.handleGemVMIntegrate)
 
 	// Embedded static SPA UI
 	uiSub, err := fs.Sub(embeddedUI, "ui")

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/bdkaizer/cine-harness2go/internal/core/store"
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 )
 
@@ -54,6 +55,7 @@ type liveJob struct {
 // JobManager launches, tracks, cancels, persists, and streams background jobs.
 type JobManager struct {
 	storeDir string
+	db       *store.Store
 	dispatch DispatchFunc
 
 	mu   sync.RWMutex
@@ -63,8 +65,14 @@ type JobManager struct {
 
 // NewJobManager constructs a JobManager rooted at storeDir and reloads any saved history.
 func NewJobManager(storeDir string, dispatch DispatchFunc) *JobManager {
+	return NewJobManagerWithStore(storeDir, nil, dispatch)
+}
+
+// NewJobManagerWithStore constructs a JobManager backed by SQLite (with JSON fallback).
+func NewJobManagerWithStore(storeDir string, db *store.Store, dispatch DispatchFunc) *JobManager {
 	jm := &JobManager{
 		storeDir: storeDir,
+		db:       db,
 		dispatch: dispatch,
 		jobs:     make(map[string]*liveJob),
 	}
@@ -73,6 +81,29 @@ func NewJobManager(storeDir string, dispatch DispatchFunc) *JobManager {
 }
 
 func (jm *JobManager) loadPersisted() {
+	if jm.db != nil {
+		if recs, err := jm.db.ListWebJobs(context.Background(), 200); err == nil {
+			for _, rec := range recs {
+				j := Job{
+					ID:          rec.JobID,
+					Kind:        rec.Kind,
+					Args:        rec.Args,
+					Status:      rec.Status,
+					ExitCode:    rec.ExitCode,
+					StartedAt:   rec.StartedAt,
+					FinishedAt:  rec.FinishedAt,
+					DurationSec: rec.DurationSec,
+					Error:       rec.Error,
+					Logs:        rec.Logs,
+				}
+				if j.Status == "running" {
+					j.Status = "cancelled"
+					j.Error = "server restarted while job was running"
+				}
+				jm.jobs[j.ID] = &liveJob{data: j, closed: true}
+			}
+		}
+	}
 	if jm.storeDir == "" {
 		return
 	}
@@ -87,6 +118,9 @@ func (jm *JobManager) loadPersisted() {
 		}
 		var j Job
 		if json.Unmarshal(raw, &j) == nil && j.ID != "" {
+			if _, exists := jm.jobs[j.ID]; exists {
+				continue
+			}
 			if j.Status == "running" {
 				j.Status = "cancelled"
 				j.Error = "server restarted while job was running"
@@ -160,10 +194,24 @@ func (jm *JobManager) run(ctx context.Context, lj *liveJob, started time.Time) {
 }
 
 func (jm *JobManager) persist(lj *liveJob) {
+	snap := lj.snapshot()
+	if jm.db != nil {
+		_ = jm.db.UpsertWebJob(context.Background(), store.WebJobRecord{
+			JobID:       snap.ID,
+			Kind:        snap.Kind,
+			Args:        snap.Args,
+			Status:      snap.Status,
+			ExitCode:    snap.ExitCode,
+			StartedAt:   snap.StartedAt,
+			FinishedAt:  snap.FinishedAt,
+			DurationSec: snap.DurationSec,
+			Error:       snap.Error,
+			Logs:        snap.Logs,
+		})
+	}
 	if jm.storeDir == "" {
 		return
 	}
-	snap := lj.snapshot()
 	enc, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return
