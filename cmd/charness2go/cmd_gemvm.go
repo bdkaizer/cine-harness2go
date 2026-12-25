@@ -256,6 +256,7 @@ func runGemVMIngestCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 		if it.Error != "" {
 			_, _ = fmt.Fprintf(stdout, "             error: %s\n", it.Error)
 		}
+		printVerifyFailures(stdout, it.VerifyScore)
 	}
 	if failed > 0 {
 		return 2
@@ -503,6 +504,12 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	for _, it := range res.Items {
 		_, _ = fmt.Fprintf(stdout, "[%-10s] %-22s %s %s (%s)\n", it.Status, it.DispatchID, it.Repo, it.Branch, it.BaseSHA)
+		if it.Error != "" {
+			_, _ = fmt.Fprintf(stdout, "             error: %s\n", it.Error)
+		}
+		if it.Status == "failed" {
+			printVerifyFailures(stdout, it.VerifyScore)
+		}
 	}
 	if res.GemApplyOutput != "" {
 		_, _ = fmt.Fprintln(stdout, res.GemApplyOutput)
@@ -524,4 +531,29 @@ func shouldAutoBackup(cfg config.ProjectConfig) bool {
 		return true
 	}
 	return *cfg.GemVM.AutoBackup
+}
+
+func printVerifyFailures(w io.Writer, score map[string]any) {
+	if score == nil {
+		return
+	}
+	if np, okP := score["n_passed"].(int); okP {
+		if nc, okC := score["n_criteria"].(int); okC && nc > 0 && np != nc {
+			_, _ = fmt.Fprintf(w, "             score: %d/%d\n", np, nc)
+		}
+	}
+	switch ft := score["failed_tests"].(type) {
+	case []string:
+		if len(ft) > 0 {
+			_, _ = fmt.Fprintf(w, "             failed_tests: %s\n", strings.Join(ft, ", "))
+		}
+	case []any:
+		if len(ft) > 0 {
+			parts := make([]string, 0, len(ft))
+			for _, v := range ft {
+				parts = append(parts, fmt.Sprint(v))
+			}
+			_, _ = fmt.Fprintf(w, "             failed_tests: %s\n", strings.Join(parts, ", "))
+		}
+	}
 }
