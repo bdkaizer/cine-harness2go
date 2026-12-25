@@ -883,7 +883,7 @@ func DiscoverStarterConfig(rootDir string) ProjectConfig {
 		sc.K = 1
 		sc.Modes = []string{"parallel"}
 		sc.Workers = 2
-		sc.Tag = "helium"
+		sc.Tag = "neon-low"
 		cfg.Suites[suiteKey] = sc
 	}
 	return cfg

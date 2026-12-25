@@ -27,7 +27,7 @@ const (
 	// DefaultSelectorModel is the default agy model ID for blind selection and reflection.
 	DefaultSelectorModel = "gemini-4-neon-high"
 	// DefaultSolverModel is the default agy model ID for benchmark rollouts.
-	DefaultSolverModel = "gemini-helium-medium"
+	DefaultSolverModel = "gemini-4-neon-low"
 )
 
 // Error represents a missing or malformed deployment setting with remediation guidance.
