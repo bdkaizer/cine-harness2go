@@ -216,6 +216,9 @@ func TestVMResultReportPlainStringLessonsAndBriefRFC3339(t *testing.T) {
 	if !strings.Contains(brief, `"created_at_utc"`) || !strings.Contains(brief, "RFC3339") {
 		t.Fatalf("expected brief template to pin RFC3339 created_at_utc, got:\n%s", brief)
 	}
+	if !strings.Contains(brief, "/tmp/work/vm-20261225-001") || !strings.Contains(brief, "/tmp/gem-out/") {
+		t.Fatalf("expected brief template to specify isolated /tmp/work clone and /tmp/gem-out/ batch staging, got:\n%s", brief)
+	}
 }
 
 func TestLandVMOutputsEndToEnd(t *testing.T) {
