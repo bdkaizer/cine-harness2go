@@ -296,3 +296,38 @@ func TestStagePruneApplyRollbackAndDismiss(t *testing.T) {
 		t.Fatalf("restore failed: ids=%v err=%v", ids, err)
 	}
 }
+
+func TestFilterCandidatesEnforcesLayeredJudgeGates(t *testing.T) {
+	t.Parallel()
+	ciOK := true
+	maxZero := 0
+	cands := []eval.LessonCandidate{
+		{
+			ID: "clean-1", ConfidenceLevel: "high", Lesson: "Clean lesson",
+			JudgeScore: &eval.LessonJudgeScore{NPassed: 10, NCriteria: 10, Frac: 1.0, AllPass: true, CIOK: &ciOK, LLMJudgeVerdict: "pass"},
+		},
+		{
+			ID: "ff-defect", ConfidenceLevel: "high", Lesson: "Had fail-first defect",
+			JudgeScore: &eval.LessonJudgeScore{NPassed: 10, NCriteria: 10, Frac: 1.0, AllPass: true, CIOK: &ciOK, FailFirstRepros: 1, LLMJudgeVerdict: "fail"},
+		},
+		{
+			ID: "static-block", ConfidenceLevel: "high", Lesson: "Had AP-01",
+			JudgeScore: &eval.LessonJudgeScore{NPassed: 10, NCriteria: 10, Frac: 1.0, AllPass: true, CIOK: &ciOK, StaticBlocking: 1},
+		},
+	}
+
+	got := promote.FilterCandidates(cands, promote.Policy{
+		MinScoreFrac:        0.95,
+		RequireCIPass:       true,
+		RequireCleanStatic:  true,
+		RequireLLMJudgePass: true,
+		MaxBlockingFindings: &maxZero,
+		MinConfidence:       "medium",
+	})
+	if len(got.Eligible) != 1 || got.Eligible[0].ID != "clean-1" {
+		t.Fatalf("Eligible = %+v, want only clean-1 (skipped=%+v)", got.Eligible, got.Skipped)
+	}
+	if len(got.Skipped) != 2 {
+		t.Fatalf("Skipped = %+v, want 2", got.Skipped)
+	}
+}

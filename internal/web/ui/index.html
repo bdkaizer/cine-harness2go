@@ -145,6 +145,8 @@
               <label class="inline-check"><input id="job-dryrun" type="checkbox" /> <span>--dry-run</span></label>
               <label class="inline-check"><input id="job-bases" type="checkbox" /> <span>--bases</span></label>
               <label class="inline-check"><input id="job-autoapply" type="checkbox" /> <span>--auto-apply</span></label>
+              <label class="inline-check"><input id="job-llm-judge" type="checkbox" /> <span>--llm-judge</span></label>
+              <label class="inline-check"><input id="job-fail-first" type="checkbox" /> <span>--fail-first-judge</span></label>
             </div>
             <div class="btn-row">
               <button id="btn-launch-job" class="btn btn-primary">Launch Job</button>
@@ -200,6 +202,7 @@
               <label><span>Solver Model</span><input id="cfg-model-solver" type="text" /></label>
               <label><span>Proposer Model</span><input id="cfg-model-proposer" type="text" /></label>
               <label><span>Selector Model</span><input id="cfg-model-selector" type="text" /></label>
+              <label><span>Judge Model (Layer 3)</span><input id="cfg-model-judge" type="text" placeholder="gemini-4-neon-medium" /></label>
             </div>
             <div class="checkbox-row">
               <label class="inline-check"><input id="cfg-goproxy-off" type="checkbox" /> <span>GOPROXY=off</span></label>
@@ -211,6 +214,15 @@
               <label><span>Verify Timeout (s)</span><input id="cfg-verify-timeout" type="number" min="1" /></label>
               <label><span>Min Coverage (%)</span><input id="cfg-eval-mincov" type="number" min="0" max="100" step="0.5" /></label>
               <label><span>Max Score Regression (%)</span><input id="cfg-eval-maxreg" type="number" min="0" max="100" step="0.1" /></label>
+              <label>
+                <span>Layer 2 Static Mode</span>
+                <select id="cfg-verify-static-mode"><option value="advisory">advisory</option><option value="blocking">blocking</option></select>
+              </label>
+              <label>
+                <span>Layer 3 Judge Gate</span>
+                <select id="cfg-verify-llm-gate"><option value="fail_first_blocking">fail_first_blocking</option><option value="advisory">advisory</option><option value="all_blocking">all_blocking</option></select>
+              </label>
+              <label><span>Max Fix Passes (work)</span><input id="cfg-work-maxfix" type="number" min="0" max="2" /></label>
             </div>
             <div class="checkbox-row">
               <label class="inline-check"><input id="cfg-verify-race" type="checkbox" /> <span>-race</span></label>
@@ -218,6 +230,9 @@
               <label class="inline-check"><input id="cfg-verify-lint" type="checkbox" /> <span>golangci-lint</span></label>
               <label class="inline-check"><input id="cfg-verify-ci" type="checkbox" /> <span>scripts/ci.sh</span></label>
               <label class="inline-check"><input id="cfg-verify-cov" type="checkbox" /> <span>collect coverage</span></label>
+              <label class="inline-check"><input id="cfg-verify-static" type="checkbox" /> <span>Layer 2 static audit</span></label>
+              <label class="inline-check"><input id="cfg-verify-llm" type="checkbox" /> <span>Layer 3 LLM judge</span></label>
+              <label class="inline-check"><input id="cfg-verify-ff" type="checkbox" /> <span>Layer 3 fail-first</span></label>
             </div>
 
             <div class="section-label">Work &amp; Delivery (gem-apply)</div>
@@ -541,6 +556,8 @@
               </select>
               <label class="inline-check"><input id="gemvm-int-merge" type="checkbox" checked /> <span>--merge</span></label>
               <label class="inline-check"><input id="gemvm-int-pack" type="checkbox" checked /> <span>--pack</span></label>
+              <label class="inline-check"><input id="gemvm-ingest-llm" type="checkbox" /> <span>--llm-judge</span></label>
+              <label class="inline-check"><input id="gemvm-ingest-ff" type="checkbox" /> <span>--fail-first</span></label>
               <button id="btn-gemvm-ingest" class="btn btn-primary btn-sm">Ingest out/ &amp; Verify</button>
               <button id="btn-gemvm-reload" class="btn btn-ghost btn-sm">Reload</button>
             </div>

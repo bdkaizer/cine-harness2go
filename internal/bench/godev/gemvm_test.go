@@ -212,9 +212,12 @@ func TestVMResultReportPlainStringLessonsAndBriefRFC3339(t *testing.T) {
 		t.Fatalf("structured lesson mismatch: %+v", rep.Lessons[1])
 	}
 
-	brief := renderVMBriefMarkdown("vm-20261225-001", "cine-fx", "general", "feat/demo", "d413af3b97be210576f4c81ceb5af2566e7052e1", "feat: demo", true, "Do work", nil, "")
+	brief := renderVMBriefMarkdown("vm-20261225-001", "cine-fx", "general", "feat/demo", "d413af3b97be210576f4c81ceb5af2566e7052e1", "feat: demo", "greenfield", true, "Do work", nil, "")
 	if !strings.Contains(brief, `"created_at_utc"`) || !strings.Contains(brief, "RFC3339") {
 		t.Fatalf("expected brief template to pin RFC3339 created_at_utc, got:\n%s", brief)
+	}
+	if !strings.Contains(brief, "Required 4-Phase Greenfield Execution Workflow") {
+		t.Fatalf("expected greenfield brief to contain 4-phase workflow section, got:\n%s", brief)
 	}
 	if !strings.Contains(brief, "/tmp/work/vm-20261225-001") || !strings.Contains(brief, "/tmp/gem-out/") {
 		t.Fatalf("expected brief template to specify isolated /tmp/work clone and /tmp/gem-out/ batch staging, got:\n%s", brief)

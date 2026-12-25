@@ -345,6 +345,9 @@ func judgeWorkBatchDir(
 	cf *cellFlags,
 	projCfg config.ProjectConfig,
 	rt config.Runtime,
+	staticAudit bool,
+	staticAuditMode string,
+	llmOpts *godev.LLMJudgeOptions,
 	stdout, stderr io.Writer,
 ) int {
 	absWork, err := filepath.Abs(workDir)
@@ -383,6 +386,10 @@ func judgeWorkBatchDir(
 		if cErr != nil {
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", cErr)
 			return 1
+		}
+		cell.adapter.SetStaticAuditPolicy(staticAudit, staticAuditMode)
+		if llmOpts != nil {
+			cell.adapter.SetLLMJudge(llmOpts)
 		}
 		ad = cell.adapter
 	}
@@ -429,6 +436,7 @@ func judgeWorkBatchDir(
 			}
 			raceOn := projCfg.Verify.Race
 			covOn := projCfg.Verify.CollectCoverage
+			staticOn := staticAudit
 			rtTask := godev.ResolvedTask{
 				TaskSpec: godev.TaskSpec{
 					ID:     item.ID,
@@ -440,12 +448,16 @@ func judgeWorkBatchDir(
 						RunVet:          projCfg.Verify.Vet,
 						RunLint:         projCfg.Verify.Lint,
 						RunCIScript:     projCfg.Verify.CIScript,
+						StaticAudit:     &staticOn,
+						StaticAuditMode: staticAuditMode,
 						TimeoutSec:      projCfg.Verify.TimeoutSec,
 					},
 				},
 				AbsBundle:       bundlePath,
 				RaceEnabled:     raceOn,
 				CollectCoverage: covOn,
+				StaticAudit:     staticOn,
+				StaticAuditMode: staticAuditMode,
 				TestPackages:    []string{"./..."},
 				VerifyTimeout:   projCfg.Verify.TimeoutSec,
 			}
@@ -455,6 +467,20 @@ func judgeWorkBatchDir(
 				scored[idx] = s
 				return nil
 			}
+			if llmOpts != nil && llmOpts.Channel != nil && godev.IsVerifyGatePassing(got, godev.StaticAuditModeAdvisory, godev.LLMJudgeGateAdvisory) {
+				var staticRep *godev.StaticAuditReport
+				if sr, ok := got["static_audit"].(godev.StaticAuditReport); ok {
+					staticRep = &sr
+				}
+				jOpts := *llmOpts
+				jOpts.GoProxyOff = projCfg.Runtime.GoProxyOff
+				rep, jErr := godev.JudgePatchWithLLM(ctx, rtTask, patchBytes, staticRep, jOpts)
+				if jErr != nil && rep.Error == "" {
+					rep.Error = jErr.Error()
+					rep.Verdict = "error"
+				}
+				godev.AttachLLMJudgeToScore(got, rep, jOpts.Gate)
+			}
 			s.Raw = got
 			if np, ok := got["n_passed"].(int); ok {
 				s.NPassed = &np
@@ -462,6 +488,7 @@ func judgeWorkBatchDir(
 			if nc, ok := got["n_criteria"].(int); ok {
 				s.NCriteria = &nc
 			}
+			judge.PopulateLayeredSummary(&s, got)
 			s.AllPass = s.Graded() && *s.NPassed == *s.NCriteria
 			scored[idx] = s
 			return nil
@@ -484,6 +511,7 @@ func judgeWorkBatchDir(
 	}
 	_, _ = fmt.Fprintf(stdout, "judged.json: %d row(s), %d graded, %d ungraded\nwrote %s\n",
 		len(merged), graded, len(merged)-graded, outPath)
+	syncRunDirToStore(ctx, absWork, filepath.Base(absWork))
 	if graded == len(scored) {
 		return 0
 	}

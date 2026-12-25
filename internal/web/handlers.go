@@ -16,6 +16,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/eval"
 	"github.com/bdkaizer/cine-harness2go/internal/core/library"
 	"github.com/bdkaizer/cine-harness2go/internal/core/promote"
+	"github.com/bdkaizer/cine-harness2go/internal/core/store"
 	"github.com/bdkaizer/cine-harness2go/internal/core/tree"
 )
 
@@ -295,6 +296,60 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, snap)
 }
 
+func (s *Server) handleGetRunFindings(w http.ResponseWriter, r *http.Request) {
+	kind := r.PathValue("kind")
+	id := r.PathValue("id")
+	taskFilter := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if s.db != nil {
+		if rows, err := s.db.ListFindings(r.Context(), store.FindingFilter{
+			RunID:  id,
+			TaskID: taskFilter,
+		}); err == nil && len(rows) > 0 {
+			writeJSON(w, http.StatusOK, map[string]any{"run_id": id, "findings": rows})
+			return
+		}
+	}
+	dir, err := s.resolveRunDir(kind, id)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"run_id": id, "findings": []any{}})
+		return
+	}
+	snap, err := eval.LoadRunSnapshot(dir, "")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"run_id": id, "findings": []any{}})
+		return
+	}
+	var out []store.JudgeFindingRecord
+	for _, tid := range snap.TaskOrder {
+		if taskFilter != "" && tid != taskFilter {
+			continue
+		}
+		tm := snap.Tasks[tid]
+		for _, f := range tm.Findings {
+			out = append(out, store.JudgeFindingRecord{
+				RunID:        id,
+				TaskID:       tid,
+				Label:        tm.Label,
+				Layer:        f.Layer,
+				Axis:         f.Axis,
+				RuleID:       f.RuleID,
+				Severity:     f.Severity,
+				FilePath:     f.File,
+				LineNum:      f.Line,
+				ReqRef:       f.ReqRef,
+				Title:        f.Title,
+				Detail:       f.Detail,
+				SuggestedFix: f.SuggestedFix,
+				TestName:     f.TestName,
+				TestStatus:   f.TestStatus,
+				TestCode:     f.TestCode,
+				TestOutput:   f.TestOutput,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run_id": id, "findings": out})
+}
+
 func (s *Server) handleDiagnoseRun(w http.ResponseWriter, r *http.Request) {
 	dir, err := s.resolveRunDir(r.PathValue("kind"), r.PathValue("id"))
 	if err != nil {
@@ -411,6 +466,9 @@ func (s *Server) handleStartJob(w http.ResponseWriter, r *http.Request) {
 		DryRun          bool     `json:"dry_run"`
 		Bases           bool     `json:"bases"`
 		AutoApply       bool     `json:"auto_apply"`
+		LLMJudge        bool     `json:"llm_judge"`
+		FailFirstJudge  bool     `json:"fail_first_judge"`
+		MaxFixPasses    int      `json:"max_fix_passes"`
 		BaselineRun     string   `json:"baseline_run"`
 		LessonIDs       []string `json:"lesson_ids"`
 	}
@@ -419,7 +477,7 @@ func (s *Server) handleStartJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	args := buildJobCLIArgs(s.configPath, req.Kind, req.Suite, req.Stages, req.OnlyTasks, req.Tag, req.WorkDir, req.IntegrateBranch, req.Mode, req.BaselineRun, req.Workers, req.K, req.Offline, req.DryRun, req.Bases, req.AutoApply, req.LessonIDs)
+	args := buildJobCLIArgs(s.configPath, req.Kind, req.Suite, req.Stages, req.OnlyTasks, req.Tag, req.WorkDir, req.IntegrateBranch, req.Mode, req.BaselineRun, req.Workers, req.K, req.MaxFixPasses, req.Offline, req.DryRun, req.Bases, req.AutoApply, req.LLMJudge, req.FailFirstJudge, req.LessonIDs)
 	if len(args) == 0 {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported job kind %q", req.Kind))
 		return
@@ -436,8 +494,8 @@ func buildJobCLIArgs(
 	configPath, kind, suite string,
 	stages []string,
 	onlyTasks, tag, workDir, integrateBranch, mode, baselineRun string,
-	workers, k int,
-	offline, dryRun, bases, autoApply bool,
+	workers, k, maxFixPasses int,
+	offline, dryRun, bases, autoApply, llmJudge, failFirstJudge bool,
 	lessonIDs []string,
 ) []string {
 	var args []string
@@ -490,6 +548,15 @@ func buildJobCLIArgs(
 		if strings.TrimSpace(workDir) != "" {
 			args = append(args, "--runs-dir", strings.TrimSpace(workDir))
 		}
+		if llmJudge {
+			args = append(args, "--llm-judge")
+		}
+		if failFirstJudge {
+			args = append(args, "--fail-first-judge")
+		}
+		if maxFixPasses > 0 {
+			args = append(args, "--max-fix-passes", fmt.Sprintf("%d", maxFixPasses))
+		}
 		if offline {
 			args = append(args, "--offline")
 		}
@@ -504,6 +571,15 @@ func buildJobCLIArgs(
 		}
 		if bases {
 			args = append(args, "--bases")
+		}
+		if llmJudge {
+			args = append(args, "--llm-judge")
+		}
+		if failFirstJudge {
+			args = append(args, "--fail-first-judge")
+		}
+		if offline {
+			args = append(args, "--offline")
 		}
 	case "pipeline":
 		args = append(args, "pipeline")
@@ -528,6 +604,12 @@ func buildJobCLIArgs(
 		}
 		if autoApply {
 			args = append(args, "--auto-apply")
+		}
+		if llmJudge {
+			args = append(args, "--llm-judge")
+		}
+		if failFirstJudge {
+			args = append(args, "--fail-first-judge")
 		}
 		if offline {
 			args = append(args, "--offline")
@@ -896,7 +978,7 @@ func (s *Server) handlePlanPromotion(w http.ResponseWriter, r *http.Request) {
 
 	// Curator mode runs an LLM session -> dispatch asynchronously via JobManager for SSE streaming.
 	if mode == "curator" {
-		args := buildJobCLIArgs(s.configPath, "promote-curator", "", nil, "", "", "", "", "", "", 0, 0, false, false, false, false, req.LessonIDs)
+		args := buildJobCLIArgs(s.configPath, "promote-curator", "", nil, "", "", "", "", "", "", 0, 0, 0, false, false, false, false, false, false, req.LessonIDs)
 		job, err := s.jobs.Start("promote-curator", args)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())

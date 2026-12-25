@@ -30,6 +30,9 @@ type Policy struct {
 	Mode                string   `json:"mode"` // "direct" (default) | "curator"
 	MinScoreFrac        float64  `json:"min_score_frac"`
 	RequireCIPass       bool     `json:"require_ci_pass"`
+	RequireCleanStatic  bool     `json:"require_clean_static_audit,omitempty"`
+	RequireLLMJudgePass bool     `json:"require_llm_judge_pass,omitempty"`
+	MaxBlockingFindings *int     `json:"max_blocking_findings,omitempty"`
 	AllowedVerdicts     []string `json:"allowed_verdicts"`
 	MinConfidence       string   `json:"min_confidence"`
 	AlwaysOnBudgetBytes int      `json:"always_on_budget_bytes"`
@@ -372,6 +375,37 @@ func FilterCandidates(cands []eval.LessonCandidate, policy Policy) FilterResult 
 					Reason: "CI failed on source task",
 				})
 				continue
+			}
+			if policy.RequireCleanStatic && c.JudgeScore.StaticBlocking > 0 {
+				res.Skipped = append(res.Skipped, SkippedCandidate{
+					ID:     c.ID,
+					Reason: fmt.Sprintf("source task had %d blocking static anti-pattern(s)", c.JudgeScore.StaticBlocking),
+				})
+				continue
+			}
+			if c.JudgeScore.FailFirstRepros > 0 {
+				res.Skipped = append(res.Skipped, SkippedCandidate{
+					ID:     c.ID,
+					Reason: fmt.Sprintf("source task had %d confirmed fail-first defect(s)", c.JudgeScore.FailFirstRepros),
+				})
+				continue
+			}
+			if policy.RequireLLMJudgePass && c.JudgeScore.LLMJudgeVerdict != "" && c.JudgeScore.LLMJudgeVerdict != "pass" && c.JudgeScore.LLMJudgeVerdict != "minor_issues" {
+				res.Skipped = append(res.Skipped, SkippedCandidate{
+					ID:     c.ID,
+					Reason: fmt.Sprintf("LLM judge verdict %q did not pass", c.JudgeScore.LLMJudgeVerdict),
+				})
+				continue
+			}
+			if policy.MaxBlockingFindings != nil && *policy.MaxBlockingFindings >= 0 {
+				totalBlocking := c.JudgeScore.StaticBlocking + c.JudgeScore.LLMBlocking + c.JudgeScore.FailFirstRepros
+				if totalBlocking > *policy.MaxBlockingFindings {
+					res.Skipped = append(res.Skipped, SkippedCandidate{
+						ID:     c.ID,
+						Reason: fmt.Sprintf("blocking findings %d > max %d", totalBlocking, *policy.MaxBlockingFindings),
+					})
+					continue
+				}
 			}
 		}
 

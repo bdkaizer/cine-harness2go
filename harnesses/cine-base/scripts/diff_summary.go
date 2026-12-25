@@ -147,8 +147,10 @@ func main() {
 	}
 
 	var (
-		covStats           coverageStats
-		uncommentedIgnores []string
+		covStats            coverageStats
+		uncommentedIgnores  []string
+		staticAntiPatterns  []staticAPFinding
+		staticBlockingCount int
 	)
 	fmt.Println("=== changed-pkg race test & diff-scoped coverage (changed pkgs only; not full ./...) ===")
 	if len(pkgs) == 0 {
@@ -199,6 +201,17 @@ func main() {
 			}
 		}
 
+		staticAntiPatterns = findStaticAntiPatterns(modNonTestList, untrackedSet, diffLines)
+		if len(staticAntiPatterns) > 0 {
+			fmt.Printf("=== static anti-pattern advisories (%d) ===\n", len(staticAntiPatterns))
+			for _, ap := range staticAntiPatterns {
+				if ap.severity == "blocking" {
+					staticBlockingCount++
+				}
+				fmt.Printf("  - [%s | %s] %s:%d — %s\n", ap.ruleID, ap.severity, ap.file, ap.line, ap.msg)
+			}
+		}
+
 		if len(modTestList) > 0 {
 			testDiffLines := collectDiffChangedLines(modTestList, untrackedSet)
 			bareErrChecks := findBareErrNilChecks(modTestList, untrackedSet, testDiffLines)
@@ -218,8 +231,11 @@ func main() {
 		}
 	}
 
-	if covStats.touchedZero > 0 || covStats.multiStmt > 0 || len(covStats.lowNewPkgs) > 0 || len(uncommentedIgnores) > 0 {
+	if covStats.touchedZero > 0 || covStats.multiStmt > 0 || len(covStats.lowNewPkgs) > 0 || len(uncommentedIgnores) > 0 || staticBlockingCount > 0 {
 		fmt.Println("=== PASS-1 ACTION REQUIRED (address before Pass 2) ===")
+		if staticBlockingCount > 0 {
+			fmt.Printf("  - %d blocking static anti-pattern finding(s) (e.g. AP-01 TOCTOU select/default close): fix before Pass 2.\n", staticBlockingCount)
+		}
 		if covStats.touchedZero > 0 {
 			fmt.Printf("  - %d touched non-main 0.0%% function(s): add tests before Pass 2.\n", covStats.touchedZero)
 		}
@@ -1237,4 +1253,359 @@ func parseCoverSpan(span string) (int, int, bool) {
 		return 0, 0, false
 	}
 	return startLine, endLine, true
+}
+
+type staticAPFinding struct {
+	ruleID   string
+	severity string
+	file     string
+	line     int
+	msg      string
+}
+
+func findStaticAntiPatterns(modNonTest []string, untrackedSet map[string]bool, diffLines map[string]map[int]bool) []staticAPFinding {
+	var out []staticAPFinding
+	for _, rel := range modNonTest {
+		src, err := os.ReadFile(rel)
+		if err != nil {
+			continue
+		}
+		fset := token.NewFileSet()
+		af, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
+		if err != nil {
+			continue
+		}
+		srcLines := strings.Split(string(src), "\n")
+		for _, decl := range af.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			startL := fset.Position(fd.Pos()).Line
+			endL := fset.Position(fd.End()).Line
+			if !isTouchedLine(rel, startL, endL, untrackedSet, diffLines) {
+				continue
+			}
+			add := func(rule, sev string, ln int, msg string) {
+				if apSuppressed(srcLines, ln, startL, rule) {
+					return
+				}
+				out = append(out, staticAPFinding{ruleID: rule, severity: sev, file: rel, line: ln, msg: msg})
+			}
+
+			// AP-01: select { case <-ch: ... default: close(ch) }
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectStmt)
+				if !ok || sel.Body == nil {
+					return true
+				}
+				recvs := make(map[string]bool)
+				var defClause *ast.CommClause
+				for _, st := range sel.Body.List {
+					cc, ok := st.(*ast.CommClause)
+					if !ok {
+						continue
+					}
+					if cc.Comm == nil {
+						defClause = cc
+						continue
+					}
+					if tgt := apRecvTarget(cc.Comm); tgt != "" {
+						recvs[tgt] = true
+					}
+				}
+				if defClause == nil || len(recvs) == 0 {
+					return true
+				}
+				for _, st := range defClause.Body {
+					ast.Inspect(st, func(dn ast.Node) bool {
+						call, ok := dn.(*ast.CallExpr)
+						if !ok || len(call.Args) != 1 {
+							return true
+						}
+						if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "close" {
+							arg := apExprStr(call.Args[0])
+							if recvs[arg] {
+								ln := fset.Position(call.Pos()).Line
+								if isTouchedLine(rel, ln, ln, untrackedSet, diffLines) {
+									add("AP-01", "blocking", ln, "TOCTOU select/default close("+arg+") race; use sync.Once or mutex")
+								}
+							}
+						}
+						return true
+					})
+				}
+				return true
+			})
+
+			// AP-02: ASCII-only control check missing Unicode C1 (0x80..0x9f)
+			if !apHasC1OrIsControl(fd.Body) {
+				reported := false
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					if reported {
+						return false
+					}
+					bin, ok := n.(*ast.BinaryExpr)
+					if !ok || bin.Op != token.LOR {
+						return true
+					}
+					if apHasLowASCII(bin) && apHasDEL(bin) {
+						ln := fset.Position(bin.Pos()).Line
+						if isTouchedLine(rel, ln, ln, untrackedSet, diffLines) {
+							add("AP-02", "advisory", ln, "ASCII-only control check misses Unicode C1 (0x80..0x9f); use unicode.IsControl/sanitize.IsControl")
+							reported = true
+						}
+					}
+					return true
+				})
+			}
+
+			// AP-03: Unchecked int -> int32/int16/uint* narrowing in With*/New*
+			fnName := fd.Name.Name
+			if strings.HasPrefix(fnName, "With") || strings.HasPrefix(fnName, "New") {
+				intParams := make(map[string]bool)
+				if fd.Type.Params != nil {
+					for _, fld := range fd.Type.Params.List {
+						if id, ok := fld.Type.(*ast.Ident); ok && id.Name == "int" {
+							for _, pn := range fld.Names {
+								intParams[pn.Name] = true
+							}
+						}
+					}
+				}
+				if len(intParams) > 0 {
+					narrow := map[string]bool{"int32": true, "int16": true, "int8": true, "uint32": true, "uint16": true, "uint8": true}
+					ast.Inspect(fd.Body, func(n ast.Node) bool {
+						call, ok := n.(*ast.CallExpr)
+						if !ok || len(call.Args) != 1 {
+							return true
+						}
+						funID, ok := call.Fun.(*ast.Ident)
+						if !ok || !narrow[funID.Name] {
+							return true
+						}
+						argID, ok := call.Args[0].(*ast.Ident)
+						if !ok || !intParams[argID.Name] || apHasUpperBound(fd.Body, argID.Name) {
+							return true
+						}
+						ln := fset.Position(call.Pos()).Line
+						if isTouchedLine(rel, ln, ln, untrackedSet, diffLines) {
+							add("AP-03", "advisory", ln, fmt.Sprintf("unchecked int -> %s narrowing on %s in %s; validate math.Max* upper bound", funID.Name, argID.Name, fnName))
+						}
+						return true
+					})
+				}
+			}
+
+			// AP-05: Callback functional option overwrite hazard
+			isCBOpt := strings.HasPrefix(fnName, "WithOn") ||
+				(strings.HasPrefix(fnName, "With") && (strings.HasSuffix(fnName, "Handler") || strings.HasSuffix(fnName, "Callback") || strings.HasSuffix(fnName, "Hook")))
+			if isCBOpt && fd.Type.Params != nil {
+				fnParams := make(map[string]bool)
+				for _, fld := range fd.Type.Params.List {
+					if _, ok := fld.Type.(*ast.FuncType); ok {
+						for _, pn := range fld.Names {
+							fnParams[pn.Name] = true
+						}
+					}
+				}
+				if len(fnParams) > 0 {
+					ast.Inspect(fd.Body, func(n ast.Node) bool {
+						as, ok := n.(*ast.AssignStmt)
+						if !ok || as.Tok != token.ASSIGN || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+							return true
+						}
+						sel, ok := as.Lhs[0].(*ast.SelectorExpr)
+						if !ok {
+							return true
+						}
+						rhsID, ok := as.Rhs[0].(*ast.Ident)
+						if !ok || !fnParams[rhsID.Name] {
+							return true
+						}
+						ref := apExprStr(sel)
+						if !apFieldRead(fd.Body, ref, as) {
+							ln := fset.Position(as.Pos()).Line
+							if isTouchedLine(rel, ln, ln, untrackedSet, diffLines) {
+								add("AP-05", "advisory", ln, fmt.Sprintf("%s overwrites %s directly instead of chaining prior callback", fnName, ref))
+							}
+						}
+						return true
+					})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func apSuppressed(lines []string, ln, declStart int, rule string) bool {
+	check := func(i int) bool {
+		if i < 1 || i > len(lines) {
+			return false
+		}
+		idx := strings.Index(lines[i-1], "//charness:ignore")
+		if idx < 0 {
+			return false
+		}
+		rest := strings.TrimSpace(lines[i-1][idx+len("//charness:ignore"):])
+		rPart, reason, ok := strings.Cut(rest, "//")
+		if !ok || strings.TrimSpace(reason) == "" {
+			return false
+		}
+		for _, tok := range strings.Fields(strings.ReplaceAll(rPart, ",", " ")) {
+			if strings.EqualFold(tok, rule) {
+				return true
+			}
+		}
+		return false
+	}
+	return check(ln) || check(ln-1) || (declStart > 1 && check(declStart-1))
+}
+
+func apRecvTarget(comm ast.Stmt) string {
+	switch s := comm.(type) {
+	case *ast.ExprStmt:
+		if u, ok := s.X.(*ast.UnaryExpr); ok && u.Op == token.ARROW {
+			return apExprStr(u.X)
+		}
+	case *ast.AssignStmt:
+		if len(s.Rhs) == 1 {
+			if u, ok := s.Rhs[0].(*ast.UnaryExpr); ok && u.Op == token.ARROW {
+				return apExprStr(u.X)
+			}
+		}
+	}
+	return ""
+}
+
+func apExprStr(e ast.Expr) string {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		return apExprStr(x.X) + "." + x.Sel.Name
+	case *ast.StarExpr:
+		return "*" + apExprStr(x.X)
+	default:
+		return ""
+	}
+}
+
+func apLitInt(e ast.Expr) (int64, bool) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok {
+		return 0, false
+	}
+	if lit.Kind == token.INT {
+		v, err := strconv.ParseInt(strings.ReplaceAll(lit.Value, "_", ""), 0, 64)
+		return v, err == nil
+	}
+	if lit.Kind == token.CHAR {
+		u, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			return 0, false
+		}
+		rs := []rune(u)
+		if len(rs) == 1 {
+			return int64(rs[0]), true
+		}
+	}
+	return 0, false
+}
+
+func apHasC1OrIsControl(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			if sel, ok := x.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "IsControl" || strings.Contains(sel.Sel.Name, "Sanitize")) {
+				found = true
+			}
+		case *ast.BasicLit:
+			if v, ok := apLitInt(x); ok && (v == 0x80 || v == 0x9f || v == 0xa0) {
+				found = true
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func apHasLowASCII(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if bin, ok := n.(*ast.BinaryExpr); ok {
+			if (bin.Op == token.LSS || bin.Op == token.LEQ) && func() bool { v, ok := apLitInt(bin.Y); return ok && (v == 0x20 || v == 0x1f) }() {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+func apHasDEL(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if bin, ok := n.(*ast.BinaryExpr); ok && bin.Op == token.EQL {
+			if v, ok := apLitInt(bin.Y); ok && v == 0x7f {
+				found = true
+			}
+			if v, ok := apLitInt(bin.X); ok && v == 0x7f {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+func apHasUpperBound(body *ast.BlockStmt, param string) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		bin, ok := n.(*ast.BinaryExpr)
+		if !ok {
+			return true
+		}
+		checkRHS := func(rhs ast.Expr) bool {
+			if sel, ok := rhs.(*ast.SelectorExpr); ok && strings.HasPrefix(sel.Sel.Name, "Max") {
+				return true
+			}
+			if id, ok := rhs.(*ast.Ident); ok && (strings.Contains(strings.ToLower(id.Name), "max") || strings.Contains(strings.ToLower(id.Name), "limit")) {
+				return true
+			}
+			v, ok := apLitInt(rhs)
+			return ok && v > 1
+		}
+		if (bin.Op == token.GTR || bin.Op == token.GEQ) && func() bool { id, ok := bin.X.(*ast.Ident); return ok && id.Name == param }() && checkRHS(bin.Y) {
+			found = true
+		}
+		if (bin.Op == token.LSS || bin.Op == token.LEQ) && func() bool { id, ok := bin.Y.(*ast.Ident); return ok && id.Name == param }() && checkRHS(bin.X) {
+			found = true
+		}
+		return true
+	})
+	return found
+}
+
+func apFieldRead(body *ast.BlockStmt, ref string, exclude *ast.AssignStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if found || n == exclude {
+			return false
+		}
+		if sel, ok := n.(*ast.SelectorExpr); ok && apExprStr(sel) == ref {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }

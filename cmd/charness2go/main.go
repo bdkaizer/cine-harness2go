@@ -599,6 +599,12 @@ func runJudgeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	modesRaw := bindModesFlag(fs, "Modes to judge: parallel, sequential, or both")
 	bases := fs.Bool("bases", false, "Score reference base executions into base_judged.json")
 	workDirFlag := fs.String("work-dir", "", "Optional work batch directory (runs/work-*) to re-judge post-hoc into judged.json")
+	staticAudit := fs.Bool("static-audit", true, "Run Layer 2 deterministic Go AST anti-pattern checks")
+	staticAuditMode := fs.String("static-audit-mode", "", "Layer 2 static audit mode: advisory | blocking (defaults to config verify.static_audit_mode)")
+	llmJudge := fs.Bool("llm-judge", false, "Enable Layer 3 adversarial 4-axis LLM rubric judge using --judge-model")
+	failFirstJudge := fs.Bool("fail-first-judge", false, "Enable Layer 3 fail-first adversarial -race test judge (implies --llm-judge)")
+	llmJudgeGate := fs.String("llm-judge-gate", "", "Layer 3 gate mode: advisory | fail_first_blocking | all_blocking")
+	offline := fs.Bool("offline", false, "Skip live OAuth check for LLM judge (testing)")
 
 	if pErr := fs.Parse(args); pErr != nil {
 		if errors.Is(pErr, flag.ErrHelp) {
@@ -628,9 +634,86 @@ func runJudgeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		if !visited["tag"] && suiteCfg.Tag != "" {
 			*tag = suiteCfg.Tag
 		}
+		if !visited["llm-judge"] && suiteCfg.LLMJudge != nil {
+			*llmJudge = *suiteCfg.LLMJudge
+		}
+		if !visited["fail-first-judge"] && suiteCfg.FailFirstJudge != nil {
+			*failFirstJudge = *suiteCfg.FailFirstJudge
+		}
 	}
+	if !visited["static-audit"] {
+		*staticAudit = projCfg.Verify.StaticAuditEnabled()
+	}
+	effStaticMode := strings.TrimSpace(*staticAuditMode)
+	if effStaticMode == "" {
+		effStaticMode = projCfg.Verify.StaticAuditMode
+	}
+	if effStaticMode == "" {
+		effStaticMode = godev.StaticAuditModeAdvisory
+	}
+	if !visited["llm-judge"] && !*llmJudge && projCfg.Verify.LLMJudge {
+		*llmJudge = true
+	}
+	if !visited["fail-first-judge"] && !*failFirstJudge && projCfg.Verify.FailFirstJudge {
+		*failFirstJudge = true
+	}
+	if *failFirstJudge {
+		*llmJudge = true
+	}
+	effLLMGate := strings.TrimSpace(*llmJudgeGate)
+	if effLLMGate == "" {
+		effLLMGate = projCfg.Verify.LLMJudgeGate
+	}
+	if effLLMGate == "" {
+		effLLMGate = godev.LLMJudgeGateFailFirstBlocking
+	}
+	judgeModel := strings.TrimSpace(cf.judgeModel)
+	if judgeModel == "" {
+		judgeModel = config.DefaultJudgeModel
+	}
+
+	buildLLMOpts := func(auditRoot string) (*godev.LLMJudgeOptions, error) {
+		if !*llmJudge {
+			return nil, nil
+		}
+		sem := syncx.NewWeighted(int64(max(1, rt.MaxConcurrency)))
+		var onSession func(context.Context) error
+		if !*offline {
+			qMon := quota.NewMonitor(quota.MonitorOptions{AgyBin: cf.agyBin, Models: []string{judgeModel}})
+			onSession = qMon.OnSession
+		}
+		ch, cErr := proposer.NewAgyChannel(proposer.AgyOptions{
+			Spec:              spec.ChannelSpec{Kind: "agy", Model: judgeModel, Effort: "medium", Timeout: max(120, projCfg.Verify.LLMJudgeTimeoutSec)},
+			AuditDir:          filepath.Join(auditRoot, "_judge_audit"),
+			AgyBin:            cf.agyBin,
+			OAuthTokenPath:    defaultOAuthTokenPath(),
+			RequireOAuth:      !*offline,
+			Sandbox:           cf.agySandbox,
+			EnforceModelMatch: !*offline,
+			Sem:               sem,
+			OnSession:         onSession,
+		})
+		if cErr != nil {
+			return nil, cErr
+		}
+		return &godev.LLMJudgeOptions{
+			Channel:             ch,
+			Model:               judgeModel,
+			FailFirst:           *failFirstJudge,
+			MaxAdversarialTests: projCfg.Verify.MaxAdversarialTest,
+			TimeoutSec:          projCfg.Verify.LLMJudgeTimeoutSec,
+			GoProxyOff:          projCfg.Runtime.GoProxyOff,
+			Gate:                effLLMGate,
+		}, nil
+	}
+
 	if strings.TrimSpace(*workDirFlag) != "" {
-		return judgeWorkBatchDir(ctx, *workDirFlag, cf, projCfg, rt, stdout, stderr)
+		llmOpts, lErr := buildLLMOpts(*workDirFlag)
+		if lErr != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", lErr)
+			return 1
+		}
+		return judgeWorkBatchDir(ctx, *workDirFlag, cf, projCfg, rt, *staticAudit, effStaticMode, llmOpts, stdout, stderr)
 	}
 	seedPtr, err := parseOptionalInt(*seedStr)
 	if err != nil {
@@ -661,11 +744,18 @@ func runJudgeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		var idDoc map[string]any
 		if json.Unmarshal(idBytes, &idDoc) == nil {
 			recJudge, _ := idDoc["judge"].(string)
-			if recJudge != "" && cf.judgeModel != "" && recJudge != cf.judgeModel {
+			if !*llmJudge && recJudge != "" && cf.judgeModel != "" && recJudge != cf.judgeModel {
 				_, _ = fmt.Fprintln(stderr, "Judge configuration changed for this experiment; choose a new HARNESS2_RUNS_DIR")
 				return 1
 			}
 		}
+	}
+	cell.adapter.SetStaticAuditPolicy(*staticAudit, effStaticMode)
+	if llmOpts, lErr := buildLLMOpts(nsDir); lErr != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", lErr)
+		return 1
+	} else if llmOpts != nil {
+		cell.adapter.SetLLMJudge(llmOpts)
 	}
 	if info, stErr := os.Stat(nsDir); stErr != nil || !info.IsDir() {
 		_, _ = fmt.Fprintf(stderr, "nothing to judge: %s does not exist\n", nsDir)
@@ -924,6 +1014,12 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	solverModel := fs.String("solver-model", rt.SolverModel, "Model ID for solver rollouts")
 	proposerModel := fs.String("proposer-model", rt.ProposerModel, "Model ID for refine proposer sessions")
 	selectorModel := fs.String("selector-model", rt.SelectorModel, "Model ID for refine selector/reflection sessions")
+	judgeModel := fs.String("judge-model", rt.JudgeModel, "Model ID for opt-in Layer 3 adversarial LLM judge")
+	llmJudge := fs.Bool("llm-judge", false, "Enable Layer 3 adversarial 4-axis LLM rubric judge after verification")
+	failFirstJudge := fs.Bool("fail-first-judge", false, "Enable Layer 3 fail-first adversarial -race test judge (implies --llm-judge)")
+	llmJudgeGate := fs.String("llm-judge-gate", "", "Layer 3 gate mode: advisory | fail_first_blocking | all_blocking")
+	staticAuditMode := fs.String("static-audit-mode", "", "Layer 2 static audit mode: advisory | blocking")
+	maxFixPasses := fs.Int("max-fix-passes", 0, "Bounded fix passes triggered on confirmed Layer 3 defects (0..2, default 0)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -1003,6 +1099,18 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if !visited["selector-model"] && rt.SelectorModel != "" {
 		*selectorModel = rt.SelectorModel
 	}
+	if !visited["judge-model"] && rt.JudgeModel != "" {
+		*judgeModel = rt.JudgeModel
+	}
+	if !visited["llm-judge"] {
+		*llmJudge = projCfg.Work.LLMJudge || projCfg.Verify.LLMJudge
+	}
+	if !visited["fail-first-judge"] {
+		*failFirstJudge = projCfg.Work.FailFirstJudge || projCfg.Verify.FailFirstJudge
+	}
+	if !visited["max-fix-passes"] {
+		*maxFixPasses = projCfg.Work.MaxFixPasses
+	}
 	if !visited["export-gem-out"] && projCfg.Work.Delivery.ExportGemOut != "" {
 		*exportGemOut = config.ResolveConfigPath(baseDir, projCfg.Work.Delivery.ExportGemOut)
 	}
@@ -1063,6 +1171,36 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		if !visited["goproxy-off"] && sc.GoProxyOff != nil {
 			*goProxyOff = *sc.GoProxyOff
 		}
+		if !visited["llm-judge"] && sc.LLMJudge != nil {
+			*llmJudge = *sc.LLMJudge
+		}
+		if !visited["fail-first-judge"] && sc.FailFirstJudge != nil {
+			*failFirstJudge = *sc.FailFirstJudge
+		}
+	}
+	if *failFirstJudge {
+		*llmJudge = true
+	}
+	if !visited["max-fix-passes"] && *mode == "refine" && *llmJudge && *failFirstJudge && *maxFixPasses == 0 {
+		*maxFixPasses = 1
+	}
+	effJudgeModel := strings.TrimSpace(*judgeModel)
+	if effJudgeModel == "" {
+		effJudgeModel = config.DefaultJudgeModel
+	}
+	effStaticMode := strings.TrimSpace(*staticAuditMode)
+	if effStaticMode == "" {
+		effStaticMode = projCfg.Verify.StaticAuditMode
+	}
+	if effStaticMode == "" {
+		effStaticMode = godev.StaticAuditModeAdvisory
+	}
+	effLLMGate := strings.TrimSpace(*llmJudgeGate)
+	if effLLMGate == "" {
+		effLLMGate = projCfg.Verify.LLMJudgeGate
+	}
+	if effLLMGate == "" {
+		effLLMGate = godev.LLMJudgeGateFailFirstBlocking
 	}
 
 	var issues []godev.WorkIssue
@@ -1130,9 +1268,13 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 
 	var onSession func(context.Context) error
 	if requireOAuth {
+		monModels := []string{*solverModel, *proposerModel, *selectorModel}
+		if *llmJudge {
+			monModels = append(monModels, effJudgeModel)
+		}
 		qMon := quota.NewMonitor(quota.MonitorOptions{
 			AgyBin: *agyBin,
-			Models: []string{*solverModel, *proposerModel, *selectorModel},
+			Models: monModels,
 		})
 		onSession = qMon.OnSession
 	}
@@ -1204,6 +1346,34 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 	}
 
+	var llmJudgeOpts *godev.LLMJudgeOptions
+	if *llmJudge {
+		judgeCh, jErr := proposer.NewAgyChannel(proposer.AgyOptions{
+			Spec:              spec.ChannelSpec{Kind: "agy", Model: effJudgeModel, Effort: "medium", Timeout: max(120, projCfg.Verify.LLMJudgeTimeoutSec)},
+			AuditDir:          filepath.Join(*runsDir, "_judge_audit"),
+			AgyBin:            *agyBin,
+			OAuthTokenPath:    oauthPath,
+			RequireOAuth:      requireOAuth,
+			Sandbox:           *agySandbox,
+			EnforceModelMatch: !*offline,
+			Sem:               sem,
+			OnSession:         onSession,
+		})
+		if jErr != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", jErr)
+			return 1
+		}
+		llmJudgeOpts = &godev.LLMJudgeOptions{
+			Channel:             judgeCh,
+			Model:               effJudgeModel,
+			FailFirst:           *failFirstJudge,
+			MaxAdversarialTests: projCfg.Verify.MaxAdversarialTest,
+			TimeoutSec:          projCfg.Verify.LLMJudgeTimeoutSec,
+			GoProxyOff:          *goProxyOff,
+			Gate:                effLLMGate,
+		}
+	}
+
 	results, err := godev.RunWorkBatch(ctx, issues, godev.WorkOptions{
 		Mode:            *mode,
 		K:               *k,
@@ -1228,6 +1398,9 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		AgySubstrate:    sub,
 		Proposer:        propCh,
 		Selector:        selCh,
+		LLMJudge:        llmJudgeOpts,
+		StaticAuditMode: effStaticMode,
+		MaxFixPasses:    *maxFixPasses,
 		GoProxyOff:      *goProxyOff,
 		RequireVerified: *requireVerified,
 		UseJSONSchema:   *useSchema,

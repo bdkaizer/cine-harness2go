@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -200,5 +201,96 @@ func TestStoreCRUDFTS5AndBackupRestore(t *testing.T) {
 	}
 	if stats.Runs != 1 || stats.TaskResults != 1 || stats.Lessons != 1+1 || stats.VMDispatches != 1 || stats.Promotions != 1 || stats.PromotionLedger != 1 || stats.WebJobs != 1 {
 		t.Fatalf("unexpected restored stats: %+v", stats)
+	}
+}
+
+func TestStoreV1ToV2MigrationBackupAndFindingsCRUD(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "legacy_v1.db")
+
+	// Seed a pure v1 schema database directly.
+	rawDB, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, schemaV1SQL); err != nil {
+		t.Fatalf("exec v1: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO schema_migrations(version, applied_at) VALUES (1, '2026-12-24T00:00:00Z')`); err != nil {
+		t.Fatalf("insert v1 migration: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO runs(run_id, kind, origin, updated_at) VALUES ('r1', 'work', 'local-work', '2026-12-24T00:00:00Z')`); err != nil {
+		t.Fatalf("insert legacy run: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	// Open triggers v1 -> v2 migration and creates legacy_v1.db.v1.bak.
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(v1->v2): %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if fi, err := os.Stat(dbPath + ".v1.bak"); err != nil || fi.Size() == 0 {
+		t.Fatalf("expected non-empty pre-migration backup %s.v1.bak, err=%v", dbPath, err)
+	}
+
+	stats, err := st.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.SchemaVersion != 2 || stats.Runs != 1 {
+		t.Fatalf("unexpected v2 stats: %+v", stats)
+	}
+
+	// Verify findings CRUD and replacement semantics.
+	err = st.ReplaceTaskFindings(ctx, "r1", "task-a", "fast", []JudgeFindingRecord{
+		{
+			Layer:      "static",
+			Axis:       "static",
+			RuleID:     "AP-01",
+			Severity:   "blocking",
+			FilePath:   "pkg/foo.go",
+			LineNum:    42,
+			Title:      "TOCTOU close",
+			Detail:     "double close hazard",
+			TestStatus: "not_run",
+		},
+		{
+			Layer:      "fail_first",
+			Axis:       "concurrency_shutdown",
+			RuleID:     "JF-01",
+			Severity:   "blocking",
+			FilePath:   "pkg/foo.go",
+			LineNum:    88,
+			Title:      "Race on stop",
+			TestName:   "TestJudgeAdversarialStopRace",
+			TestStatus: "failed_repro",
+			TestOutput: "DATA RACE",
+		},
+	})
+	if err != nil {
+		t.Fatalf("ReplaceTaskFindings: %v", err)
+	}
+
+	got, err := st.ListFindings(ctx, FindingFilter{RunID: "r1"})
+	if err != nil {
+		t.Fatalf("ListFindings: %v", err)
+	}
+	if len(got) != 2 || got[0].Layer != "fail_first" || got[1].RuleID != "AP-01" {
+		t.Fatalf("unexpected findings order/content: %+v", got)
+	}
+
+	// Replace with 1 item removes prior stale item.
+	if err := st.ReplaceTaskFindings(ctx, "r1", "task-a", "fast", got[:1]); err != nil {
+		t.Fatalf("ReplaceTaskFindings shrink: %v", err)
+	}
+	got2, err := st.ListFindings(ctx, FindingFilter{RunID: "r1", TestStatus: "failed_repro"})
+	if err != nil || len(got2) != 1 {
+		t.Fatalf("ListFindings after shrink: (%+v, %v)", got2, err)
 	}
 }

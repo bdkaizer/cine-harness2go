@@ -79,6 +79,27 @@ func LoadRunSnapshotFromStore(ctx context.Context, st *store.Store, runID, label
 		TotalSpendUSD: rec.SpendUSD,
 		Tasks:         make(map[string]TaskMetric, len(rows)),
 	}
+	findingsByTask := make(map[string][]TaskJudgeFinding)
+	if allF, fErr := st.ListFindings(ctx, store.FindingFilter{RunID: runID}); fErr == nil {
+		for _, f := range allF {
+			findingsByTask[f.TaskID] = append(findingsByTask[f.TaskID], TaskJudgeFinding{
+				Layer:        f.Layer,
+				Axis:         f.Axis,
+				RuleID:       f.RuleID,
+				Severity:     f.Severity,
+				File:         f.FilePath,
+				Line:         f.LineNum,
+				ReqRef:       f.ReqRef,
+				Title:        f.Title,
+				Detail:       f.Detail,
+				SuggestedFix: f.SuggestedFix,
+				TestName:     f.TestName,
+				TestStatus:   f.TestStatus,
+				TestCode:     f.TestCode,
+				TestOutput:   f.TestOutput,
+			})
+		}
+	}
 	for _, tr := range rows {
 		if !tr.Chosen {
 			if _, exists := snap.Tasks[tr.TaskID]; exists {
@@ -86,29 +107,37 @@ func LoadRunSnapshotFromStore(ctx context.Context, st *store.Store, runID, label
 			}
 		}
 		snap.Tasks[tr.TaskID] = TaskMetric{
-			TaskID:       tr.TaskID,
-			Domain:       tr.Domain,
-			Label:        tr.Label,
-			RunDir:       tr.RunDir,
-			PatchPath:    tr.PatchPath,
-			Branch:       tr.Branch,
-			Graded:       tr.Graded,
-			NPassed:      tr.NPassed,
-			NCriteria:    tr.NCriteria,
-			ScorePct:     tr.ScorePct,
-			AllPass:      tr.AllPass,
-			ChosenIsBase: tr.ChosenIsBase,
-			TestPassed:   tr.TestPassed,
-			TestTotal:    tr.TestTotal,
-			VetOK:        tr.VetOK,
-			LintOK:       tr.LintOK,
-			CIOK:         tr.CIOK,
-			CoveragePct:  tr.CoveragePct,
-			ProdLOC:      tr.ProdLOC,
-			TestLOC:      tr.TestLOC,
-			ChangedFiles: tr.ChangedFiles,
-			DurationSec:  tr.DurationSec,
-			Error:        tr.Error,
+			TaskID:          tr.TaskID,
+			Domain:          tr.Domain,
+			Label:           tr.Label,
+			RunDir:          tr.RunDir,
+			PatchPath:       tr.PatchPath,
+			Branch:          tr.Branch,
+			Graded:          tr.Graded,
+			NPassed:         tr.NPassed,
+			NCriteria:       tr.NCriteria,
+			ScorePct:        tr.ScorePct,
+			AllPass:         tr.AllPass,
+			ChosenIsBase:    tr.ChosenIsBase,
+			TestPassed:      tr.TestPassed,
+			TestTotal:       tr.TestTotal,
+			VetOK:           tr.VetOK,
+			LintOK:          tr.LintOK,
+			CIOK:            tr.CIOK,
+			CoveragePct:     tr.CoveragePct,
+			ProdLOC:         tr.ProdLOC,
+			TestLOC:         tr.TestLOC,
+			ChangedFiles:    tr.ChangedFiles,
+			DurationSec:     tr.DurationSec,
+			StaticBlocking:  tr.StaticBlocking,
+			StaticAdvisory:  tr.StaticAdvisory,
+			LLMJudgeModel:   tr.LLMJudgeModel,
+			LLMJudgeVerdict: tr.LLMJudgeVerdict,
+			LLMBlocking:     tr.LLMBlocking,
+			LLMMinor:        tr.LLMMinor,
+			FailFirstRepros: tr.FailFirstRepros,
+			Findings:        findingsByTask[tr.TaskID],
+			Error:           tr.Error,
 		}
 	}
 	snap.TaskOrder = make([]string, 0, len(snap.Tasks))

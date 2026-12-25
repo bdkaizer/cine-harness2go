@@ -413,6 +413,13 @@ func applyJudgeRow(tm *TaskMetric, r judge.Scored) {
 		pct := round2(*f * 100.0)
 		tm.ScorePct = &pct
 	}
+	tm.StaticBlocking = r.StaticBlocking
+	tm.StaticAdvisory = r.StaticAdvisory
+	tm.LLMJudgeModel = r.LLMJudgeModel
+	tm.LLMJudgeVerdict = r.LLMJudgeVerdict
+	tm.LLMBlocking = r.LLMBlocking
+	tm.LLMMinor = r.LLMMinor
+	tm.FailFirstRepros = r.FailFirstRepros
 	if len(r.Raw) > 0 {
 		applyRawScoreMap(tm, r.Raw)
 	}
@@ -465,6 +472,101 @@ func applyRawScoreMap(tm *TaskMetric, raw map[string]any) {
 	} else if cfStr, ok := raw["changed_files"].([]string); ok && len(cfStr) > 0 {
 		tm.ChangedFiles = cfStr
 	}
+	if sb, ok := toInt(raw["static_blocking"]); ok {
+		tm.StaticBlocking = sb
+	}
+	if sa, ok := toInt(raw["static_advisory"]); ok {
+		tm.StaticAdvisory = sa
+	}
+	if m, ok := raw["llm_judge_model"].(string); ok && m != "" {
+		tm.LLMJudgeModel = m
+	}
+	if v, ok := raw["llm_judge_verdict"].(string); ok && v != "" {
+		tm.LLMJudgeVerdict = v
+	}
+	if lb, ok := toInt(raw["llm_blocking"]); ok {
+		tm.LLMBlocking = lb
+	}
+	if lm, ok := toInt(raw["llm_minor"]); ok {
+		tm.LLMMinor = lm
+	}
+	if ff, ok := toInt(raw["fail_first_repros"]); ok {
+		tm.FailFirstRepros = ff
+	}
+	if extracted := ExtractFindingsFromRawScore(raw); len(extracted) > 0 {
+		tm.Findings = extracted
+	}
+}
+
+// ExtractFindingsFromRawScore extracts normalized Layer 2 (static) and Layer 3
+// (LLM rubric + fail-first) findings from a VerifyPatch / judged.json Raw map.
+func ExtractFindingsFromRawScore(raw map[string]any) []TaskJudgeFinding {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []TaskJudgeFinding
+	if sa, ok := raw["static_audit"]; ok && sa != nil {
+		if b, err := json.Marshal(sa); err == nil {
+			var sRep godev.StaticAuditReport
+			if json.Unmarshal(b, &sRep) == nil {
+				for _, f := range sRep.Findings {
+					out = append(out, TaskJudgeFinding{
+						Layer:        "static",
+						Axis:         "static",
+						RuleID:       f.RuleID,
+						Severity:     f.Severity,
+						File:         f.File,
+						Line:         f.Line,
+						Title:        f.Title,
+						Detail:       f.Detail,
+						SuggestedFix: f.SuggestedFix,
+						TestStatus:   "not_run",
+					})
+				}
+			}
+		}
+	}
+	if lj, ok := raw["llm_judge"]; ok && lj != nil {
+		if b, err := json.Marshal(lj); err == nil {
+			var lRep godev.LLMJudgeReport
+			if json.Unmarshal(b, &lRep) == nil {
+				for _, f := range lRep.Findings {
+					out = append(out, TaskJudgeFinding{
+						Layer:        "llm_rubric",
+						Axis:         f.Axis,
+						RuleID:       f.ID,
+						Severity:     f.Severity,
+						File:         f.File,
+						Line:         f.Line,
+						ReqRef:       f.ReqRef,
+						Title:        f.Title,
+						Detail:       f.Detail,
+						SuggestedFix: f.SuggestedFix,
+						TestStatus:   "not_run",
+					})
+				}
+				for _, ff := range lRep.FailFirst {
+					sev := "advisory"
+					if ff.Status == "failed_repro" {
+						sev = "blocking"
+					}
+					out = append(out, TaskJudgeFinding{
+						Layer:      "fail_first",
+						Axis:       "fail_first",
+						RuleID:     ff.FindingID,
+						Severity:   sev,
+						File:       filepath.ToSlash(filepath.Join(ff.PackageDir, ff.Filename)),
+						Title:      fmt.Sprintf("%s (%s)", ff.TestName, ff.Status),
+						TestName:   ff.TestName,
+						TestStatus: ff.Status,
+						TestCode:   ff.Code,
+						TestOutput: ff.Output,
+					})
+				}
+			}
+		}
+	}
+	return out
 }
 
 func computeAggregate(tasks map[string]TaskMetric, fellBack int) AggregateMetric {
@@ -478,6 +580,9 @@ func computeAggregate(tasks map[string]TaskMetric, fellBack int) AggregateMetric
 		agg.TotalTests += tm.TestTotal
 		agg.TotalProdLOC += tm.ProdLOC
 		agg.TotalTestLOC += tm.TestLOC
+		agg.TotalStaticBlocking += tm.StaticBlocking
+		agg.TotalLLMBlocking += tm.LLMBlocking
+		agg.TotalFailFirstRepros += tm.FailFirstRepros
 		if tm.CIOK != nil {
 			agg.CITotalCount++
 			if *tm.CIOK {

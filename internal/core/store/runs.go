@@ -12,37 +12,42 @@ import (
 // RunRecord is the canonical SQLite representation of one Harness² sweep,
 // daily-driver work batch, or Gemini VM run.
 type RunRecord struct {
-	RunID         string   `json:"run_id"`
-	Kind          string   `json:"kind"`   // "run" | "work" | "gemvm"
-	Origin        string   `json:"origin"` // "local-adapt" | "local-work" | "gemvm"
-	Label         string   `json:"label,omitempty"`
-	Path          string   `json:"path,omitempty"`
-	Suite         string   `json:"suite,omitempty"`
-	Mode          string   `json:"mode,omitempty"`
-	K             int      `json:"k,omitempty"`
-	Tag           string   `json:"tag,omitempty"`
-	SolverModel   string   `json:"solver_model,omitempty"`
-	ProposerModel string   `json:"proposer_model,omitempty"`
-	SelectorModel string   `json:"selector_model,omitempty"`
-	LibraryRoot   string   `json:"library_root,omitempty"`
-	BaseHarnessFP string   `json:"base_harness_fp,omitempty"`
-	Status        string   `json:"status,omitempty"`
-	TasksTotal    int      `json:"tasks_total"`
-	TasksGraded   int      `json:"tasks_graded"`
-	MeanScorePct  *float64 `json:"mean_score_pct,omitempty"`
-	AllPassPct    *float64 `json:"all_pass_pct,omitempty"`
-	MeanCovPct    *float64 `json:"mean_cov_pct,omitempty"`
-	CIPassCount   int      `json:"ci_pass_count"`
-	CITotalCount  int      `json:"ci_total_count"`
-	TotalTests    int      `json:"total_tests"`
-	TotalProdLOC  int      `json:"total_prod_loc"`
-	TotalTestLOC  int      `json:"total_test_loc"`
-	DurationSec   float64  `json:"duration_sec"`
-	SpendUSD      float64  `json:"spend_usd,omitempty"`
-	StartedAt     string   `json:"started_at,omitempty"`
-	FinishedAt    string   `json:"finished_at,omitempty"`
-	UpdatedAt     string   `json:"updated_at,omitempty"`
-	MetaJSON      string   `json:"meta_json,omitempty"`
+	RunID                string   `json:"run_id"`
+	Kind                 string   `json:"kind"`   // "run" | "work" | "gemvm"
+	Origin               string   `json:"origin"` // "local-adapt" | "local-work" | "gemvm"
+	Label                string   `json:"label,omitempty"`
+	Path                 string   `json:"path,omitempty"`
+	Suite                string   `json:"suite,omitempty"`
+	Mode                 string   `json:"mode,omitempty"`
+	K                    int      `json:"k,omitempty"`
+	Tag                  string   `json:"tag,omitempty"`
+	SolverModel          string   `json:"solver_model,omitempty"`
+	ProposerModel        string   `json:"proposer_model,omitempty"`
+	SelectorModel        string   `json:"selector_model,omitempty"`
+	JudgeModel           string   `json:"judge_model,omitempty"`
+	LLMJudgeMode         string   `json:"llm_judge_mode,omitempty"`
+	LibraryRoot          string   `json:"library_root,omitempty"`
+	BaseHarnessFP        string   `json:"base_harness_fp,omitempty"`
+	Status               string   `json:"status,omitempty"`
+	TasksTotal           int      `json:"tasks_total"`
+	TasksGraded          int      `json:"tasks_graded"`
+	MeanScorePct         *float64 `json:"mean_score_pct,omitempty"`
+	AllPassPct           *float64 `json:"all_pass_pct,omitempty"`
+	MeanCovPct           *float64 `json:"mean_cov_pct,omitempty"`
+	CIPassCount          int      `json:"ci_pass_count"`
+	CITotalCount         int      `json:"ci_total_count"`
+	TotalTests           int      `json:"total_tests"`
+	TotalProdLOC         int      `json:"total_prod_loc"`
+	TotalTestLOC         int      `json:"total_test_loc"`
+	TotalStaticBlocking  int      `json:"total_static_blocking,omitempty"`
+	TotalLLMBlocking     int      `json:"total_llm_blocking,omitempty"`
+	TotalFailFirstRepros int      `json:"total_fail_first_repros,omitempty"`
+	DurationSec          float64  `json:"duration_sec"`
+	SpendUSD             float64  `json:"spend_usd,omitempty"`
+	StartedAt            string   `json:"started_at,omitempty"`
+	FinishedAt           string   `json:"finished_at,omitempty"`
+	UpdatedAt            string   `json:"updated_at,omitempty"`
+	MetaJSON             string   `json:"meta_json,omitempty"`
 }
 
 // TaskResultRecord captures per-task verification, coverage, token, and patch telemetry.
@@ -82,6 +87,14 @@ type TaskResultRecord struct {
 	CacheReadTokens  int      `json:"cache_read_tokens,omitempty"`
 	TranscriptPath   string   `json:"transcript_path,omitempty"`
 	TranscriptSHA256 string   `json:"transcript_sha256,omitempty"`
+	StaticBlocking   int      `json:"static_blocking,omitempty"`
+	StaticAdvisory   int      `json:"static_advisory,omitempty"`
+	LLMJudgeModel    string   `json:"llm_judge_model,omitempty"`
+	LLMJudgeVerdict  string   `json:"llm_judge_verdict,omitempty"`
+	LLMBlocking      int      `json:"llm_blocking,omitempty"`
+	LLMMinor         int      `json:"llm_minor,omitempty"`
+	FailFirstRepros  int      `json:"fail_first_repros,omitempty"`
+	JudgeJSON        string   `json:"judge_json,omitempty"`
 	Error            string   `json:"error,omitempty"`
 	UpdatedAt        string   `json:"updated_at,omitempty"`
 }
@@ -116,15 +129,17 @@ func (s *Store) UpsertRun(ctx context.Context, r RunRecord) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO runs(
 			run_id, kind, origin, label, path, suite, mode, k, tag,
-			solver_model, proposer_model, selector_model, library_root, base_harness_fp,
+			solver_model, proposer_model, selector_model, judge_model, llm_judge_mode, library_root, base_harness_fp,
 			status, tasks_total, tasks_graded, mean_score_pct, all_pass_pct, mean_cov_pct,
 			ci_pass_count, ci_total_count, total_tests, total_prod_loc, total_test_loc,
+			total_static_blocking, total_llm_blocking, total_fail_first_repros,
 			duration_sec, spend_usd, started_at, finished_at, updated_at, meta_json
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
+			?, ?, ?,
 			?, ?, ?, ?, ?, ?
 		)
 		ON CONFLICT(run_id) DO UPDATE SET
@@ -139,6 +154,8 @@ func (s *Store) UpsertRun(ctx context.Context, r RunRecord) error {
 			solver_model=excluded.solver_model,
 			proposer_model=excluded.proposer_model,
 			selector_model=excluded.selector_model,
+			judge_model=CASE WHEN excluded.judge_model != '' THEN excluded.judge_model ELSE runs.judge_model END,
+			llm_judge_mode=CASE WHEN excluded.llm_judge_mode != '' THEN excluded.llm_judge_mode ELSE runs.llm_judge_mode END,
 			library_root=excluded.library_root,
 			base_harness_fp=excluded.base_harness_fp,
 			status=excluded.status,
@@ -152,6 +169,9 @@ func (s *Store) UpsertRun(ctx context.Context, r RunRecord) error {
 			total_tests=excluded.total_tests,
 			total_prod_loc=excluded.total_prod_loc,
 			total_test_loc=excluded.total_test_loc,
+			total_static_blocking=excluded.total_static_blocking,
+			total_llm_blocking=excluded.total_llm_blocking,
+			total_fail_first_repros=excluded.total_fail_first_repros,
 			duration_sec=excluded.duration_sec,
 			spend_usd=excluded.spend_usd,
 			started_at=excluded.started_at,
@@ -159,9 +179,10 @@ func (s *Store) UpsertRun(ctx context.Context, r RunRecord) error {
 			updated_at=excluded.updated_at,
 			meta_json=excluded.meta_json`,
 		r.RunID, r.Kind, r.Origin, r.Label, r.Path, r.Suite, r.Mode, r.K, r.Tag,
-		r.SolverModel, r.ProposerModel, r.SelectorModel, r.LibraryRoot, r.BaseHarnessFP,
+		r.SolverModel, r.ProposerModel, r.SelectorModel, r.JudgeModel, r.LLMJudgeMode, r.LibraryRoot, r.BaseHarnessFP,
 		r.Status, r.TasksTotal, r.TasksGraded, nullFloatToSQL(r.MeanScorePct), nullFloatToSQL(r.AllPassPct), nullFloatToSQL(r.MeanCovPct),
 		r.CIPassCount, r.CITotalCount, r.TotalTests, r.TotalProdLOC, r.TotalTestLOC,
+		r.TotalStaticBlocking, r.TotalLLMBlocking, r.TotalFailFirstRepros,
 		r.DurationSec, r.SpendUSD, r.StartedAt, r.FinishedAt, r.UpdatedAt, r.MetaJSON,
 	)
 	return err
@@ -191,14 +212,20 @@ func (s *Store) UpsertTaskResult(ctx context.Context, t TaskResultRecord) error 
 			n_passed, n_criteria, score_pct, test_passed, test_total,
 			vet_ok, lint_ok, ci_ok, coverage_pct, prod_loc, test_loc, changed_files_json,
 			duration_sec, input_tokens, output_tokens, thinking_tokens, cache_read_tokens,
-			transcript_path, transcript_sha256, error, updated_at
+			transcript_path, transcript_sha256,
+			static_blocking, static_advisory, llm_judge_model, llm_judge_verdict,
+			llm_blocking, llm_minor, fail_first_repros, judge_json,
+			error, updated_at
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?
+			?, ?,
+			?, ?, ?, ?,
+			?, ?, ?, ?,
+			?, ?
 		)
 		ON CONFLICT(run_id, task_id, label) DO UPDATE SET
 			domain=excluded.domain,
@@ -233,6 +260,14 @@ func (s *Store) UpsertTaskResult(ctx context.Context, t TaskResultRecord) error 
 			cache_read_tokens=excluded.cache_read_tokens,
 			transcript_path=excluded.transcript_path,
 			transcript_sha256=excluded.transcript_sha256,
+			static_blocking=excluded.static_blocking,
+			static_advisory=excluded.static_advisory,
+			llm_judge_model=CASE WHEN excluded.llm_judge_model != '' THEN excluded.llm_judge_model ELSE task_results.llm_judge_model END,
+			llm_judge_verdict=CASE WHEN excluded.llm_judge_verdict != '' THEN excluded.llm_judge_verdict ELSE task_results.llm_judge_verdict END,
+			llm_blocking=CASE WHEN excluded.llm_judge_verdict != '' THEN excluded.llm_blocking ELSE task_results.llm_blocking END,
+			llm_minor=CASE WHEN excluded.llm_judge_verdict != '' THEN excluded.llm_minor ELSE task_results.llm_minor END,
+			fail_first_repros=CASE WHEN excluded.llm_judge_verdict != '' THEN excluded.fail_first_repros ELSE task_results.fail_first_repros END,
+			judge_json=CASE WHEN excluded.judge_json != '' THEN excluded.judge_json ELSE task_results.judge_json END,
 			error=excluded.error,
 			updated_at=excluded.updated_at`,
 		t.RunID, t.TaskID, t.Label, t.Domain, t.Repo, t.Branch, t.BaseSHA, t.RunDir,
@@ -242,7 +277,10 @@ func (s *Store) UpsertTaskResult(ctx context.Context, t TaskResultRecord) error 
 		nullBoolToSQL(t.VetOK), nullBoolToSQL(t.LintOK), nullBoolToSQL(t.CIOK), nullFloatToSQL(t.CoveragePct),
 		t.ProdLOC, t.TestLOC, filesJSON,
 		t.DurationSec, t.InputTokens, t.OutputTokens, t.ThinkingTokens, t.CacheReadTokens,
-		t.TranscriptPath, t.TranscriptSHA256, t.Error, t.UpdatedAt,
+		t.TranscriptPath, t.TranscriptSHA256,
+		t.StaticBlocking, t.StaticAdvisory, t.LLMJudgeModel, t.LLMJudgeVerdict,
+		t.LLMBlocking, t.LLMMinor, t.FailFirstRepros, t.JudgeJSON,
+		t.Error, t.UpdatedAt,
 	)
 	return err
 }
@@ -251,9 +289,10 @@ func (s *Store) UpsertTaskResult(ctx context.Context, t TaskResultRecord) error 
 func (s *Store) GetRun(ctx context.Context, runID string) (RunRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT run_id, kind, origin, label, path, suite, mode, k, tag,
-		       solver_model, proposer_model, selector_model, library_root, base_harness_fp,
+		       solver_model, proposer_model, selector_model, judge_model, llm_judge_mode, library_root, base_harness_fp,
 		       status, tasks_total, tasks_graded, mean_score_pct, all_pass_pct, mean_cov_pct,
 		       ci_pass_count, ci_total_count, total_tests, total_prod_loc, total_test_loc,
+		       total_static_blocking, total_llm_blocking, total_fail_first_repros,
 		       duration_sec, spend_usd, started_at, finished_at, updated_at, meta_json
 		FROM runs WHERE run_id = ?`, runID)
 	return scanRun(row)
@@ -272,9 +311,10 @@ func (s *Store) ListRuns(ctx context.Context, filter RunFilter) ([]RunRecord, er
 		args = append(args, filter.Suite)
 	}
 	q := `SELECT run_id, kind, origin, label, path, suite, mode, k, tag,
-		       solver_model, proposer_model, selector_model, library_root, base_harness_fp,
+		       solver_model, proposer_model, selector_model, judge_model, llm_judge_mode, library_root, base_harness_fp,
 		       status, tasks_total, tasks_graded, mean_score_pct, all_pass_pct, mean_cov_pct,
 		       ci_pass_count, ci_total_count, total_tests, total_prod_loc, total_test_loc,
+		       total_static_blocking, total_llm_blocking, total_fail_first_repros,
 		       duration_sec, spend_usd, started_at, finished_at, updated_at, meta_json
 		FROM runs`
 	if len(conds) > 0 {
@@ -308,7 +348,10 @@ func (s *Store) ListTaskResults(ctx context.Context, runID string) ([]TaskResult
 		       n_passed, n_criteria, score_pct, test_passed, test_total,
 		       vet_ok, lint_ok, ci_ok, coverage_pct, prod_loc, test_loc, changed_files_json,
 		       duration_sec, input_tokens, output_tokens, thinking_tokens, cache_read_tokens,
-		       transcript_path, transcript_sha256, error, updated_at
+		       transcript_path, transcript_sha256,
+		       static_blocking, static_advisory, llm_judge_model, llm_judge_verdict,
+		       llm_blocking, llm_minor, fail_first_repros, judge_json,
+		       error, updated_at
 		FROM task_results
 		WHERE run_id = ?
 		ORDER BY task_id ASC, label ASC`, runID)
@@ -329,7 +372,10 @@ func (s *Store) ListTaskResults(ctx context.Context, runID string) ([]TaskResult
 			&t.NPassed, &t.NCriteria, &scorePct, &t.TestPassed, &t.TestTotal,
 			&vetOK, &lintOK, &ciOK, &covPct, &t.ProdLOC, &t.TestLOC, &filesJSON,
 			&t.DurationSec, &t.InputTokens, &t.OutputTokens, &t.ThinkingTokens, &t.CacheReadTokens,
-			&t.TranscriptPath, &t.TranscriptSHA256, &t.Error, &t.UpdatedAt,
+			&t.TranscriptPath, &t.TranscriptSHA256,
+			&t.StaticBlocking, &t.StaticAdvisory, &t.LLMJudgeModel, &t.LLMJudgeVerdict,
+			&t.LLMBlocking, &t.LLMMinor, &t.FailFirstRepros, &t.JudgeJSON,
+			&t.Error, &t.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -360,9 +406,10 @@ func scanRun(sc rowScanner) (RunRecord, error) {
 	var meanScore, allPass, meanCov sql.NullFloat64
 	if err := sc.Scan(
 		&r.RunID, &r.Kind, &r.Origin, &r.Label, &r.Path, &r.Suite, &r.Mode, &r.K, &r.Tag,
-		&r.SolverModel, &r.ProposerModel, &r.SelectorModel, &r.LibraryRoot, &r.BaseHarnessFP,
+		&r.SolverModel, &r.ProposerModel, &r.SelectorModel, &r.JudgeModel, &r.LLMJudgeMode, &r.LibraryRoot, &r.BaseHarnessFP,
 		&r.Status, &r.TasksTotal, &r.TasksGraded, &meanScore, &allPass, &meanCov,
 		&r.CIPassCount, &r.CITotalCount, &r.TotalTests, &r.TotalProdLOC, &r.TotalTestLOC,
+		&r.TotalStaticBlocking, &r.TotalLLMBlocking, &r.TotalFailFirstRepros,
 		&r.DurationSec, &r.SpendUSD, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt, &r.MetaJSON,
 	); err != nil {
 		return RunRecord{}, err

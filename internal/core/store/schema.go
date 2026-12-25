@@ -4,7 +4,7 @@
 // and web job history, with atomic VACUUM INTO backups for Google Drive.
 package store
 
-const currentSchemaVersion = 1
+const currentSchemaVersion = 2
 
 const schemaV1SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -254,3 +254,51 @@ CREATE TABLE IF NOT EXISTS backfill_log (
 	ran_at         TEXT NOT NULL
 );
 `
+
+const schemaV2SQL = `
+CREATE TABLE IF NOT EXISTS judge_findings (
+	finding_id    TEXT PRIMARY KEY,
+	run_id        TEXT NOT NULL,
+	task_id       TEXT NOT NULL,
+	label         TEXT NOT NULL DEFAULT '',
+	layer         TEXT NOT NULL,             -- 'static' | 'llm_rubric' | 'fail_first'
+	axis          TEXT NOT NULL DEFAULT '',  -- 'spec_completeness' | 'concurrency_shutdown' | 'security_input_bounds' | 'test_edge_coverage' | 'static'
+	rule_id       TEXT NOT NULL DEFAULT '',  -- 'AP-01'..'AP-05' or 'JF-01'
+	severity      TEXT NOT NULL,             -- 'blocking' | 'minor' | 'advisory'
+	file_path     TEXT NOT NULL DEFAULT '',
+	line_num      INTEGER NOT NULL DEFAULT 0,
+	req_ref       TEXT NOT NULL DEFAULT '',
+	title         TEXT NOT NULL DEFAULT '',
+	detail        TEXT NOT NULL DEFAULT '',
+	suggested_fix TEXT NOT NULL DEFAULT '',
+	test_name     TEXT NOT NULL DEFAULT '',
+	test_status   TEXT NOT NULL DEFAULT '',  -- 'failed_repro' | 'passed_no_repro' | 'compile_error' | 'timeout' | 'not_run'
+	test_code     TEXT NOT NULL DEFAULT '',
+	test_output   TEXT NOT NULL DEFAULT '',
+	created_at    TEXT NOT NULL,
+	FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_judge_findings_run_task ON judge_findings(run_id, task_id);
+CREATE INDEX IF NOT EXISTS idx_judge_findings_sev_layer ON judge_findings(severity, layer);
+`
+
+var schemaV2AlterColumns = []struct {
+	table  string
+	column string
+	ddl    string
+}{
+	{"runs", "judge_model", `ALTER TABLE runs ADD COLUMN judge_model TEXT NOT NULL DEFAULT ''`},
+	{"runs", "llm_judge_mode", `ALTER TABLE runs ADD COLUMN llm_judge_mode TEXT NOT NULL DEFAULT ''`},
+	{"runs", "total_static_blocking", `ALTER TABLE runs ADD COLUMN total_static_blocking INTEGER NOT NULL DEFAULT 0`},
+	{"runs", "total_llm_blocking", `ALTER TABLE runs ADD COLUMN total_llm_blocking INTEGER NOT NULL DEFAULT 0`},
+	{"runs", "total_fail_first_repros", `ALTER TABLE runs ADD COLUMN total_fail_first_repros INTEGER NOT NULL DEFAULT 0`},
+	{"task_results", "static_blocking", `ALTER TABLE task_results ADD COLUMN static_blocking INTEGER NOT NULL DEFAULT 0`},
+	{"task_results", "static_advisory", `ALTER TABLE task_results ADD COLUMN static_advisory INTEGER NOT NULL DEFAULT 0`},
+	{"task_results", "llm_judge_model", `ALTER TABLE task_results ADD COLUMN llm_judge_model TEXT NOT NULL DEFAULT ''`},
+	{"task_results", "llm_judge_verdict", `ALTER TABLE task_results ADD COLUMN llm_judge_verdict TEXT NOT NULL DEFAULT ''`},
+	{"task_results", "llm_blocking", `ALTER TABLE task_results ADD COLUMN llm_blocking INTEGER NOT NULL DEFAULT 0`},
+	{"task_results", "llm_minor", `ALTER TABLE task_results ADD COLUMN llm_minor INTEGER NOT NULL DEFAULT 0`},
+	{"task_results", "fail_first_repros", `ALTER TABLE task_results ADD COLUMN fail_first_repros INTEGER NOT NULL DEFAULT 0`},
+	{"task_results", "judge_json", `ALTER TABLE task_results ADD COLUMN judge_json TEXT NOT NULL DEFAULT ''`},
+}

@@ -8,10 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/bdkaizer/cine-harness2go/internal/bench/godev"
 	"github.com/bdkaizer/cine-harness2go/internal/config"
+	"github.com/bdkaizer/cine-harness2go/internal/core/proposer"
+	"github.com/bdkaizer/cine-harness2go/internal/core/spec"
+	"github.com/bdkaizer/cine-harness2go/internal/quota"
+	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
 func runGemVMCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -48,6 +53,7 @@ func runGemVMPackCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	repo := fs.String("repo", "", "Target repository name (e.g., cine-fx, staged-tools)")
 	domain := fs.String("domain", "general", "Domain name for SQLite FTS5 lesson lookup")
 	branch := fs.String("branch", "", "Target git branch name (e.g., feat/my-change)")
+	workflow := fs.String("workflow", "", "Brief workflow template: greenfield | standard (defaults to greenfield for feat/*)")
 	baseSHA := fs.String("base-sha", "", "Optional explicit base SHA override")
 	prTitle := fs.String("pr-title", "", "Optional PR title")
 	prompt := fs.String("prompt", "", "Task prompt text")
@@ -117,6 +123,7 @@ func runGemVMPackCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		Repo:         *repo,
 		Domain:       *domain,
 		Branch:       *branch,
+		Workflow:     *workflow,
 		BaseSHA:      *baseSHA,
 		PRTitle:      *prTitle,
 		Prompt:       promptText,
@@ -169,6 +176,12 @@ func runGemVMIngestCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 	skipVerify := fs.Bool("skip-verify", false, "Ingest without running local VerifyPatch")
 	reverify := fs.Bool("reverify", false, "Re-verify patches even if already verified in SQLite")
 	keepBrief := fs.Bool("keep-brief", false, "Keep in/vm-<id>.md after verified ingest")
+	staticAuditMode := fs.String("static-audit-mode", "", "Layer 2 static audit mode: advisory | blocking")
+	llmJudge := fs.Bool("llm-judge", false, "Run Layer 3 adversarial 4-axis LLM rubric judge on verified patches")
+	failFirstJudge := fs.Bool("fail-first-judge", false, "Run Layer 3 fail-first adversarial -race tests (implies --llm-judge)")
+	judgeModel := fs.String("judge-model", "", "Override Layer 3 judge model ID (defaults to runtime.models.judge)")
+	llmJudgeGate := fs.String("llm-judge-gate", "", "Layer 3 gate mode: advisory | fail_first_blocking | all_blocking")
+	offline := fs.Bool("offline", false, "Skip live OAuth check for LLM judge (testing)")
 	noBackup := fs.Bool("no-backup", false, "Skip automatic VACUUM INTO backup")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	if err := fs.Parse(args); err != nil {
@@ -201,17 +214,34 @@ func runGemVMIngestCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 
 	raceFlag := projCfg.Verify.Race
 	covFlag := projCfg.Verify.CollectCoverage
+	staticFlag := projCfg.Verify.StaticAuditEnabled()
+	effStaticMode := strings.TrimSpace(*staticAuditMode)
+	if effStaticMode == "" {
+		effStaticMode = projCfg.Verify.StaticAuditMode
+	}
+	if effStaticMode == "" {
+		effStaticMode = godev.StaticAuditModeAdvisory
+	}
+	llmOpts, jErr := buildGemVMLLMJudgeOptions(projCfg, rt, *llmJudge, *failFirstJudge, *judgeModel, *llmJudgeGate, *offline)
+	if jErr != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", jErr)
+		return 1
+	}
 	items, err := godev.IngestVMOutputs(ctx, st, godev.IngestVMOptions{
-		OutDir:       effOutDir,
-		WorkspaceTar: effWS,
-		ReposRoot:    effReposRoot,
-		RepoFilter:   strings.TrimSpace(*repoFilter),
+		OutDir:          effOutDir,
+		WorkspaceTar:    effWS,
+		ReposRoot:       effReposRoot,
+		RepoFilter:      strings.TrimSpace(*repoFilter),
+		StaticAuditMode: effStaticMode,
+		LLMJudge:        llmOpts,
 		Verify: godev.VerifySpec{
 			Race:            &raceFlag,
 			RunVet:          projCfg.Verify.Vet,
 			RunLint:         projCfg.Verify.Lint,
 			RunCIScript:     projCfg.Verify.CIScript,
 			CollectCoverage: &covFlag,
+			StaticAudit:     &staticFlag,
+			StaticAuditMode: effStaticMode,
 			TimeoutSec:      projCfg.Verify.TimeoutSec,
 		},
 		GoProxyOff: projCfg.Runtime.GoProxyOff,
@@ -408,6 +438,12 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	dryRun := fs.Bool("dry-run", false, "Verify and preview gem-apply --dry-run without mutating repos")
 	skipVerify := fs.Bool("skip-verify", false, "Skip local VerifyPatch during ingest")
 	reverify := fs.Bool("reverify", false, "Re-verify patches even if SHA-256 was already verified")
+	staticAuditMode := fs.String("static-audit-mode", "", "Layer 2 static audit mode: advisory | blocking")
+	llmJudge := fs.Bool("llm-judge", false, "Run Layer 3 adversarial 4-axis LLM rubric judge before landing")
+	failFirstJudge := fs.Bool("fail-first-judge", false, "Run Layer 3 fail-first adversarial -race tests before landing (implies --llm-judge)")
+	judgeModel := fs.String("judge-model", "", "Override Layer 3 judge model ID (defaults to runtime.models.judge)")
+	llmJudgeGate := fs.String("llm-judge-gate", "", "Layer 3 gate mode: advisory | fail_first_blocking | all_blocking")
+	offline := fs.Bool("offline", false, "Skip live OAuth check for LLM judge (testing)")
 	force := fs.Bool("force", false, "Proceed with gem-apply even if a patch failed local verification")
 	keepBrief := fs.Bool("keep-brief", false, "Do not remove in/vm-<id>.md after landing")
 	keepResults := fs.Bool("keep-results", false, "Do not remove out/<stem>.result.json after landing")
@@ -453,18 +489,35 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 
 	raceFlag := projCfg.Verify.Race
 	covFlag := projCfg.Verify.CollectCoverage
+	staticFlag := projCfg.Verify.StaticAuditEnabled()
+	effStaticMode := strings.TrimSpace(*staticAuditMode)
+	if effStaticMode == "" {
+		effStaticMode = projCfg.Verify.StaticAuditMode
+	}
+	if effStaticMode == "" {
+		effStaticMode = godev.StaticAuditModeAdvisory
+	}
+	llmOpts, jErr := buildGemVMLLMJudgeOptions(projCfg, rt, *llmJudge, *failFirstJudge, *judgeModel, *llmJudgeGate, *offline)
+	if jErr != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", jErr)
+		return 1
+	}
 	res, err := godev.LandVMOutputs(ctx, st, godev.LandVMOptions{
 		Ingest: godev.IngestVMOptions{
-			OutDir:       effOutDir,
-			WorkspaceTar: effWorkspaceTar,
-			ReposRoot:    effReposRoot,
-			RepoFilter:   strings.TrimSpace(*repoFilter),
+			OutDir:          effOutDir,
+			WorkspaceTar:    effWorkspaceTar,
+			ReposRoot:       effReposRoot,
+			RepoFilter:      strings.TrimSpace(*repoFilter),
+			StaticAuditMode: effStaticMode,
+			LLMJudge:        llmOpts,
 			Verify: godev.VerifySpec{
 				Race:            &raceFlag,
 				RunVet:          projCfg.Verify.Vet,
 				RunLint:         projCfg.Verify.Lint,
 				RunCIScript:     projCfg.Verify.CIScript,
 				CollectCoverage: &covFlag,
+				StaticAudit:     &staticFlag,
+				StaticAuditMode: effStaticMode,
 				TimeoutSec:      projCfg.Verify.TimeoutSec,
 			},
 			GoProxyOff: projCfg.Runtime.GoProxyOff,
@@ -524,6 +577,62 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	_, _ = fmt.Fprintf(stdout, "Landed %d VM dispatch(es) (results_cleaned=%d).\n", res.LandedCount, res.ResultsCleaned)
 	return 0
+}
+
+func buildGemVMLLMJudgeOptions(
+	projCfg config.ProjectConfig,
+	rt config.Runtime,
+	llmJudge, failFirst bool,
+	judgeModelOverride, gateOverride string,
+	offline bool,
+) (*godev.LLMJudgeOptions, error) {
+	if !llmJudge && !failFirst && !projCfg.Verify.LLMJudge && !projCfg.Verify.FailFirstJudge {
+		return nil, nil
+	}
+	effFailFirst := failFirst || projCfg.Verify.FailFirstJudge
+	model := strings.TrimSpace(judgeModelOverride)
+	if model == "" {
+		model = strings.TrimSpace(rt.JudgeModel)
+	}
+	if model == "" {
+		model = config.DefaultJudgeModel
+	}
+	gate := strings.TrimSpace(gateOverride)
+	if gate == "" {
+		gate = projCfg.Verify.LLMJudgeGate
+	}
+	if gate == "" {
+		gate = godev.LLMJudgeGateFailFirstBlocking
+	}
+	sem := syncx.NewWeighted(int64(max(1, rt.MaxConcurrency)))
+	var onSession func(context.Context) error
+	if !offline {
+		qMon := quota.NewMonitor(quota.MonitorOptions{AgyBin: rt.AgyBin, Models: []string{model}})
+		onSession = qMon.OnSession
+	}
+	ch, err := proposer.NewAgyChannel(proposer.AgyOptions{
+		Spec:              spec.ChannelSpec{Kind: "agy", Model: model, Effort: "medium", Timeout: max(120, projCfg.Verify.LLMJudgeTimeoutSec)},
+		AuditDir:          filepath.Join(rt.RunsDir, "_gemvm_judge_audit"),
+		AgyBin:            rt.AgyBin,
+		OAuthTokenPath:    defaultOAuthTokenPath(),
+		RequireOAuth:      !offline,
+		Sandbox:           rt.AgySandbox,
+		EnforceModelMatch: !offline,
+		Sem:               sem,
+		OnSession:         onSession,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &godev.LLMJudgeOptions{
+		Channel:             ch,
+		Model:               model,
+		FailFirst:           effFailFirst,
+		MaxAdversarialTests: projCfg.Verify.MaxAdversarialTest,
+		TimeoutSec:          projCfg.Verify.LLMJudgeTimeoutSec,
+		GoProxyOff:          projCfg.Runtime.GoProxyOff,
+		Gate:                gate,
+	}, nil
 }
 
 func shouldAutoBackup(cfg config.ProjectConfig) bool {

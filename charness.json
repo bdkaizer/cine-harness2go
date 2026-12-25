@@ -12,7 +12,8 @@
     "models": {
       "solver": "gemini-4-neon-low",
       "proposer": "gemini-4-neon-high",
-      "selector": "gemini-4-neon-high"
+      "selector": "gemini-4-neon-high",
+      "judge": "gemini-4-neon-medium"
     },
     "spannercg": {
       "enabled": false,
@@ -179,7 +180,14 @@
     "lint": false,
     "ci_script": true,
     "collect_coverage": true,
-    "timeout_sec": 300
+    "timeout_sec": 300,
+    "static_audit": true,
+    "static_audit_mode": "advisory",
+    "llm_judge": false,
+    "fail_first_judge": false,
+    "llm_judge_gate": "fail_first_blocking",
+    "llm_judge_timeout_sec": 360,
+    "max_adversarial_tests": 3
   },
   "work": {
     "mode": "fast",
