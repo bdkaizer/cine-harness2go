@@ -74,6 +74,19 @@
       "split": "all",
       "go_proxy_off": true
     },
+    "cine-replay-v4": {
+      "description": "Suite A4: 5 real commits across staged concurrency/resilience, staged-tools StageSpot/rigcfg, cine-tools gem-export, and cine-harness2go SpannerCG MCP proxy",
+      "manifest": "./workloads/replay-v4/tasks.json",
+      "base_harness": "./harnesses/cine-base",
+      "k": 1,
+      "modes": [
+        "parallel"
+      ],
+      "workers": 3,
+      "tag": "helium",
+      "split": "all",
+      "go_proxy_off": true
+    },
     "cine-fx-v2": {
       "description": "Suite B2: 4 greenfield cine-fx packages (optics, framing, timeline, emit) composing feat/initial-fx-packages",
       "manifest": "./workloads/cine-fx-v2/tasks.json",
@@ -94,6 +107,21 @@
       "description": "Suite B3: 4 greenfield packages across cine-fx (parallel receiver, shot previs validator) and staged (FreeD D1 UDP bridge, EDL/CSV/OTIO take exporter)",
       "manifest": "./workloads/greenfield-v3/tasks.json",
       "issues": "./workloads/greenfield-v3/issues.json",
+      "branch_prefix": "feat",
+      "base_harness": "./harnesses/cine-base",
+      "k": 1,
+      "modes": [
+        "parallel"
+      ],
+      "workers": 2,
+      "tag": "helium",
+      "split": "all",
+      "go_proxy_off": true
+    },
+    "cine-greenfield-v4": {
+      "description": "Suite B4: 4 greenfield packages across cine-fx (plate/slate look-twinning manifest, Cesium CZML/GeoJSON exporter) and staged (display take supervisor, preflight rehearsal analyzer)",
+      "manifest": "./workloads/greenfield-v4/tasks.json",
+      "issues": "./workloads/greenfield-v4/issues.json",
       "branch_prefix": "feat",
       "base_harness": "./harnesses/cine-base",
       "k": 1,

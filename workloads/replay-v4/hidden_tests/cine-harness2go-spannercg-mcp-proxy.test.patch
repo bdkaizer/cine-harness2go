@@ -1,0 +1,192 @@
+diff --git a/internal/substrate/agy/mcp_test.go b/internal/substrate/agy/mcp_test.go
+new file mode 100644
+index 0000000..0e281df
+--- /dev/null
++++ b/internal/substrate/agy/mcp_test.go
+@@ -0,0 +1,186 @@
++package agy
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestInstallSpannerCGMCPDisabledNoOp(t *testing.T) {
++	t.Parallel()
++
++	home := t.TempDir()
++	if err := InstallSpannerCGMCP(home, SpannerCGOptions{Enabled: false}); err != nil {
++		t.Fatalf("unexpected error: %v", err)
++	}
++	if _, err := os.Stat(filepath.Join(home, ".gemini", "config", "mcp_config.json")); !os.IsNotExist(err) {
++		t.Fatalf("expected no mcp_config.json when disabled, got err=%v", err)
++	}
++}
++
++func TestInstallSpannerCGMCPWritesWarmStdioConfig(t *testing.T) {
++	t.Parallel()
++
++	tmp := t.TempDir()
++	fakeBin := filepath.Join(tmp, "bin", "spannercg")
++	if err := os.MkdirAll(filepath.Dir(fakeBin), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++
++	home := filepath.Join(tmp, "home")
++	err := InstallSpannerCGMCP(home, SpannerCGOptions{
++		Enabled:  true,
++		Backend:  "omni",
++		Endpoint: "127.0.0.1:15000",
++		Bin:      fakeBin,
++	})
++	if err != nil {
++		t.Fatalf("InstallSpannerCGMCP: %v", err)
++	}
++
++	raw, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"))
++	if err != nil {
++		t.Fatalf("read mcp_config.json: %v", err)
++	}
++	var got agyMCPConfig
++	if err := json.Unmarshal(raw, &got); err != nil {
++		t.Fatalf("unmarshal mcp_config.json: %v", err)
++	}
++	srv, ok := got.MCPServers["spannercg"]
++	if !ok {
++		t.Fatalf("missing spannercg server entry: %+v", got)
++	}
++	if srv.Command != fakeBin || len(srv.Args) != 3 || srv.Args[0] != "serve" || srv.Args[1] != "--mcp" || srv.Args[2] != "--no-watch" {
++		t.Fatalf("unexpected command/args: %+v", srv)
++	}
++	if srv.Disabled {
++		t.Fatalf("expected disabled=false")
++	}
++	if srv.Env["SPANNERCG_SPANNER_BACKEND"] != "omni" || srv.Env["SPANNERCG_SPANNER_ENDPOINT"] != "127.0.0.1:15000" {
++		t.Fatalf("unexpected spannercg env: %+v", srv.Env)
++	}
++	if !strings.Contains(srv.Env["PATH"], filepath.Dir(fakeBin)) {
++		t.Fatalf("expected PATH to contain bin dir %q, got %q", filepath.Dir(fakeBin), srv.Env["PATH"])
++	}
++	if !srv.Tools["spannercg_explore"].Eager {
++		t.Fatalf("expected spannercg_explore eager=true")
++	}
++}
++
++func TestSeedWorkspaceSpannerCGFromGoModAndExclude(t *testing.T) {
++	t.Parallel()
++
++	ws := t.TempDir()
++	if err := os.MkdirAll(filepath.Join(ws, ".git", "info"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module github.com/bdkaizer/cine-fx\n\ngo 1.27.3\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := SeedWorkspaceSpannerCG(ws, SpannerCGOptions{Enabled: true}); err != nil {
++		t.Fatalf("SeedWorkspaceSpannerCG: %v", err)
++	}
++	raw, err := os.ReadFile(filepath.Join(ws, "spannercg.json"))
++	if err != nil {
++		t.Fatalf("read seeded spannercg.json: %v", err)
++	}
++	if !strings.Contains(string(raw), `"repoId": "bdkaizer/cine-fx"`) {
++		t.Fatalf("unexpected spannercg.json: %s", string(raw))
++	}
++	excl, err := os.ReadFile(filepath.Join(ws, ".git", "info", "exclude"))
++	if err != nil {
++		t.Fatalf("read .git/info/exclude: %v", err)
++	}
++	if !strings.Contains(string(excl), "spannercg.json") {
++		t.Fatalf("expected spannercg.json in .git/info/exclude, got %q", string(excl))
++	}
++}
++
++func TestClampSpannerCGExploreRequest(t *testing.T) {
++	t.Parallel()
++
++	// 1. Omitted maxFiles gets defaulted to 2.
++	in1 := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spannercg_explore","arguments":{"query":"Foo"}}}`
++	out1 := ClampSpannerCGExploreRequest([]byte(in1), 2)
++	if !strings.Contains(string(out1), `"maxFiles":2`) {
++		t.Fatalf("expected maxFiles:2, got %s", string(out1))
++	}
++
++	// 2. Oversized maxFiles gets clamped to 2.
++	in2 := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spannercg_explore","arguments":{"query":"Foo","maxFiles":12}}}`
++	out2 := ClampSpannerCGExploreRequest([]byte(in2), 2)
++	if !strings.Contains(string(out2), `"maxFiles":2`) {
++		t.Fatalf("expected clamped maxFiles:2, got %s", string(out2))
++	}
++
++	// 3. Smaller maxFiles (1) is preserved.
++	in3 := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"spannercg_explore","arguments":{"query":"Foo","maxFiles":1}}}`
++	out3 := ClampSpannerCGExploreRequest([]byte(in3), 2)
++	if !strings.Contains(string(out3), `"maxFiles":1`) {
++		t.Fatalf("expected preserved maxFiles:1, got %s", string(out3))
++	}
++
++	// 4. Other tools pass through untouched.
++	in4 := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"spannercg_list_repos","arguments":{}}}`
++	out4 := ClampSpannerCGExploreRequest([]byte(in4), 2)
++	if string(out4) != in4 {
++		t.Fatalf("expected passthrough, got %s", string(out4))
++	}
++}
++
++func TestTrimSpannerCGResponseClosesFenceAndStaysUnderCap(t *testing.T) {
++	t.Parallel()
++
++	var body strings.Builder
++	body.WriteString("**Exploration: Foo**\n\n")
++	body.WriteString("> The code below is the **verbatim source** of these files.\n\n")
++	body.WriteString("```go\n")
++	for range 300 {
++		body.WriteString("100\tfunc exampleSymbol(x int) int { return x + 1 }\n")
++	}
++	body.WriteString("```\n")
++
++	payload, err := json.Marshal(map[string]any{
++		"jsonrpc": "2.0",
++		"id":      1,
++		"result": map[string]any{
++			"content": []map[string]any{
++				{"type": "text", "text": body.String()},
++			},
++		},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	const capChars = 4000
++	out := TrimSpannerCGResponse(payload, capChars)
++	var decoded struct {
++		Result struct {
++			Content []struct {
++				Text string `json:"text"`
++			} `json:"content"`
++		} `json:"result"`
++	}
++	if err := json.Unmarshal(out, &decoded); err != nil {
++		t.Fatalf("unmarshal trimmed response: %v", err)
++	}
++	got := decoded.Result.Content[0].Text
++	if len(got) > capChars {
++		t.Fatalf("expected trimmed text <= %d chars, got %d", capChars, len(got))
++	}
++	if strings.Contains(got, "The code below is the **verbatim source**") {
++		t.Fatalf("expected boilerplate banner stripped")
++	}
++	if strings.Count(got, "```")%2 != 0 {
++		t.Fatalf("expected balanced code fences after trimming")
++	}
++	if !strings.Contains(got, "trimmed to fit 10 KB inline cap") {
++		t.Fatalf("expected trim footer, got tail: %q", got[max(0, len(got)-120):])
++	}
++}

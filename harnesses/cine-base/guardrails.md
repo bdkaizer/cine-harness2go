@@ -3,13 +3,17 @@
 - Never leave temporary files, debug prints, or unrelated formatting churn in the workspace.
 - Never modify `GEMINI.md`, `.agents/`, or harness `scripts/` files.
 - Never run destructive git commands (`git push`, `git reset --hard`, `git clean -f`).
-- To append to EOF, use `write_file` (`Append: true`); when adding code to an existing `.go` file, inspect its `import` block first and add newly referenced imports in the same turn. Before calling `edit_file` on an unread region (e.g., a compiler error line), read that line range first. Anchor `Target` on a unique enclosing symbol or test-case name (never generic closing/assertion tails), include a symbol's full preceding GoDoc comment block when inserting a new declaration above it (so GoDoc comments are never split from their symbol), and verify the reported replacement count.
+- To append to EOF, use `write_file` (`Append: true`); when adding a top-level function or test to an existing `.go` file, read the whole file when `<400` lines (otherwise inspect its `import` block and helper definitions first) to add newly referenced imports in the same turn and confirm called helpers are package-scoped rather than closure-local. Before calling `edit_file` on an unread region (e.g., a compiler error line), read that line range first. Anchor `Target` on a unique enclosing symbol or test-case name (never generic closing/assertion tails), include a symbol's full preceding GoDoc comment block when inserting a new declaration above it (so GoDoc comments are never split from their symbol), and verify the reported replacement count.
 - When fixing a bug or regression, activate the `reproduce-first` skill.
 - When the task touches or tests `spec/lean/`, `spec/dafny/`, or golden vector files (`*_vectors/*.jsonl`), activate the `formal-oracle-impl` skill.
 - When implementing or modifying Go strict JSON codecs or Draft 2020-12 JSON Schemas, activate the `go-schema-codec-contract` skill.
 - When implementing or modifying Go CLI flags, subprocess/archive pipelines, or `git`/`gh` workflows, activate the `go-cli-git-workflow` skill.
 - When implementing or modifying invertible floating-point math, coordinate/geodesy/quaternion transforms, or rational-FPS sampling, activate the `go-numeric-transforms` skill.
+- When implementing or modifying Cesium CZML, GeoJSON (RFC 7946), or WGS-84 geospatial trajectory/floorplan exporters, activate the `go-geospatial-export` skill.
 - When implementing or modifying Go HTTP/REST hardware/device adapters, endpoint URL validators, or daemon device backend wiring, activate the `go-http-device-adapter` skill.
 - When implementing or modifying Go per-entity concurrency gates, TCP line-protocol framing/connection limits, or durable atomic file persistence in a daemon, activate the `go-daemon-hardening` skill.
 - When hardening Go HTTP/SSE servers, HTTP client redirect/URL handling, TCP protocol replies, or CLI untrusted-text sanitization, activate the `go-security-hardening` skill.
+- When fixing or hardening Go concurrency races, shutdown/cancellation lifecycles, generation-guarded async state transitions, multi-subscriber pub-sub fan-out, HTTP/SSE client stall timeouts, or concurrent rollback/fan-out, activate the `go-concurrency-shutdown` skill.
+- When implementing or modifying Go MCP servers/config injection, JSON-RPC stdio proxies, or UTF-8/markdown response trimmers, activate the `go-mcp-stdio-proxy` skill.
+- When implementing or modifying a deterministic read-only Go preflight or readiness analyzer validating domain documents against a live state registry, activate the `go-readiness-analyzer` skill.
 - After all Pass 2/3 edits are complete and before declaring a task complete, activate the `go-diff-audit` skill.

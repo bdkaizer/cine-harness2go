@@ -1,0 +1,133 @@
+diff --git a/cmd/gem-export/main_test.go b/cmd/gem-export/main_test.go
+new file mode 100644
+index 0000000..a1d3a87
+--- /dev/null
++++ b/cmd/gem-export/main_test.go
+@@ -0,0 +1,127 @@
++package main
++
++import (
++	"bytes"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-tools/internal/patchpkg"
++)
++
++func TestGemExportRoundTripAndClean(t *testing.T) {
++	t.Parallel()
++
++	tmp := t.TempDir()
++	repoDir := filepath.Join(tmp, "cine-demo")
++	outDir := filepath.Join(tmp, "out")
++	if err := os.MkdirAll(repoDir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++
++	mustGit(t, repoDir, "init", "-b", "main")
++	mustGit(t, repoDir, "config", "user.name", "tester")
++	mustGit(t, repoDir, "config", "user.email", "tester@local")
++	if err := os.WriteFile(filepath.Join(repoDir, "keep.txt"), []byte("v1\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(repoDir, "drop.txt"), []byte("bye\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	mustGit(t, repoDir, "add", ".")
++	mustGit(t, repoDir, "commit", "-m", "initial")
++
++	// Make tracked edit, tracked delete, and new untracked nested file.
++	if err := os.WriteFile(filepath.Join(repoDir, "keep.txt"), []byte("v2\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Remove(filepath.Join(repoDir, "drop.txt")); err != nil {
++		t.Fatal(err)
++	}
++	newPath := filepath.Join(repoDir, "sub", "added.txt")
++	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(newPath, []byte("new file\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++
++	var buf bytes.Buffer
++	err := run([]string{
++		"--repo", repoDir,
++		"--out-dir", outDir,
++		"--branch", "feat/demo-export",
++		"--title", "feat(demo): export working tree cleanly",
++		"--body", "Exported via gem-export.",
++		"--ci-passed",
++		"--clean",
++	}, &buf)
++	if err != nil {
++		t.Fatalf("gem-export failed: %v", err)
++	}
++
++	// Source repo must be completely clean after --clean.
++	status := strings.TrimSpace(mustGit(t, repoDir, "status", "--porcelain"))
++	if status != "" {
++		t.Fatalf("expected clean repo after --clean, got:\n%s", status)
++	}
++	if _, err := os.Stat(filepath.Join(repoDir, "sub")); !os.IsNotExist(err) {
++		t.Fatalf("expected empty untracked parent dir pruned, err=%v", err)
++	}
++
++	// Outbox must contain one valid patchpkg package + metadata sidecar.
++	pkgs, err := patchpkg.ScanDir(outDir, "cine-demo")
++	if err != nil {
++		t.Fatalf("ScanDir: %v", err)
++	}
++	if len(pkgs) != 1 {
++		t.Fatalf("got %d packages, want 1", len(pkgs))
++	}
++	pkg := pkgs[0]
++	if pkg.TargetBranch() != "feat/demo-export" {
++		t.Fatalf("TargetBranch = %q, want feat/demo-export", pkg.TargetBranch())
++	}
++	if pkg.Meta == nil || !pkg.Meta.CIPassed || pkg.Meta.PRTitle != "feat(demo): export working tree cleanly" {
++		t.Fatalf("unexpected sidecar metadata: %+v", pkg.Meta)
++	}
++
++	// Applying via `git am --3way` must reproduce all 3 changes cleanly.
++	mustGit(t, repoDir, "checkout", "-b", pkg.TargetBranch())
++	mustGit(t, repoDir, "am", "--3way", pkg.Path)
++
++	gotKeep, err := os.ReadFile(filepath.Join(repoDir, "keep.txt"))
++	if err != nil || string(gotKeep) != "v2\n" {
++		t.Fatalf("keep.txt = %q (%v), want v2", string(gotKeep), err)
++	}
++	if _, err := os.Stat(filepath.Join(repoDir, "drop.txt")); !os.IsNotExist(err) {
++		t.Fatalf("expected drop.txt deleted after am, err=%v", err)
++	}
++	gotAdded, err := os.ReadFile(newPath)
++	if err != nil || string(gotAdded) != "new file\n" {
++		t.Fatalf("sub/added.txt = %q (%v), want new file", string(gotAdded), err)
++	}
++}
++
++func TestGemExportValidationErrors(t *testing.T) {
++	t.Parallel()
++
++	if err := run([]string{"--title", "x"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--branch") {
++		t.Fatalf("expected missing --branch error, got %v", err)
++	}
++	if err := run([]string{"--branch", "feat/x"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--title") {
++		t.Fatalf("expected missing --title error, got %v", err)
++	}
++}
++
++func mustGit(t *testing.T, dir string, args ...string) string {
++	t.Helper()
++	cmd := exec.Command("git", args...)
++	cmd.Dir = dir
++	out, err := cmd.CombinedOutput()
++	if err != nil {
++		t.Fatalf("git %s in %s: %v\n%s", strings.Join(args, " "), dir, err, string(out))
++	}
++	return string(out)
++}

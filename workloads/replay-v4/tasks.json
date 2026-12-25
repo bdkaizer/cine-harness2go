@@ -1,0 +1,102 @@
+{
+  "name": "cine-replay-v4",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "staged-s6-concurrency-races",
+      "domain": "race-fixes",
+      "bundle": "bundles/staged-s6-concurrency-races.bundle",
+      "prompt_file": "prompts/staged-s6-concurrency-races.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/staged-s6-concurrency-races.test.patch",
+        "go_test_packages": [
+          "./cmd/stagesim/...",
+          "./internal/surface/gamepad/...",
+          "./internal/surface/native/...",
+          "./internal/transport/rigd/...",
+          "./internal/unit/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "staged-s7-resilience-and-sanitize",
+      "domain": "resilience-hardening",
+      "bundle": "bundles/staged-s7-resilience-and-sanitize.bundle",
+      "prompt_file": "prompts/staged-s7-resilience-and-sanitize.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/staged-s7-resilience-and-sanitize.test.patch",
+        "go_test_packages": [
+          "./cmd/staged/...",
+          "./cmd/stagesim/...",
+          "./internal/sanitize/...",
+          "./internal/surface/middlecontrol/...",
+          "./internal/surface/native/...",
+          "./internal/transport/rigd/...",
+          "./internal/transport/sim/...",
+          "./internal/unit/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "staged-tools-stage-spots-rigcfg",
+      "domain": "domain-state",
+      "bundle": "bundles/staged-tools-stage-spots-rigcfg.bundle",
+      "prompt_file": "prompts/staged-tools-stage-spots-rigcfg.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/staged-tools-stage-spots-rigcfg.test.patch",
+        "go_test_packages": [
+          "./cmd/rs5-rigd/...",
+          "./internal/rigcfg/...",
+          "./internal/scenesync/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-tools-gem-export",
+      "domain": "cli-tools",
+      "bundle": "bundles/cine-tools-gem-export.bundle",
+      "prompt_file": "prompts/cine-tools-gem-export.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/cine-tools-gem-export.test.patch",
+        "go_test_packages": [
+          "./cmd/gem-export/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "cine-harness2go-spannercg-mcp-proxy",
+      "domain": "mcp-stdio-proxy",
+      "bundle": "bundles/cine-harness2go-spannercg-mcp-proxy.bundle",
+      "prompt_file": "prompts/cine-harness2go-spannercg-mcp-proxy.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/cine-harness2go-spannercg-mcp-proxy.test.patch",
+        "go_test_packages": [
+          "./cmd/charness2go/...",
+          "./internal/config/...",
+          "./internal/substrate/agy/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    }
+  ]
+}

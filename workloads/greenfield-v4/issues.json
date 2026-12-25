@@ -1,0 +1,70 @@
+{
+  "issues": [
+    {
+      "id": "fx11-plate-slate-manifest",
+      "domain": "fx-compositing",
+      "repo": "../../../cine-fx",
+      "base_ref": "main",
+      "branch": "feat/fx11-plate-slate-manifest",
+      "pr_title": "feat(plate): add cross-medium slate-plate look-twinning manifest and cine-fx-plate CLI",
+      "prompt_file": "prompts/fx11-plate-slate-manifest.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx12-cesium-czml-exporter",
+      "domain": "geospatial-3d",
+      "repo": "../../../cine-fx",
+      "base_ref": "main",
+      "branch": "feat/fx12-cesium-czml-exporter",
+      "pr_title": "feat(cesium): add deterministic Cesium CZML 1.0 trajectory and GeoJSON floorplan exporter",
+      "prompt_file": "prompts/fx12-cesium-czml-exporter.md",
+      "run_verify": true,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-display-take-supervisor",
+      "domain": "studio-automation",
+      "repo": "../../../staged",
+      "base_ref": "main",
+      "branch": "feat/staged-display-take-supervisor",
+      "pr_title": "feat(display): add EventBus studio display blanking and TVLauncher take supervisor",
+      "prompt_file": "prompts/staged-display-take-supervisor.md",
+      "run_verify": true,
+      "verify": {
+        "go_test_packages": [
+          "./internal/surface/display/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-preflight-rehearsal",
+      "domain": "shoot-readiness",
+      "repo": "../../../staged",
+      "base_ref": "main",
+      "branch": "feat/staged-preflight-rehearsal",
+      "pr_title": "feat(preflight): add read-only pre-shoot Scene, ShotPlan, and Registry readiness analyzer",
+      "prompt_file": "prompts/staged-preflight-rehearsal.md",
+      "run_verify": true,
+      "verify": {
+        "go_test_packages": [
+          "./internal/preflight/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

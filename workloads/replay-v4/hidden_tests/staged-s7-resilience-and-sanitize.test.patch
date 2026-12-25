@@ -1,0 +1,824 @@
+diff --git a/cmd/staged/main_test.go b/cmd/staged/main_test.go
+index 1b861bc..8039f48 100644
+--- a/cmd/staged/main_test.go
++++ b/cmd/staged/main_test.go
+@@ -859,3 +859,95 @@ func TestRunHelpPositionalArgsAndStrictConfigFields(t *testing.T) {
+ 		t.Fatal("ParseConfig(unknown field shutdwon_mode) = nil, want strict unknown-field error")
+ 	}
+ }
++
++func TestConnectRigsRejectsUnconfiguredPutRigConfigAndRollsBackCurrentUnit(t *testing.T) {
++	t.Parallel()
++
++	t.Run("PutRigConfig returning configured=false fails with ErrRigUnconfigured", func(t *testing.T) {
++		t.Parallel()
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Type", "application/json")
++			if r.Method == http.MethodPut && r.URL.Path == "/v1/rig/config" {
++				_ = json.NewEncoder(w).Encode(rigd.ApplyRigConfigResponse{
++					Configured: false,
++					Capabilities: rigd.CapabilitiesResponse{
++						Service:         "rs5-rigd",
++						ProtocolVersion: "1.2",
++						MountKind:       unit.MountMotorizedExternal,
++					},
++				})
++				return
++			}
++			http.NotFound(w, r)
++		}))
++		defer srv.Close()
++
++		d := unit.NewDispatcher(nil, nil, nil)
++		var out syncBuffer
++		cfg := Config{
++			ShutdownMode: ShutdownPassthrough,
++			Units: []UnitConfig{{
++				UnitID: 1,
++				URL:    srv.URL,
++				RigConfig: &rigd.RigConfig{
++					Mobility: rigd.MobilityConfig{Backend: rigd.MobilitySim},
++					Camera:   rigd.CameraConfig{Backend: rigd.CameraSim},
++				},
++			}},
++		}
++		if _, err := connectRigs(context.Background(), d, cfg, &out, rigd.WithHTTPClient(srv.Client())); !errors.Is(err, rigd.ErrRigUnconfigured) {
++			t.Fatalf("connectRigs(configured=false) = %v, want ErrRigUnconfigured", err)
++		}
++	})
++
++	t.Run("post-SetMode failure rolls back the failing unit itself to passthrough", func(t *testing.T) {
++		t.Parallel()
++		var rolledBackToPassthrough atomic.Bool
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Type", "application/json")
++			switch {
++			case r.Method == http.MethodGet && r.URL.Path == "/v1/capabilities":
++				_ = json.NewEncoder(w).Encode(rigd.CapabilitiesResponse{
++					Service:         "rs5-rigd",
++					ProtocolVersion: "1.2",
++					Configured:      true,
++					MountKind:       unit.MountMotorizedExternal,
++					Capabilities:    rigd.CapabilitySet{SteerableMount: true},
++				})
++			case r.Method == http.MethodPut && r.URL.Path == "/v1/mode":
++				var body struct {
++					OperatingMode rigd.OperatingMode `json:"operating_mode"`
++				}
++				_ = json.NewDecoder(r.Body).Decode(&body)
++				if body.OperatingMode == rigd.OperatingModePassthrough {
++					rolledBackToPassthrough.Store(true)
++				}
++				_ = json.NewEncoder(w).Encode(map[string]rigd.OperatingMode{"operating_mode": body.OperatingMode})
++			case r.Method == http.MethodPost && r.URL.Path == "/v1/control":
++				_, _ = w.Write([]byte(`{}`))
++			default:
++				http.NotFound(w, r)
++			}
++		}))
++		defer srv.Close()
++
++		d := unit.NewDispatcher(nil, nil, nil)
++		var out syncBuffer
++		// Unit 1 has an invalid Role so u.Validate() fails AFTER SetMode(staged) succeeded.
++		cfg := Config{
++			ShutdownMode: ShutdownPassthrough,
++			Units: []UnitConfig{{
++				UnitID: 1,
++				Name:   "Unit 1",
++				URL:    srv.URL,
++				Role:   cine.ShotRole("InvalidRole"),
++			}},
++		}
++		if _, err := connectRigs(context.Background(), d, cfg, &out, rigd.WithHTTPClient(srv.Client())); err == nil {
++			t.Fatal("expected connectRigs to fail on invalid unit Role")
++		}
++		if !rolledBackToPassthrough.Load() {
++			t.Fatal("unit 1 was left stranded in staged mode after post-SetMode validation failure")
++		}
++	})
++}
+diff --git a/cmd/staged/security_s6_test.go b/cmd/staged/security_s6_test.go
+index 6076b43..b2f20a3 100644
+--- a/cmd/staged/security_s6_test.go
++++ b/cmd/staged/security_s6_test.go
+@@ -54,11 +54,18 @@ func TestStagedSanitizesRemoteRigNameAndErrorOutputAndLogsWildcardHTTP(t *testin
+ 				},
+ 			})
+ 		case "/v1/mode":
+-			_, _ = w.Write([]byte(`{"mode":"staged"}`))
++			var body struct {
++				OperatingMode rigd.OperatingMode `json:"operating_mode"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			if body.OperatingMode == "" {
++				body.OperatingMode = rigd.OperatingModeStaged
++			}
++			_ = json.NewEncoder(w).Encode(map[string]rigd.OperatingMode{"operating_mode": body.OperatingMode})
+ 		case "/v1/telemetry/stream":
+ 			w.Header().Set("Content-Type", "text/event-stream")
+ 			w.WriteHeader(http.StatusOK)
+-			_, _ = fmt.Fprint(w, "data: {\"connected\":true,\"motor_power\":\"MotorsAwake\"}\n\n")
++			_, _ = fmt.Fprint(w, "data: {\"gimbal_connected\":true,\"motor_power\":\"MotorsAwake\"}\n\n")
+ 			if fl, ok := w.(http.Flusher); ok {
+ 				fl.Flush()
+ 			}
+diff --git a/cmd/stagesim/main_test.go b/cmd/stagesim/main_test.go
+index 28a01a9..242011d 100644
+--- a/cmd/stagesim/main_test.go
++++ b/cmd/stagesim/main_test.go
+@@ -138,7 +138,14 @@ func TestStageSimWithRigdUnit1(t *testing.T) {
+ 	rigdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		switch {
+ 		case r.Method == http.MethodPut && r.URL.Path == "/v1/mode":
+-			_ = json.NewEncoder(w).Encode(map[string]string{"operating_mode": "staged"})
++			var body struct {
++				OperatingMode rigd.OperatingMode `json:"operating_mode"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			if body.OperatingMode == "" {
++				body.OperatingMode = rigd.OperatingModeStaged
++			}
++			_ = json.NewEncoder(w).Encode(map[string]rigd.OperatingMode{"operating_mode": body.OperatingMode})
+ 		case r.Method == http.MethodGet && r.URL.Path == "/v1/capabilities":
+ 			_ = json.NewEncoder(w).Encode(rigd.CapabilitiesResponse{
+ 				Service:         "rs5-rigd",
+@@ -240,6 +247,9 @@ func TestStageSimHelpPositionalArgsAndUnconfiguredRigd(t *testing.T) {
+ 	if err := run(context.Background(), []string{"http://127.0.0.1:11581"}, &out); err == nil {
+ 		t.Fatal("expected error for stray positional argument")
+ 	}
++	if err := run(context.Background(), []string{"--tick-hz", "2000000000"}, &out); err == nil {
++		t.Fatal("expected error for excessive --tick-hz that would truncate tick interval to 0")
++	}
+ 
+ 	// Unconfigured v1.2 standby rig (--wait-for-config) must fail fast with rigd.ErrRigUnconfigured.
+ 	standbySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+@@ -260,4 +270,40 @@ func TestStageSimHelpPositionalArgsAndUnconfiguredRigd(t *testing.T) {
+ 	if err == nil || !strings.Contains(err.Error(), rigd.ErrRigUnconfigured.Error()) {
+ 		t.Fatalf("runWithListener(unconfigured v1.2 rig) = %v, want %v", err, rigd.ErrRigUnconfigured)
+ 	}
++
++	// Oversized caps.Service must be sanitized and bounded in Unit 1 Name.
++	hugeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "application/json")
++		switch r.URL.Path {
++		case "/v1/capabilities":
++			_ = json.NewEncoder(w).Encode(rigd.CapabilitiesResponse{
++				Service:         "rs5\x1b[31m\n" + strings.Repeat("S", 10*1024),
++				Configured:      true,
++				ProtocolVersion: "1.2",
++				MountKind:       unit.MountMotorizedExternal,
++				Capabilities:    rigd.CapabilitySet{SteerableMount: true},
++			})
++		case "/v1/mode":
++			var body struct {
++				OperatingMode rigd.OperatingMode `json:"operating_mode"`
++			}
++			_ = json.NewDecoder(r.Body).Decode(&body)
++			_ = json.NewEncoder(w).Encode(map[string]rigd.OperatingMode{"operating_mode": body.OperatingMode})
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++	defer hugeSrv.Close()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	_, u, err := attachRigdUnit1(context.Background(), d, hugeSrv.URL)
++	if err != nil {
++		t.Fatalf("attachRigdUnit1(huge service): %v", err)
++	}
++	if strings.ContainsAny(u.Name, "\r\n\x1b") {
++		t.Fatalf("Unit 1 Name retained raw control chars: %q", u.Name)
++	}
++	if maxWant := maxRigdServiceBytes + len(hugeSrv.URL) + 4; len(u.Name) > maxWant {
++		t.Fatalf("Unit 1 Name len = %d, want <= %d", len(u.Name), maxWant)
++	}
+ }
+diff --git a/internal/sanitize/sanitize_test.go b/internal/sanitize/sanitize_test.go
+new file mode 100644
+index 0000000..6c9dda1
+--- /dev/null
++++ b/internal/sanitize/sanitize_test.go
+@@ -0,0 +1,54 @@
++package sanitize_test
++
++import (
++	"strings"
++	"testing"
++	"unicode/utf8"
++
++	"github.com/bdkaizer/staged/internal/sanitize"
++)
++
++func TestControlAndTrimmedControl(t *testing.T) {
++	t.Parallel()
++
++	in := "  A-Cam\n\r\t\x1b[31m\x7f\u0085ok  "
++	got := sanitize.TrimmedControl(in, 0)
++	want := `A-Cam\n\r \x1b[31m\x7f\x85ok`
++	if got != want {
++		t.Fatalf("TrimmedControl = %q, want %q", got, want)
++	}
++
++	// Byte cap must not split multi-byte UTF-8 runes or escape tokens.
++	bounded := sanitize.Control("αβγ\x1b", 5)
++	if !utf8.ValidString(bounded) {
++		t.Fatalf("Control produced invalid UTF-8: %q", bounded)
++	}
++	if len(bounded) > 5 {
++		t.Fatalf("Control length = %d, want <= 5", len(bounded))
++	}
++	if bounded != "αβ" {
++		t.Fatalf("Control(\"αβγ\\x1b\", 5) = %q, want %q", bounded, "αβ")
++	}
++
++	if got := sanitize.Control("", 10); got != "" {
++		t.Fatalf("Control empty = %q, want empty", got)
++	}
++}
++
++func TestWireLineFlattensAndCaps(t *testing.T) {
++	t.Parallel()
++
++	got := sanitize.WireLine("denied\nOK\r\n\t\x1b[31m"+strings.Repeat("Z", 100), 32)
++	if strings.ContainsAny(got, "\r\n\t\x1b") {
++		t.Fatalf("WireLine retained raw control chars: %q", got)
++	}
++	if len(got) > 32 {
++		t.Fatalf("WireLine len = %d, want <= 32", len(got))
++	}
++	if !strings.HasPrefix(got, `denied OK   \x1b[31m`) {
++		t.Fatalf("WireLine = %q, unexpected prefix", got)
++	}
++	if padded := sanitize.WireLine(strings.Repeat(" ", 40)+"ok", 10); padded != "ok" {
++		t.Fatalf("WireLine leading whitespace = %q, want %q", padded, "ok")
++	}
++}
+diff --git a/internal/surface/middlecontrol/server_test.go b/internal/surface/middlecontrol/server_test.go
+index 413fc7d..3a6dde4 100644
+--- a/internal/surface/middlecontrol/server_test.go
++++ b/internal/surface/middlecontrol/server_test.go
+@@ -234,6 +234,15 @@ func TestServerExecuteLineErrors(t *testing.T) {
+ 			t.Errorf("ExecuteLine(%q) = %q, want prefix %q", tc.cmd, got, tc.wantPrefix)
+ 		}
+ 	}
++
++	// Huge unknown command/action tokens must be bounded in echoed replies.
++	hugeTok := strings.Repeat("X", 2048)
++	if resp := srv.ExecuteLine(ctx, hugeTok); len(resp) > 160 {
++		t.Fatalf("unknown command reply len = %d, want <= 160", len(resp))
++	}
++	if resp := srv.ExecuteLine(ctx, "CAM 1 "+hugeTok); len(resp) > 160 {
++		t.Fatalf("unknown action reply len = %d, want <= 160", len(resp))
++	}
+ }
+ 
+ func TestServerOverlongLineReturnsErrorAndClosesCleanly(t *testing.T) {
+diff --git a/internal/surface/native/http_test.go b/internal/surface/native/http_test.go
+index 4fda474..3d2149c 100644
+--- a/internal/surface/native/http_test.go
++++ b/internal/surface/native/http_test.go
+@@ -413,3 +413,103 @@ func TestNativeHTTPPanelEndpointsAndSSE(t *testing.T) {
+ 	}
+ 	stage.Step(sim.DefaultTickInterval)
+ }
++
++func TestWriteDomainErrorConsistentStatusCodes(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	// Register a minimal manual unit with NO CaptureControl attached.
++	if err := d.Registry().Register(&unit.CameraUnit{
++		ID:        1,
++		Name:      "No-Cap Unit",
++		MountKind: unit.MountManualHead,
++	}); err != nil {
++		t.Fatalf("Register: %v", err)
++	}
++	if err := d.SetFocusTarget(1); err != nil {
++		t.Fatalf("SetFocusTarget: %v", err)
++	}
++	orch, err := unit.NewOrchestrator(d, nil)
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++	if err := orch.LoadScene(cine.Scene{
++		ID:   "scene_err",
++		Name: "Error Mapping Scene",
++		Shots: []cine.ShotSpec{{
++			ID:                "shot_1",
++			Role:              cine.RoleHeroFollow,
++			Framing:           cine.FrameMedium,
++			EquivalentFocalMM: 35,
++			Keyframes: []cine.Keyframe{{
++				ID:                1,
++				EquivalentFocalMM: 50,
++				ExposureOverride:  &cine.LookProfile{WhiteBalanceKelvin: 5600},
++			}},
++		}},
++		Cues: []cine.Cue{
++			{
++				ID:         "cue_needs_optics",
++				Name:       "Needs Optics",
++				ShotID:     "shot_1",
++				KeyframeID: 1,
++				Mask:       cine.MaskZoom,
++			},
++			{
++				ID:         "cue_needs_shading",
++				Name:       "Needs Shading",
++				ShotID:     "shot_1",
++				KeyframeID: 1,
++				Mask:       cine.MaskExposure,
++			},
++		},
++	}); err != nil {
++		t.Fatalf("LoadScene: %v", err)
++	}
++	surf, err := native.NewSurface(d, orch)
++	if err != nil {
++		t.Fatalf("NewSurface: %v", err)
++	}
++	srv := httptest.NewServer(surf.Handler())
++	defer srv.Close()
++
++	// Missing CaptureControl -> 501 Not Implemented (matching middlecontrol ERR_UNSUPPORTED_CAPABILITY).
++	resp, err := srv.Client().Post(srv.URL+"/api/units/1/capture", "application/json", strings.NewReader(`{"action":"start"}`))
++	if err != nil {
++		t.Fatalf("POST capture: %v", err)
++	}
++	resp.Body.Close()
++	if resp.StatusCode != http.StatusNotImplemented {
++		t.Fatalf("missing CaptureControl status = %d, want 501", resp.StatusCode)
++	}
++
++	// Missing OpticsControl -> 501 Not Implemented.
++	resp, err = srv.Client().Post(srv.URL+"/api/cues/cue_needs_optics/trigger", "application/json", strings.NewReader(`{}`))
++	if err != nil {
++		t.Fatalf("POST trigger optics: %v", err)
++	}
++	resp.Body.Close()
++	if resp.StatusCode != http.StatusNotImplemented {
++		t.Fatalf("missing OpticsControl status = %d, want 501", resp.StatusCode)
++	}
++
++	// Missing ShadingControl -> 501 Not Implemented.
++	resp, err = srv.Client().Post(srv.URL+"/api/cues/cue_needs_shading/trigger", "application/json", strings.NewReader(`{}`))
++	if err != nil {
++		t.Fatalf("POST trigger shading: %v", err)
++	}
++	resp.Body.Close()
++	if resp.StatusCode != http.StatusNotImplemented {
++		t.Fatalf("missing ShadingControl status = %d, want 501", resp.StatusCode)
++	}
++
++	// StartTake with zero CaptureControl units -> 409 Conflict (ErrNoCaptureUnits).
++	resp, err = srv.Client().Post(srv.URL+"/api/takes/start", "application/json", strings.NewReader(`{}`))
++	if err != nil {
++		t.Fatalf("POST takes/start: %v", err)
++	}
++	resp.Body.Close()
++	if resp.StatusCode != http.StatusConflict {
++		t.Fatalf("ErrNoCaptureUnits status = %d, want 409", resp.StatusCode)
++	}
++}
+diff --git a/internal/transport/rigd/client_test.go b/internal/transport/rigd/client_test.go
+index 4c557fb..5abb0a3 100644
+--- a/internal/transport/rigd/client_test.go
++++ b/internal/transport/rigd/client_test.go
+@@ -7,6 +7,7 @@ import (
+ 	"fmt"
+ 	"net/http"
+ 	"net/http/httptest"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"testing"
+@@ -874,3 +875,317 @@ func TestClientByzantineTelemetryOversizedBodyAndSSEIdleStall(t *testing.T) {
+ 		<-done
+ 	})
+ }
++
++func TestByzantineEmptyBodyEnumsLegacyStatusAndSSEHardening(t *testing.T) {
++	t.Parallel()
++
++	t.Run("empty 200 OK body rejected on JSON endpoints and invalid mode/enums rejected", func(t *testing.T) {
++		t.Parallel()
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Type", "application/json")
++			switch r.URL.Path {
++			case "/v1/telemetry":
++				if r.Header.Get("X-Bogus-Enum") == "1" {
++					_, _ = w.Write([]byte(`{"motor_power":"EvilPower","capture_state":"EvilCap"}`))
++					return
++				}
++				w.WriteHeader(http.StatusOK) // empty body
++			case "/v1/mode":
++				_, _ = w.Write([]byte(`{"operating_mode":"evil_mode"}`))
++			case "/healthz":
++				w.WriteHeader(http.StatusOK) // empty body
++			case "/v1/control":
++				w.WriteHeader(http.StatusOK) // empty body allowed for void control RPC
++			default:
++				w.WriteHeader(http.StatusNotImplemented)
++				_, _ = w.Write([]byte(`{"error":"legacy 501 without code"}`))
++			}
++		}))
++		defer srv.Close()
++
++		c, err := rigd.NewClient(srv.URL, rigd.WithHTTPClient(srv.Client()))
++		if err != nil {
++			t.Fatalf("NewClient: %v", err)
++		}
++		ctx := context.Background()
++
++		if _, err := c.GetTelemetry(ctx); !errors.Is(err, rigd.ErrInvalidRequest) {
++			t.Fatalf("GetTelemetry(empty 200) = %v, want ErrInvalidRequest", err)
++		}
++		if _, err := c.GetHealth(ctx); !errors.Is(err, rigd.ErrInvalidRequest) {
++			t.Fatalf("GetHealth(empty 200) = %v, want ErrInvalidRequest", err)
++		}
++		if _, err := c.GetMode(ctx); !errors.Is(err, rigd.ErrInvalidOperatingMode) {
++			t.Fatalf("GetMode(invalid mode) = %v, want ErrInvalidOperatingMode", err)
++		}
++		if _, err := c.SetMode(ctx, rigd.OperatingModeStaged); !errors.Is(err, rigd.ErrInvalidOperatingMode) {
++			t.Fatalf("SetMode(invalid response mode) = %v, want ErrInvalidOperatingMode", err)
++		}
++		if err := c.PulseAutofocus(ctx); err != nil {
++			t.Fatalf("POST /v1/control empty 200 should still succeed, got %v", err)
++		}
++		if _, err := c.GetRigConfig(ctx); !errors.Is(err, unit.ErrMissingSteerableMount) {
++			t.Fatalf("legacy 501 without code = %v, want unit.ErrMissingSteerableMount", err)
++		}
++	})
++
++	t.Run("legacy 400 without code maps to ErrInvalidRequest and bogus telemetry enums fail MotorPower/CaptureState", func(t *testing.T) {
++		t.Parallel()
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Type", "application/json")
++			switch r.URL.Path {
++			case "/v1/telemetry":
++				_, _ = w.Write([]byte(`{"motor_power":"BogusPower","capture_state":"BogusCap"}`))
++			default:
++				w.WriteHeader(http.StatusBadRequest)
++				_, _ = w.Write([]byte(`{"error":"bad legacy request"}`))
++			}
++		}))
++		defer srv.Close()
++
++		c, err := rigd.NewClient(srv.URL, rigd.WithHTTPClient(srv.Client()))
++		if err != nil {
++			t.Fatalf("NewClient: %v", err)
++		}
++		ctx := context.Background()
++		if err := c.PulseAutofocus(ctx); !errors.Is(err, rigd.ErrInvalidRequest) {
++			t.Fatalf("legacy 400 without code = %v, want ErrInvalidRequest", err)
++		}
++		if _, err := c.MotorPower(ctx); !errors.Is(err, unit.ErrInvalidMotorPowerState) {
++			t.Fatalf("MotorPower(bogus enum) = %v, want ErrInvalidMotorPowerState", err)
++		}
++		if _, err := c.CaptureState(ctx); !errors.Is(err, rigd.ErrInvalidRequest) {
++			t.Fatalf("CaptureState(bogus enum) = %v, want ErrInvalidRequest", err)
++		}
++	})
++
++	t.Run("ToUnitTelemetry sanitizes RigName and ActiveAuthority and RigConfig rejects control backends", func(t *testing.T) {
++		t.Parallel()
++		ut := (rigd.StageTelemetry{
++			RigName:         "A-Cam\x1b[31m\nspoof" + strings.Repeat("X", 256),
++			ActiveAuthority: "edge\r\n\u0085" + strings.Repeat("Y", 128),
++		}).ToUnitTelemetry(1)
++		if strings.ContainsAny(ut.RigName, "\r\n\x1b") || len(ut.RigName) > 128 {
++			t.Fatalf("ToUnitTelemetry RigName not sanitized/bounded: %q (len=%d)", ut.RigName, len(ut.RigName))
++		}
++		if strings.ContainsAny(ut.EdgeAuthority, "\r\n\u0085") || len(ut.EdgeAuthority) > 64 {
++			t.Fatalf("ToUnitTelemetry EdgeAuthority not sanitized/bounded: %q (len=%d)", ut.EdgeAuthority, len(ut.EdgeAuthority))
++		}
++
++		badCfg := rigd.RigConfig{
++			Mobility: rigd.MobilityConfig{Backend: "sim\n\x1b"},
++			Camera:   rigd.CameraConfig{Backend: rigd.CameraSim},
++		}
++		if err := badCfg.Validate(); !errors.Is(err, rigd.ErrInvalidRigConfig) {
++			t.Fatalf("RigConfig(control backend) = %v, want ErrInvalidRigConfig", err)
++		}
++		c1Cfg := rigd.RigConfig{
++			RigName:  "Cam\u0085A",
++			Mobility: rigd.MobilityConfig{Backend: rigd.MobilitySim},
++			Camera:   rigd.CameraConfig{Backend: rigd.CameraSim},
++		}
++		if err := c1Cfg.Validate(); !errors.Is(err, rigd.ErrInvalidRigConfig) {
++			t.Fatalf("RigConfig(C1 control char) = %v, want ErrInvalidRigConfig", err)
++		}
++	})
++
++	t.Run("StreamTelemetry bounds stalled 503 error body and recovers", func(t *testing.T) {
++		t.Parallel()
++		var attempts atomic.Int32
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			if attempts.Add(1) == 1 {
++				w.WriteHeader(http.StatusServiceUnavailable)
++				if fl, ok := w.(http.Flusher); ok {
++					fl.Flush()
++				}
++				<-r.Context().Done()
++				return
++			}
++			w.Header().Set("Content-Type", "text/event-stream")
++			w.WriteHeader(http.StatusOK)
++			_, _ = fmt.Fprint(w, "data: {\"operating_mode\":\"staged\",\"attitude\":{\"pan\":42}}\n\n")
++			if fl, ok := w.(http.Flusher); ok {
++				fl.Flush()
++			}
++			<-r.Context().Done()
++		}))
++		defer srv.Close()
++
++		c, err := rigd.NewClient(
++			srv.URL,
++			rigd.WithHTTPClient(srv.Client()),
++			rigd.WithSSEIdleTimeout(35*time.Millisecond),
++			rigd.WithReconnectBackoff(5*time.Millisecond, 15*time.Millisecond),
++		)
++		if err != nil {
++			t.Fatalf("NewClient: %v", err)
++		}
++		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++		defer cancel()
++
++		gotPan := make(chan cine.DeciDegree, 1)
++		done := make(chan struct{})
++		go func() {
++			defer close(done)
++			_ = c.StreamTelemetry(ctx, func(st rigd.StageTelemetry) {
++				select {
++				case gotPan <- st.Attitude.Pan:
++					cancel()
++				default:
++				}
++			}, nil)
++		}()
++
++		select {
++		case pan := <-gotPan:
++			if pan != 42 {
++				t.Fatalf("recovered Pan = %d, want 42", pan)
++			}
++		case <-ctx.Done():
++			t.Fatal("StreamTelemetry hung on stalled 503 error body")
++		}
++		<-done
++	})
++
++	t.Run("StreamLogs ignores intra-stream backwards seq and clears malformed id while allowing reconnect reset", func(t *testing.T) {
++		t.Parallel()
++		var (
++			attempts atomic.Int32
++			seenLast []string
++			mu       sync.Mutex
++		)
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			mu.Lock()
++			seenLast = append(seenLast, r.Header.Get("Last-Event-ID"))
++			mu.Unlock()
++			w.Header().Set("Content-Type", "text/event-stream")
++			w.WriteHeader(http.StatusOK)
++			switch attempts.Add(1) {
++			case 1:
++				// Send seq 10, adjacent data: without blank line (must NOT leak id 10), malformed id + seq 0, and backwards seq 2.
++				_, _ = fmt.Fprint(w, "id: 10\ndata: {\"seq\":10,\"level\":\"INFO\",\"msg\":\"ten\"}\ndata: {\"level\":\"INFO\",\"msg\":\"adjacent-no-id\"}\n\n")
++				_, _ = fmt.Fprint(w, "data: null\n\n")
++				_, _ = fmt.Fprint(w, "id: bogus\ndata: {\"level\":\"INFO\",\"msg\":\"no-id\"}\n\n")
++				_, _ = fmt.Fprint(w, "id: 2\ndata: {\"seq\":2,\"level\":\"INFO\",\"msg\":\"backwards\"}\n\n")
++			case 2:
++				// Simulate daemon restart: an unnumbered boot entry arrives BEFORE seq 1;
++				// cursor must still reset to 1 rather than staying pinned at 10.
++				_, _ = fmt.Fprint(w, "data: {\"level\":\"INFO\",\"msg\":\"boot-no-seq\"}\n\n")
++				_, _ = fmt.Fprint(w, "id: 1\ndata: {\"seq\":1,\"level\":\"INFO\",\"msg\":\"restarted\"}\n\n")
++			default:
++				_, _ = fmt.Fprint(w, "id: 2\ndata: {\"seq\":2,\"level\":\"INFO\",\"msg\":\"after-restart\"}\n\n")
++				if fl, ok := w.(http.Flusher); ok {
++					fl.Flush()
++				}
++				<-r.Context().Done()
++			}
++		}))
++		defer srv.Close()
++
++		c, err := rigd.NewClient(
++			srv.URL,
++			rigd.WithHTTPClient(srv.Client()),
++			rigd.WithReconnectBackoff(5*time.Millisecond, 10*time.Millisecond),
++		)
++		if err != nil {
++			t.Fatalf("NewClient: %v", err)
++		}
++
++		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++		defer cancel()
++		var gotNoIDSeq uint64 = 999
++		var gotAdjacentSeq uint64 = 999
++		var gotEmptyMsg int
++		_ = c.StreamLogs(ctx, rigd.LogStreamOptions{}, func(e rigd.LogEntry) {
++			if e.Message == "" {
++				gotEmptyMsg++
++			}
++			if e.Message == "adjacent-no-id" {
++				gotAdjacentSeq = e.Seq
++			}
++			if e.Message == "no-id" {
++				gotNoIDSeq = e.Seq
++			}
++			if e.Message == "after-restart" {
++				cancel()
++			}
++		}, nil)
++
++		if gotEmptyMsg != 0 {
++			t.Fatalf("data: null emitted %d synthetic empty LogEntry callback(s), want 0", gotEmptyMsg)
++		}
++		if gotAdjacentSeq != 0 {
++			t.Fatalf("adjacent data: entry leaked prior pendingEventID: got seq=%d, want 0", gotAdjacentSeq)
++		}
++		if gotNoIDSeq != 0 {
++			t.Fatalf("entry after malformed id: got seq=%d, want 0", gotNoIDSeq)
++		}
++		mu.Lock()
++		defer mu.Unlock()
++		if len(seenLast) < 3 {
++			t.Fatalf("expected >= 3 attempts, got %v", seenLast)
++		}
++		if seenLast[1] != "10" {
++			t.Fatalf("attempt 2 Last-Event-ID = %q, want \"10\" (must not roll back to 2 intra-stream)", seenLast[1])
++		}
++		if seenLast[2] != "1" {
++			t.Fatalf("attempt 3 Last-Event-ID = %q, want \"1\" (must accept daemon restart reset after seq-0 boot entry)", seenLast[2])
++		}
++	})
++
++	t.Run("literal null JSON responses, data: null telemetry SSE, and SetMode mismatch rejected", func(t *testing.T) {
++		t.Parallel()
++		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Type", "application/json")
++			switch r.URL.Path {
++			case "/v1/mode":
++				_, _ = w.Write([]byte(`{"operating_mode":"passthrough"}`))
++			case "/v1/telemetry/stream":
++				w.Header().Set("Content-Type", "text/event-stream")
++				w.WriteHeader(http.StatusOK)
++				_, _ = fmt.Fprint(w, "data: null\n\n")
++				_, _ = fmt.Fprint(w, "data: {\"operating_mode\":\"staged\",\"attitude\":{\"pan\":15}}\n\n")
++				if fl, ok := w.(http.Flusher); ok {
++					fl.Flush()
++				}
++				<-r.Context().Done()
++			default:
++				_, _ = w.Write([]byte("null"))
++			}
++		}))
++		defer srv.Close()
++
++		c, err := rigd.NewClient(srv.URL, rigd.WithHTTPClient(srv.Client()))
++		if err != nil {
++			t.Fatalf("NewClient: %v", err)
++		}
++		ctx := context.Background()
++
++		if _, err := c.GetTelemetry(ctx); !errors.Is(err, rigd.ErrInvalidRequest) {
++			t.Fatalf("GetTelemetry(null) = %v, want ErrInvalidRequest", err)
++		}
++		if _, err := c.GetHealth(ctx); !errors.Is(err, rigd.ErrInvalidRequest) {
++			t.Fatalf("GetHealth(null) = %v, want ErrInvalidRequest", err)
++		}
++		if _, err := c.GetReadiness(ctx); !errors.Is(err, rigd.ErrInvalidRequest) {
++			t.Fatalf("GetReadiness(null) = %v, want ErrInvalidRequest", err)
++		}
++		if _, err := c.GetRigConfig(ctx); !errors.Is(err, rigd.ErrInvalidRequest) {
++			t.Fatalf("GetRigConfig(null) = %v, want ErrInvalidRequest", err)
++		}
++		if _, err := c.SetMode(ctx, rigd.OperatingModeStaged); !errors.Is(err, rigd.ErrNotInStagedMode) {
++			t.Fatalf("SetMode(staged->passthrough mismatch) = %v, want ErrNotInStagedMode", err)
++		}
++
++		sseCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
++		defer cancel()
++		var pans []cine.DeciDegree
++		_ = c.StreamTelemetry(sseCtx, func(st rigd.StageTelemetry) {
++			pans = append(pans, st.Attitude.Pan)
++			cancel()
++		}, nil)
++		if len(pans) != 1 || pans[0] != 15 {
++			t.Fatalf("StreamTelemetry snapshots after data: null = %v, want [15]", pans)
++		}
++	})
++}
+diff --git a/internal/transport/rigd/concurrency_s6_test.go b/internal/transport/rigd/concurrency_s6_test.go
+index 0078dd4..2dca382 100644
+--- a/internal/transport/rigd/concurrency_s6_test.go
++++ b/internal/transport/rigd/concurrency_s6_test.go
+@@ -110,3 +110,24 @@ func TestStreamLogsReconnectsOnStalled503AndIdleStream(t *testing.T) {
+ 			gotFirst.Load(), gotRecovered.Load(), attempts.Load())
+ 	}
+ }
++
++func TestNextBackoffAndSafeScaleDurationDoNotOverflow(t *testing.T) {
++	t.Parallel()
++
++	const huge = time.Duration(1<<62 - 1)
++	if got := nextBackoff(huge, huge); got != huge {
++		t.Fatalf("nextBackoff(huge, huge) = %d, want %d", got, huge)
++	}
++	if got := nextBackoff(huge/2+1, huge); got != huge {
++		t.Fatalf("nextBackoff(huge/2+1, huge) = %d, want %d", got, huge)
++	}
++	if got := nextBackoff(0, time.Second); got != time.Second {
++		t.Fatalf("nextBackoff(0, 1s) = %s, want 1s", got)
++	}
++	if got := safeScaleDuration(huge, 3); got <= 0 {
++		t.Fatalf("safeScaleDuration(huge, 3) overflowed to %d", got)
++	}
++	if got := safeScaleDuration(0, 3); got != 0 {
++		t.Fatalf("safeScaleDuration(0, 3) = %d, want 0", got)
++	}
++}
+diff --git a/internal/transport/sim/stage_test.go b/internal/transport/sim/stage_test.go
+index 997b3dd..c8d4316 100644
+--- a/internal/transport/sim/stage_test.go
++++ b/internal/transport/sim/stage_test.go
+@@ -362,3 +362,41 @@ func TestMotorizedRigDirectEmergencyHaltBlocksMotionUntilCleared(t *testing.T) {
+ 		t.Fatalf("JogAxes after ClearEmergencyHalt: %v", err)
+ 	}
+ }
++
++func TestMotorizedRigStepGuardsClockJumpNegativeAndHugeDT(t *testing.T) {
++	t.Parallel()
++
++	clk := newFakeClock()
++	rig := sim.NewMotorizedRig(35, clk.Now, 350*time.Millisecond)
++	ctx := context.Background()
++
++	// 1. Negative dt must not integrate backward.
++	if err := rig.JogAxes(ctx, cine.AngularVelocity{Pan: 200}); err != nil {
++		t.Fatalf("JogAxes: %v", err)
++	}
++	rig.Step(clk.Now(), -100*time.Millisecond)
++	if pan := rig.Telemetry(1, clk.Now()).Attitude.Pan; pan != 0 {
++		t.Fatalf("Pan after negative dt = %d, want 0", pan)
++	}
++
++	// 2. Huge dt spike (2s CPU stall) must be capped to the remaining 350ms deadman window (200 * 0.35 = 70),
++	// never teleporting by 200 * 2.0 = 400.
++	rig.Step(clk.Now(), 2*time.Second)
++	if pan := rig.Telemetry(1, clk.Now()).Attitude.Pan; pan != 70 {
++		t.Fatalf("Pan after 2s stall dt = %d, want 70 (capped to 350ms watchdog)", pan)
++	}
++
++	// 3. Backward clock jump (now < lastJogAt) must fail-safe halt velocity rather than extending the watchdog.
++	if err := rig.JogAxes(ctx, cine.AngularVelocity{Pan: 200}); err != nil {
++		t.Fatalf("JogAxes(2): %v", err)
++	}
++	past := clk.Now().Add(-5 * time.Second)
++	rig.Step(past, 50*time.Millisecond)
++	tel := rig.Telemetry(1, past)
++	if tel.Velocity != (cine.AngularVelocity{}) {
++		t.Fatalf("velocity after backward clock jump = %+v, want zero", tel.Velocity)
++	}
++	if tel.Attitude.Pan != 70 {
++		t.Fatalf("Pan changed on backward clock jump: got %d, want 70", tel.Attitude.Pan)
++	}
++}
+diff --git a/internal/unit/orchestrator_test.go b/internal/unit/orchestrator_test.go
+index 2601186..1927c04 100644
+--- a/internal/unit/orchestrator_test.go
++++ b/internal/unit/orchestrator_test.go
+@@ -413,3 +413,30 @@ func TestOrchestratorShotPlanFallsBackToSceneCues(t *testing.T) {
+ 		t.Fatalf("fallback cue recall = (res=%+v, pan=%d), want UnitID=1 Pan=260", res, rig.lastAttitude.Pan)
+ 	}
+ }
++
++func TestOrchestratorStartTakeRequiresLoadedSceneOrShotPlan(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	rig := &mockFullRig{power: unit.MotorsAwake, captureState: unit.CaptureStandby}
++	if err := d.Registry().Register(&unit.CameraUnit{
++		ID:             1,
++		Name:           "Unit 1",
++		MountKind:      unit.MountMotorizedExternal,
++		SteerableMount: rig,
++		CaptureControl: rig,
++	}); err != nil {
++		t.Fatalf("Register: %v", err)
++	}
++	orch, err := unit.NewOrchestrator(d, unit.NewUTCSyncProvider(nil))
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++
++	if _, err := orch.StartTake(context.Background(), "", "ad-hoc"); !errors.Is(err, unit.ErrNoPlanLoaded) {
++		t.Fatalf("StartTake without loaded Scene/ShotPlan = %v, want %v", err, unit.ErrNoPlanLoaded)
++	}
++	if rig.captureState != unit.CaptureStandby {
++		t.Fatalf("captureState = %s, want CaptureStandby after rejected StartTake", rig.captureState)
++	}
++}
