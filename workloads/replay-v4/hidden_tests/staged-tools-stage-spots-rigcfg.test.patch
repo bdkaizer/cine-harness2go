@@ -1,0 +1,202 @@
+diff --git a/cmd/rs5-rigd/manager_test.go b/cmd/rs5-rigd/manager_test.go
+index f67f6d8..fca1a39 100644
+--- a/cmd/rs5-rigd/manager_test.go
++++ b/cmd/rs5-rigd/manager_test.go
+@@ -1207,3 +1207,89 @@ func TestRigManagerSonySDKOfflineBootServesReadyz503(t *testing.T) {
+ 		t.Fatalf("srv.Run: %v", err)
+ 	}
+ }
++
++func TestRigManagerSpotPropagationAndRemoval(t *testing.T) {
++	t.Parallel()
++
++	cfgPath := filepath.Join(t.TempDir(), "rig-spot.json")
++	cfg, err := ParseConfig([]string{
++		"--wait-for-config",
++		"--config-file=" + cfgPath,
++		"--scene-sync-addr=127.0.0.1:0",
++		"--companion-addr=",
++		"--rate-hz=50",
++	}, nil)
++	if err != nil {
++		t.Fatalf("ParseConfig: %v", err)
++	}
++
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++
++	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
++	eng, err := scenesync.NewEngine(scenesync.EngineOptions{
++		InitialMode: scenesync.OperatingStaged,
++		SlotID:      cine.SlotID(cfg.SlotID),
++		Gimbal:      sim.NewDisabledGimbal(),
++		Camera:      sim.NewDisabledCamera(),
++		Logger:      logger,
++	})
++	if err != nil {
++		t.Fatalf("NewEngine: %v", err)
++	}
++	mgr := newRigManager(ctx, cfg, logger, nil, eng)
++	defer mgr.Shutdown()
++
++	spot := &cine.StageSpot{
++		ID:          "spot_dolly_a",
++		Label:       "Dolly Mark A",
++		Position:    cine.StageCoordMM{XMM: 1200, YMM: -800, ZMM: 0},
++		BaseHeading: 450,
++		Height:      cine.EyeLevel,
++	}
++	applyCfg := rigcfg.Config{
++		RigName:  "Dolly A",
++		SlotID:   "cam_a",
++		Spot:     spot,
++		Mobility: rigcfg.MobilityConfig{Backend: rigcfg.MobilitySim},
++		Camera:   rigcfg.CameraConfig{Backend: rigcfg.CameraSim},
++	}
++	if err := mgr.ApplyRigConfig(ctx, applyCfg); err != nil {
++		t.Fatalf("ApplyRigConfig(with spot): %v", err)
++	}
++
++	snap := eng.Snapshot()
++	if snap.RigSpot == nil || *snap.RigSpot != *spot {
++		t.Fatalf("StageTelemetry.RigSpot = %+v, want %+v", snap.RigSpot, spot)
++	}
++
++	// CurrentRigConfig returns a defensive copy.
++	cur, ok := mgr.CurrentRigConfig()
++	if !ok || cur.Spot == nil || *cur.Spot != *spot {
++		t.Fatalf("CurrentRigConfig = (ok=%v, spot=%+v), want %+v", ok, cur.Spot, spot)
++	}
++	cur.Spot.Label = "MUTATED"
++	cur2, _ := mgr.CurrentRigConfig()
++	if cur2.Spot.Label != "Dolly Mark A" {
++		t.Fatalf("CurrentRigConfig did not return defensive copy")
++	}
++
++	// Reconfiguring without Spot clears StageTelemetry.RigSpot.
++	applyCfg.Spot = nil
++	if err := mgr.ApplyRigConfig(ctx, applyCfg); err != nil {
++		t.Fatalf("ApplyRigConfig(without spot): %v", err)
++	}
++	if got := eng.Snapshot().RigSpot; got != nil {
++		t.Fatalf("expected RigSpot cleared after removal, got %+v", got)
++	}
++
++	// Re-apply with Spot, then Shutdown parks unconfigured and clears RigSpot.
++	applyCfg.Spot = spot
++	if err := mgr.ApplyRigConfig(ctx, applyCfg); err != nil {
++		t.Fatalf("ApplyRigConfig(re-apply spot): %v", err)
++	}
++	mgr.Shutdown()
++	if got := eng.Snapshot().RigSpot; got != nil {
++		t.Fatalf("expected RigSpot cleared on Shutdown/parkUnconfigured, got %+v", got)
++	}
++}
+diff --git a/internal/rigcfg/rigcfg_test.go b/internal/rigcfg/rigcfg_test.go
+index d9af22c..04ddeaa 100644
+--- a/internal/rigcfg/rigcfg_test.go
++++ b/internal/rigcfg/rigcfg_test.go
+@@ -9,6 +9,8 @@ import (
+ 	"strings"
+ 	"testing"
+ 
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
+ 	"github.com/bdkaizer/staged-tools/internal/ports"
+ 	"github.com/bdkaizer/staged-tools/internal/rigcfg"
+ )
+@@ -404,3 +406,94 @@ func FuzzJointEnvelopeConfigJSONAndValidate(f *testing.F) {
+ 		}
+ 	})
+ }
++
++func TestConfigSpotValidateNormalizeEqualAndPersistence(t *testing.T) {
++	t.Parallel()
++
++	base := rigcfg.Config{
++		RigName:  "A-Cam",
++		SlotID:   "cam_a",
++		Mobility: rigcfg.MobilityConfig{Backend: rigcfg.MobilitySim},
++		Camera:   rigcfg.CameraConfig{Backend: rigcfg.CameraSim},
++	}
++	rawNoSpot, err := json.Marshal(base.Normalize())
++	if err != nil {
++		t.Fatalf("marshal without spot: %v", err)
++	}
++	if strings.Contains(string(rawNoSpot), `"spot"`) {
++		t.Fatalf("expected spot to be omitted when nil, got %s", rawNoSpot)
++	}
++
++	withSpot := base
++	withSpot.Spot = &cine.StageSpot{
++		ID:          " spot_foh ",
++		Label:       "  FOH Center  ",
++		Position:    cine.StageCoordMM{XMM: -1200, YMM: 3400, ZMM: 150},
++		BaseHeading: 900,
++		Height:      cine.MountHeight(" EyeLevel "),
++	}
++	if err := withSpot.Validate(); err != nil {
++		t.Fatalf("withSpot.Validate(): %v", err)
++	}
++	norm := withSpot.Normalize()
++	if norm.Spot == nil || norm.Spot.ID != "spot_foh" || norm.Spot.Label != "FOH Center" || norm.Spot.Height != cine.EyeLevel {
++		t.Fatalf("normalized Spot = %+v", norm.Spot)
++	}
++	// Defensive copy check: mutating original does not mutate normalized copy.
++	withSpot.Spot.Label = "MUTATED"
++	if norm.Spot.Label != "FOH Center" {
++		t.Fatalf("Normalize did not defensively copy Spot")
++	}
++
++	if base.Equal(norm) {
++		t.Fatal("expected Equal to return false when one config has Spot and the other is nil")
++	}
++	otherSpot := norm
++	cp := *norm.Spot
++	cp.Position.XMM = 0
++	otherSpot.Spot = &cp
++	if norm.Equal(otherSpot) {
++		t.Fatal("expected Equal to return false when Spot coordinates differ")
++	}
++
++	// Atomic persistence round-trip.
++	path := filepath.Join(t.TempDir(), "rig-spot.json")
++	if err := rigcfg.SaveFileAtomic(path, norm); err != nil {
++		t.Fatalf("SaveFileAtomic: %v", err)
++	}
++	loaded, found, err := rigcfg.LoadFile(path)
++	if err != nil || !found {
++		t.Fatalf("LoadFile = (found=%v, err=%v), want (true, nil)", found, err)
++	}
++	if !loaded.Equal(norm) || loaded.Spot == nil || *loaded.Spot != *norm.Spot {
++		t.Fatalf("loaded Spot = %+v, want %+v", loaded.Spot, norm.Spot)
++	}
++
++	// Invalid Spot cases.
++	invalidSpots := []struct {
++		name string
++		spot *cine.StageSpot
++	}{
++		{name: "empty spot id", spot: &cine.StageSpot{ID: ""}},
++		{name: "hyphenated spot id", spot: &cine.StageSpot{ID: "spot-1"}},
++		{name: "position out of range", spot: &cine.StageSpot{ID: "spot_1", Position: cine.StageCoordMM{XMM: cine.MaxStageCoordMM + 1}}},
++		{name: "heading out of range", spot: &cine.StageSpot{ID: "spot_1", BaseHeading: -1800}},
++		{name: "invalid mount height", spot: &cine.StageSpot{ID: "spot_1", Height: "Ceiling"}},
++		{name: "control char in label", spot: &cine.StageSpot{ID: "spot_1", Label: "FOH\n1"}},
++		{name: "label exceeds max bytes", spot: &cine.StageSpot{ID: "spot_1", Label: strings.Repeat("x", 129)}},
++		{name: "id control char", spot: &cine.StageSpot{ID: cine.SpotID("\nspot_1\r")}},
++		{name: "id padded exceeds max bytes", spot: &cine.StageSpot{ID: cine.SpotID(strings.Repeat(" ", 125) + "spot_1")}},
++		{name: "height control char", spot: &cine.StageSpot{ID: "spot_1", Height: cine.MountHeight("\nEyeLevel\t")}},
++		{name: "height padded exceeds max bytes", spot: &cine.StageSpot{ID: "spot_1", Height: cine.MountHeight(strings.Repeat(" ", 125) + "EyeLevel")}},
++	}
++	for _, tc := range invalidSpots {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			cfg := base
++			cfg.Spot = tc.spot
++			if err := cfg.Validate(); err == nil {
++				t.Fatalf("expected validation error for %s", tc.name)
++			}
++		})
++	}
++}

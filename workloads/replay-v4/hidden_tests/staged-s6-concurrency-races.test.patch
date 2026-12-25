@@ -1,0 +1,511 @@
+diff --git a/cmd/stagesim/concurrency_s6_test.go b/cmd/stagesim/concurrency_s6_test.go
+new file mode 100644
+index 0000000..9e47043
+--- /dev/null
++++ b/cmd/stagesim/concurrency_s6_test.go
+@@ -0,0 +1,54 @@
++package main
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"fmt"
++	"net"
++	"testing"
++	"time"
++)
++
++func TestStagesimRunWithListenerSynchronizesConcurrentOutputWriter(t *testing.T) {
++	t.Parallel()
++
++	// Occupy a local port so panel.ServeHTTPServer immediately fails and logs an error
++	// concurrently with logEvents writing to the plain unsynchronized bytes.Buffer.
++	occupied, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("listen occupied: %v", err)
++	}
++	defer func() { _ = occupied.Close() }()
++
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("listen stagesim: %v", err)
++	}
++
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++
++	var rawBuf bytes.Buffer
++	errCh := make(chan error, 1)
++	go func() {
++		errCh <- runWithListener(ctx, ln, 10*time.Millisecond, "", occupied.Addr().String(), &rawBuf)
++	}()
++
++	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
++	if err != nil {
++		t.Fatalf("dial stagesim: %v", err)
++	}
++	reader := bufio.NewReader(conn)
++	for _, cmd := range []string{"SELECT 2", "SELECT 3", "CAM 3 JOG 100 0"} {
++		_, _ = fmt.Fprintf(conn, "%s\n", cmd)
++		_, _ = reader.ReadString('\n')
++	}
++	_ = conn.Close()
++
++	time.Sleep(30 * time.Millisecond)
++	cancel()
++	if err := <-errCh; err != nil {
++		t.Fatalf("runWithListener returned error: %v", err)
++	}
++}
+diff --git a/internal/surface/gamepad/concurrency_s6_test.go b/internal/surface/gamepad/concurrency_s6_test.go
+new file mode 100644
+index 0000000..f90f4a6
+--- /dev/null
++++ b/internal/surface/gamepad/concurrency_s6_test.go
+@@ -0,0 +1,94 @@
++package gamepad_test
++
++import (
++	"context"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/surface/gamepad"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++type s6GatedJogMount struct {
++	jogEntered chan struct{}
++	releaseJog chan struct{}
++}
++
++func (m *s6GatedJogMount) JogAxes(_ context.Context, vel cine.AngularVelocity) error {
++	if vel != (cine.AngularVelocity{}) && m.jogEntered != nil {
++		close(m.jogEntered)
++		<-m.releaseJog
++	}
++	return nil
++}
++func (m *s6GatedJogMount) MoveToAttitude(_ context.Context, _ cine.Attitude, _ cine.TransitionSpec) error {
++	return nil
++}
++func (m *s6GatedJogMount) Recenter(_ context.Context) error                              { return nil }
++func (m *s6GatedJogMount) EmergencyHalt(_ context.Context) error                         { return nil }
++func (m *s6GatedJogMount) ClearEmergencyHalt(_ context.Context) error                    { return nil }
++func (m *s6GatedJogMount) SetFollowMode(_ context.Context, _ unit.FollowMode) error      { return nil }
++func (m *s6GatedJogMount) SetMotorPower(_ context.Context, _ unit.MotorPowerState) error { return nil }
++func (m *s6GatedJogMount) MotorPower(_ context.Context) (unit.MotorPowerState, error) {
++	return unit.MotorsAwake, nil
++}
++
++func TestGamepadSupersededApplyAxesDoesNotOrphanActiveUnit(t *testing.T) {
++	t.Parallel()
++
++	ctx := context.Background()
++	reg := unit.NewRegistry()
++	arb := unit.NewControlArbitrator()
++	d := unit.NewDispatcher(reg, arb, unit.NewEventBus())
++
++	m1 := &s6GatedJogMount{
++		jogEntered: make(chan struct{}),
++		releaseJog: make(chan struct{}),
++	}
++	m2 := &s6GatedJogMount{}
++	if err := reg.Register(&unit.CameraUnit{ID: 1, Name: "U1", MountKind: unit.MountMotorizedExternal, SteerableMount: m1}); err != nil {
++		t.Fatalf("Register(1): %v", err)
++	}
++	if err := reg.Register(&unit.CameraUnit{ID: 2, Name: "U2", MountKind: unit.MountMotorizedExternal, SteerableMount: m2}); err != nil {
++		t.Fatalf("Register(2): %v", err)
++	}
++	if err := d.SetFocusTarget(1); err != nil {
++		t.Fatalf("SetFocusTarget(1): %v", err)
++	}
++
++	surf, err := gamepad.NewSurface(d, gamepad.DefaultStickResponseCurve())
++	if err != nil {
++		t.Fatalf("NewSurface: %v", err)
++	}
++
++	g1Done := make(chan error, 1)
++	go func() {
++		g1Done <- surf.ApplyAxes(ctx, gamepad.AxesInput{Pan: 0.7})
++	}()
++
++	<-m1.jogEntered
++	// G2 switches to Unit 2 and starts jogging Unit 2 while G1 is still in flight on Unit 1.
++	if err := surf.SelectUnit(ctx, 2); err != nil {
++		t.Fatalf("SelectUnit(2): %v", err)
++	}
++	if err := surf.ApplyAxes(ctx, gamepad.AxesInput{Pan: 0.7}); err != nil {
++		t.Fatalf("ApplyAxes(2): %v", err)
++	}
++	close(m1.releaseJog)
++	if err := <-g1Done; err != nil {
++		t.Fatalf("G1 ApplyAxes(1): %v", err)
++	}
++
++	// Superseded G1 must have halted Unit 1 and preserved Unit 2 as activeUnit.
++	if got := arb.ActivePriority(1); got != unit.PriorityNone {
++		t.Fatalf("superseded Unit 1 priority = %d, want PriorityNone", got)
++	}
++	// Deadzone release must now cleanly halt Unit 2 (not orphaned!).
++	if err := surf.ApplyAxes(ctx, gamepad.AxesInput{}); err != nil {
++		t.Fatalf("deadzone ApplyAxes: %v", err)
++	}
++	if got := arb.ActivePriority(2); got != unit.PriorityNone {
++		t.Fatalf("Unit 2 priority after deadzone release = %d, want PriorityNone (orphaned by superseded G1)", got)
++	}
++}
+diff --git a/internal/surface/native/concurrency_s6_test.go b/internal/surface/native/concurrency_s6_test.go
+new file mode 100644
+index 0000000..bf120bd
+--- /dev/null
++++ b/internal/surface/native/concurrency_s6_test.go
+@@ -0,0 +1,90 @@
++package native_test
++
++import (
++	"bufio"
++	"context"
++	"net"
++	"net/http"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/staged/internal/surface/native"
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++func TestServeHTTPServerCancelsActiveSSEPromptly(t *testing.T) {
++	t.Parallel()
++
++	d := unit.NewDispatcher(nil, nil, nil)
++	orch, err := unit.NewOrchestrator(d, unit.NewUTCSyncProvider(nil))
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++	surf, err := native.NewSurface(d, orch)
++	if err != nil {
++		t.Fatalf("NewSurface: %v", err)
++	}
++
++	// Reserve a free ephemeral loopback address.
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("net.Listen: %v", err)
++	}
++	addr := ln.Addr().String()
++	_ = ln.Close()
++
++	srvCtx, cancelSrv := context.WithCancel(context.Background())
++	defer cancelSrv()
++	srvErrCh := make(chan error, 1)
++	go func() {
++		srvErrCh <- surf.ServeHTTPServer(srvCtx, addr)
++	}()
++
++	// Poll until /api/events accepts an SSE stream and sends the initial frame.
++	var resp *http.Response
++	deadline := time.Now().Add(2 * time.Second)
++	for time.Now().Before(deadline) {
++		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+"/api/events", http.NoBody)
++		r, reqErr := http.DefaultClient.Do(req)
++		if reqErr == nil && r.StatusCode == http.StatusOK {
++			resp = r
++			break
++		}
++		if r != nil {
++			_ = r.Body.Close()
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++	if resp == nil {
++		t.Fatal("failed to connect to /api/events on ServeHTTPServer")
++	}
++	defer func() { _ = resp.Body.Close() }()
++
++	scanner := bufio.NewScanner(resp.Body)
++	gotData := false
++	for scanner.Scan() {
++		if strings.HasPrefix(scanner.Text(), "data:") {
++			gotData = true
++			break
++		}
++	}
++	if !gotData {
++		t.Fatalf("did not receive initial SSE data frame: err=%v", scanner.Err())
++	}
++
++	cancelStart := time.Now()
++	cancelSrv()
++
++	select {
++	case err := <-srvErrCh:
++		if err != nil {
++			t.Fatalf("ServeHTTPServer returned error on clean cancel: %v", err)
++		}
++	case <-time.After(1 * time.Second):
++		t.Fatal("ServeHTTPServer stalled > 1s with active /api/events SSE client (missing BaseContext?)")
++	}
++	if elapsed := time.Since(cancelStart); elapsed >= 750*time.Millisecond {
++		t.Fatalf("ServeHTTPServer shutdown took %s with active SSE client, want < 750ms", elapsed)
++	}
++}
+diff --git a/internal/transport/rigd/concurrency_s6_test.go b/internal/transport/rigd/concurrency_s6_test.go
+new file mode 100644
+index 0000000..0078dd4
+--- /dev/null
++++ b/internal/transport/rigd/concurrency_s6_test.go
+@@ -0,0 +1,112 @@
++package rigd
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestNewClientLongOpClientBypassesSSEHeaderTimeout(t *testing.T) {
++	t.Parallel()
++
++	c, err := NewClient("http://127.0.0.1:11581")
++	if err != nil {
++		t.Fatalf("NewClient: %v", err)
++	}
++	sseTr, ok := c.sseClient.Transport.(*http.Transport)
++	if !ok {
++		t.Fatalf("sseClient.Transport = %T, want *http.Transport", c.sseClient.Transport)
++	}
++	if sseTr.ResponseHeaderTimeout != defaultRequestTimeout {
++		t.Fatalf("sseClient ResponseHeaderTimeout = %s, want %s", sseTr.ResponseHeaderTimeout, defaultRequestTimeout)
++	}
++	longTr, ok := c.longOpClient.Transport.(*http.Transport)
++	if !ok {
++		t.Fatalf("longOpClient.Transport = %T, want *http.Transport", c.longOpClient.Transport)
++	}
++	if longTr.ResponseHeaderTimeout != 0 {
++		t.Fatalf("longOpClient ResponseHeaderTimeout = %s, want 0 (governed by PutRigConfig applyCtx)", longTr.ResponseHeaderTimeout)
++	}
++	if c.longOpClient.Timeout != 0 {
++		t.Fatalf("longOpClient.Timeout = %s, want 0", c.longOpClient.Timeout)
++	}
++}
++
++func TestStreamLogsReconnectsOnStalled503AndIdleStream(t *testing.T) {
++	t.Parallel()
++
++	var attempts atomic.Int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/v1/logs/stream" {
++			http.NotFound(w, r)
++			return
++		}
++		switch attempts.Add(1) {
++		case 1:
++			// Stalled 503 error body: must time out promptly rather than hanging forever.
++			w.WriteHeader(http.StatusServiceUnavailable)
++			if fl, ok := w.(http.Flusher); ok {
++				fl.Flush()
++			}
++			<-r.Context().Done()
++		case 2:
++			// 200 OK stream sends one entry then stalls silently without closing.
++			w.Header().Set("Content-Type", "text/event-stream")
++			w.WriteHeader(http.StatusOK)
++			_, _ = fmt.Fprint(w, "id: 7\ndata: {\"seq\":7,\"level\":\"INFO\",\"message\":\"first\"}\n\n")
++			if fl, ok := w.(http.Flusher); ok {
++				fl.Flush()
++			}
++			<-r.Context().Done()
++		default:
++			w.Header().Set("Content-Type", "text/event-stream")
++			w.WriteHeader(http.StatusOK)
++			_, _ = fmt.Fprint(w, "id: 8\ndata: {\"seq\":8,\"level\":\"INFO\",\"message\":\"recovered\"}\n\n")
++			if fl, ok := w.(http.Flusher); ok {
++				fl.Flush()
++			}
++		}
++	}))
++	defer srv.Close()
++
++	c, err := NewClient(
++		srv.URL,
++		WithHTTPClient(srv.Client()),
++		WithReconnectBackoff(10*time.Millisecond, 20*time.Millisecond),
++		WithSSEIdleTimeout(30*time.Millisecond), // 3x = 90ms log idle & error-body timeout.
++	)
++	if err != nil {
++		t.Fatalf("NewClient: %v", err)
++	}
++
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++	defer cancel()
++
++	var (
++		gotFirst     atomic.Bool
++		gotRecovered atomic.Bool
++	)
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		_ = c.StreamLogs(ctx, LogStreamOptions{}, func(e LogEntry) {
++			if e.Seq == 7 {
++				gotFirst.Store(true)
++			}
++			if e.Seq == 8 {
++				gotRecovered.Store(true)
++				cancel()
++			}
++		}, nil)
++	}()
++
++	<-done
++	if !gotFirst.Load() || !gotRecovered.Load() {
++		t.Fatalf("StreamLogs did not recover from stalled 503 + stalled 200 stream (first=%v recovered=%v attempts=%d)",
++			gotFirst.Load(), gotRecovered.Load(), attempts.Load())
++	}
++}
+diff --git a/internal/unit/concurrency_s6_test.go b/internal/unit/concurrency_s6_test.go
+new file mode 100644
+index 0000000..598136f
+--- /dev/null
++++ b/internal/unit/concurrency_s6_test.go
+@@ -0,0 +1,131 @@
++package unit_test
++
++import (
++	"context"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/staged/internal/unit"
++)
++
++type s6CaptureMock struct {
++	mu           sync.Mutex
++	state        unit.CaptureState
++	hangOnStart  bool
++	hangOnStop   bool
++	checkCtxStop bool
++}
++
++func (m *s6CaptureMock) StartCapture(ctx context.Context) error {
++	if m.hangOnStart {
++		<-ctx.Done()
++		return ctx.Err()
++	}
++	m.mu.Lock()
++	m.state = unit.CaptureRolling
++	m.mu.Unlock()
++	return nil
++}
++
++func (m *s6CaptureMock) StopCapture(ctx context.Context) error {
++	if m.hangOnStop {
++		<-ctx.Done()
++		return ctx.Err()
++	}
++	if m.checkCtxStop && ctx.Err() != nil {
++		return ctx.Err()
++	}
++	m.mu.Lock()
++	m.state = unit.CaptureStandby
++	m.mu.Unlock()
++	return nil
++}
++
++func (m *s6CaptureMock) CaptureState(_ context.Context) (unit.CaptureState, error) {
++	m.mu.Lock()
++	defer m.mu.Unlock()
++	return m.state, nil
++}
++
++func TestOrchestratorCompleteTakeHungUnitDoesNotStarveHealthyUnits(t *testing.T) {
++	t.Parallel()
++
++	reg := unit.NewRegistry()
++	d := unit.NewDispatcher(reg, unit.NewControlArbitrator(), unit.NewEventBus())
++	u1Cap := &s6CaptureMock{state: unit.CaptureStandby, hangOnStop: true}
++	u2Cap := &s6CaptureMock{state: unit.CaptureStandby, checkCtxStop: true}
++	for idx, capCtrl := range []*s6CaptureMock{u1Cap, u2Cap} {
++		id := unit.UnitID(idx + 1)
++		if err := reg.Register(&unit.CameraUnit{
++			ID:             id,
++			Name:           "Cam",
++			MountKind:      unit.MountManualHead,
++			CaptureControl: capCtrl,
++		}); err != nil {
++			t.Fatalf("Register(%d): %v", id, err)
++		}
++	}
++
++	orch, err := unit.NewOrchestrator(d, unit.NewUTCSyncProvider(nil))
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++	if err := orch.LoadScene(cine.Scene{ID: "sc_1", Name: "Scene 1"}); err != nil {
++		t.Fatalf("LoadScene: %v", err)
++	}
++	if _, err := orch.StartTake(context.Background(), "shot_1", ""); err != nil {
++		t.Fatalf("StartTake: %v", err)
++	}
++
++	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
++	defer cancel()
++	_, stopErr := orch.CompleteTake(ctx, "cut")
++	if stopErr == nil {
++		t.Fatal("expected error from hung unit 1")
++	}
++	st2, _ := u2Cap.CaptureState(context.Background())
++	if st2 != unit.CaptureStandby {
++		t.Fatalf("healthy unit 2 capture state = %s, want CaptureStandby (starved by hung unit 1)", st2)
++	}
++}
++
++func TestOrchestratorStartTakeCanceledCtxRollbackStopsStartedUnits(t *testing.T) {
++	t.Parallel()
++
++	reg := unit.NewRegistry()
++	d := unit.NewDispatcher(reg, unit.NewControlArbitrator(), unit.NewEventBus())
++	u1Cap := &s6CaptureMock{state: unit.CaptureStandby, checkCtxStop: true}
++	u2Cap := &s6CaptureMock{state: unit.CaptureStandby, hangOnStart: true}
++	for idx, capCtrl := range []*s6CaptureMock{u1Cap, u2Cap} {
++		id := unit.UnitID(idx + 1)
++		if err := reg.Register(&unit.CameraUnit{
++			ID:             id,
++			Name:           "Cam",
++			MountKind:      unit.MountManualHead,
++			CaptureControl: capCtrl,
++		}); err != nil {
++			t.Fatalf("Register(%d): %v", id, err)
++		}
++	}
++
++	orch, err := unit.NewOrchestrator(d, unit.NewUTCSyncProvider(nil))
++	if err != nil {
++		t.Fatalf("NewOrchestrator: %v", err)
++	}
++	if err := orch.LoadScene(cine.Scene{ID: "sc_1", Name: "Scene 1"}); err != nil {
++		t.Fatalf("LoadScene: %v", err)
++	}
++
++	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
++	defer cancel()
++	if _, err := orch.StartTake(ctx, "shot_1", ""); err == nil {
++		t.Fatal("expected StartTake to fail when unit 2 times out")
++	}
++	st1, _ := u1Cap.CaptureState(context.Background())
++	if st1 != unit.CaptureStandby {
++		t.Fatalf("unit 1 capture state after canceled StartTake rollback = %s, want CaptureStandby", st1)
++	}
++}

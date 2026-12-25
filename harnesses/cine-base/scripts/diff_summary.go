@@ -19,9 +19,10 @@ import (
 )
 
 // Prints a compact, deterministic pre-CI audit of git status (-uall), diffstat,
-// untracked file line counts, gofmt -s, GOWORK=off go vet, JSON syntax, scoped
-// golangci-lint (failing only on touched files), and -race -count=1 tests with
-// diff-scoped uncovered line ranges.
+// untracked file line counts, gofmt -s, JSON syntax, fast compile check (fail-fast
+// before vet/lint/race on compile errors), GOWORK=off go vet, scoped golangci-lint
+// (failing only on touched files), -race -count=1 tests with touched-only diff-scoped
+// coverage, uncommented ignored-call-result advisories, and a Pass-1 action footer.
 func main() {
 	failed := false
 	goEnv := withEnv(withEnv(os.Environ(), "GOWORK=off"), "BASH_ENV=")
@@ -70,7 +71,6 @@ func main() {
 	}
 
 	run("gofmt -s -l", nil, true, "gofmt", "-s", "-l", ".")
-	run("go vet (GOWORK=off)", goEnv, false, "go", "vet", "./...")
 
 	fmt.Println("=== json syntax ===")
 	var jsonFiles []string
@@ -102,6 +102,7 @@ func main() {
 	touchedGoSet := make(map[string]bool)
 	modNonTestGo := make(map[string]struct{})
 	var modNonTestList []string
+	var modTestList []string
 	for _, p := range changedPaths {
 		if !strings.HasSuffix(p, ".go") || hasIgnoreBuildTag(p) {
 			continue
@@ -117,6 +118,8 @@ func main() {
 		if !strings.HasSuffix(clean, "_test.go") {
 			modNonTestGo[clean] = struct{}{}
 			modNonTestList = append(modNonTestList, clean)
+		} else {
+			modTestList = append(modTestList, clean)
 		}
 	}
 
@@ -126,6 +129,16 @@ func main() {
 	}
 	sort.Strings(pkgs)
 	sort.Strings(modNonTestList)
+	sort.Strings(modTestList)
+
+	if len(pkgs) > 0 {
+		if !runFastCompileCheck(goEnv, pkgs) {
+			fmt.Println("(compile failed in changed packages; skipping go vet, golangci-lint, and -race tests)")
+			os.Exit(1)
+		}
+	}
+
+	run("go vet (GOWORK=off)", goEnv, false, "go", "vet", "./...")
 
 	if len(pkgs) > 0 {
 		if !runScopedGolangciLint(goEnv, pkgs, touchedGoSet) {
@@ -133,6 +146,10 @@ func main() {
 		}
 	}
 
+	var (
+		covStats           coverageStats
+		uncommentedIgnores []string
+	)
 	fmt.Println("=== changed-pkg race test & diff-scoped coverage (changed pkgs only; not full ./...) ===")
 	if len(pkgs) == 0 {
 		fmt.Println("(no modified/untracked go files)")
@@ -152,21 +169,139 @@ func main() {
 			testCmd.Env = goEnv
 			out, err := testCmd.CombinedOutput()
 			txt := strings.TrimSpace(string(out))
+			if err != nil && len(txt) > 8192 {
+				if summary := extractTestFailureSummary(txt); summary != "" {
+					fmt.Println("--- failure summary ---")
+					fmt.Println(summary)
+					fmt.Println("--- full test output ---")
+				}
+			}
 			if txt != "" {
 				fmt.Println(txt)
 			}
 			if err != nil {
 				fmt.Printf("(exit error: %v)\n", err)
 				failed = true
-			} else if !printCoverageSummary(goEnv, coverPath, modNonTestGo, untrackedSet, diffLines) {
-				failed = true
+			} else {
+				var ok bool
+				covStats, ok = printCoverageSummary(goEnv, txt, coverPath, modNonTestGo, untrackedSet, diffLines)
+				if !ok {
+					failed = true
+				}
 			}
+		}
+
+		uncommentedIgnores = findUncommentedDiffIgnores(modNonTestList, untrackedSet, diffLines)
+		if len(uncommentedIgnores) > 0 {
+			fmt.Printf("=== uncommented ignored-call-result assignments in diff (%d advisory) ===\n", len(uncommentedIgnores))
+			for _, item := range uncommentedIgnores {
+				fmt.Println("  - " + item)
+			}
+		}
+
+		if len(modTestList) > 0 {
+			testDiffLines := collectDiffChangedLines(modTestList, untrackedSet)
+			bareErrChecks := findBareErrNilChecks(modTestList, untrackedSet, testDiffLines)
+			if len(bareErrChecks) > 0 {
+				fmt.Printf("=== bare err==nil assertions in touched *_test.go (%d advisory; prefer errors.Is/As or message substring) ===\n", len(bareErrChecks))
+				limit := len(bareErrChecks)
+				if limit > 10 {
+					limit = 10
+				}
+				for _, item := range bareErrChecks[:limit] {
+					fmt.Println("  - " + item)
+				}
+				if len(bareErrChecks) > limit {
+					fmt.Printf("  - ... (+%d more)\n", len(bareErrChecks)-limit)
+				}
+			}
+		}
+	}
+
+	if covStats.touchedZero > 0 || covStats.multiStmt > 0 || len(covStats.lowNewPkgs) > 0 || len(uncommentedIgnores) > 0 {
+		fmt.Println("=== PASS-1 ACTION REQUIRED (address before Pass 2) ===")
+		if covStats.touchedZero > 0 {
+			fmt.Printf("  - %d touched non-main 0.0%% function(s): add tests before Pass 2.\n", covStats.touchedZero)
+		}
+		if covStats.multiStmt > 0 {
+			fmt.Printf("  - %d multi-statement (>=3 stmts) uncovered DIFF-CHANGED range(s) (excluding main): cover testable branches before Pass 2 to avoid a Blocking finding.\n", covStats.multiStmt)
+		}
+		if len(covStats.lowNewPkgs) > 0 {
+			fmt.Printf("  - %d new package(s) below %.1f%% statement coverage (%s): cover testable branches above before Pass 2.\n",
+				len(covStats.lowNewPkgs), covStats.minNewPkgCov, strings.Join(covStats.lowNewPkgs, ", "))
+		}
+		if len(uncommentedIgnores) > 0 {
+			fmt.Printf("  - %d uncommented ignored-call-result assignment(s) in diff: handle the error or add a brief inline/preceding comment explaining why it is ignored.\n", len(uncommentedIgnores))
 		}
 	}
 
 	if failed {
 		os.Exit(1)
 	}
+}
+
+func runFastCompileCheck(goEnv, pkgs []string) bool {
+	fmt.Println("=== compile check (changed pkgs, GOWORK=off) ===")
+	args := []string{"test", "-vet=off"}
+	if trueBin, err := exec.LookPath("true"); err == nil {
+		args = append(args, "-exec="+trueBin)
+	}
+	args = append(args, "-run=^$")
+	args = append(args, pkgs...)
+	cmd := exec.Command("go", args...)
+	cmd.Env = goEnv
+	out, err := cmd.CombinedOutput()
+	txt := strings.TrimSpace(string(out))
+	if err != nil {
+		if txt != "" {
+			fmt.Println(txt)
+		}
+		fmt.Printf("(exit error: %v)\n", err)
+		return false
+	}
+	fmt.Println("OK")
+	return true
+}
+
+func extractTestFailureSummary(txt string) string {
+	const maxSummaryLines = 120
+	var out []string
+	inFailBlock := false
+	tailKeep := 0
+	for _, raw := range strings.Split(txt, "\n") {
+		ln := strings.TrimRight(raw, "\r")
+		trim := strings.TrimSpace(ln)
+		switch {
+		case strings.HasPrefix(trim, "--- FAIL:"):
+			inFailBlock = true
+			tailKeep = 0
+			out = append(out, ln)
+		case strings.HasPrefix(trim, "panic:") || strings.HasPrefix(trim, "fatal error:"):
+			inFailBlock = false
+			tailKeep = 15
+			out = append(out, ln)
+		case strings.HasPrefix(trim, "WARNING: DATA RACE"):
+			inFailBlock = false
+			tailKeep = 20
+			out = append(out, ln)
+		case strings.HasPrefix(ln, "FAIL\t") || strings.HasPrefix(ln, "FAIL "):
+			inFailBlock = false
+			tailKeep = 0
+			out = append(out, ln)
+		case inFailBlock && (strings.HasPrefix(ln, "    ") || strings.HasPrefix(ln, "\t")):
+			out = append(out, ln)
+		case tailKeep > 0:
+			out = append(out, ln)
+			tailKeep--
+		default:
+			inFailBlock = false
+		}
+		if len(out) >= maxSummaryLines {
+			out = append(out, "... (failure summary truncated)")
+			break
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func runScopedGolangciLint(goEnv, pkgs []string, touchedGoSet map[string]bool) bool {
@@ -290,33 +425,54 @@ func hasIgnoreBuildTag(filePath string) bool {
 	return false
 }
 
+type coverageStats struct {
+	touchedZero  int
+	multiStmt    int
+	lowNewPkgs   []string
+	minNewPkgCov float64
+}
+
+type funcSpan struct {
+	startLine int
+	endLine   int
+	empty     bool
+}
+
+type lineSpan struct {
+	start int
+	end   int
+}
+
 func printCoverageSummary(
 	goEnv []string,
-	coverPath string,
+	testOutput, coverPath string,
 	modNonTestGo map[string]struct{},
 	untrackedSet map[string]bool,
 	diffLines map[string]map[int]bool,
-) bool {
+) (coverageStats, bool) {
 	modPath := ""
 	modCmd := exec.Command("go", "list", "-m")
 	modCmd.Env = goEnv
 	if b, err := modCmd.Output(); err == nil {
 		modPath = strings.TrimSpace(string(b))
 	}
+	minNewPkgCov := parseMinNewPkgCov()
+	lowNewPkgs, lowNewPkgDirs := findLowCoverageNewPackages(testOutput, modPath, modNonTestGo, minNewPkgCov)
 
 	covCmd := exec.Command("go", "tool", "cover", "-func="+coverPath)
 	covCmd.Env = goEnv
 	out, err := covCmd.CombinedOutput()
 	if err != nil {
 		fmt.Printf("(cover summary error: %v)\n", err)
-		return false
+		return coverageStats{}, false
 	}
 
-	var lowLines []string
-	var touchedZero int
+	var touchedLow []string
+	var touchedZero []string
+	var untouchedPartial int
 	var untouchedZero int
 	var totalLine string
-	emptyFuncCache := make(map[string]map[int]bool)
+	funcCache := make(map[string]map[int]funcSpan)
 	for _, rawLine := range bytes.Split(out, []byte("\n")) {
 		line := strings.TrimSpace(string(rawLine))
 		if line == "" {
@@ -346,40 +502,165 @@ func printCoverageSummary(
 			rel = strings.TrimPrefix(rel, modPath+"/")
 		}
 		rel = filepath.ToSlash(filepath.Clean(rel))
-		if _, ok := modNonTestGo[rel]; ok {
-			if pct == "0.0%" {
-				if isEmptyFuncAt(rel, lineNum, emptyFuncCache) {
-					continue
+		if _, ok := modNonTestGo[rel]; !ok {
+			continue
+		}
+		funcName := fields[1]
+		sp, hasSpan := lookupFuncSpan(rel, lineNum, funcCache)
+		if hasSpan && sp.empty && pct == "0.0%" {
+			continue
+		}
+		startLn, endLn := lineNum, lineNum+5
+		if hasSpan {
+			startLn, endLn = sp.startLine, sp.endLine
+		}
+		touched := isTouchedLine(rel, startLn, endLn, untrackedSet, diffLines)
+		if pct == "0.0%" {
+			if touched {
+				if funcName != "main" {
+					touchedZero = append(touchedZero, fmt.Sprintf("%s:%d %s (0.0%%)", rel, lineNum, funcName))
 				}
-				line += "  [UNCOVERED]"
-				if fields[1] != "main" {
-					if isTouchedLine(rel, lineNum, lineNum+5, untrackedSet, diffLines) {
-						touchedZero++
-					} else {
-						untouchedZero++
-					}
-				}
+				touchedLow = append(touchedLow, fmt.Sprintf("%s:%d %s %s  [UNCOVERED]", rel, lineNum, funcName, pct))
+			} else if funcName != "main" {
+				untouchedZero++
 			}
-			lowLines = append(lowLines, line)
+			continue
+		}
+		if touched {
+			touchedLow = append(touchedLow, fmt.Sprintf("%s:%d %s %s", rel, lineNum, funcName, pct))
+		} else {
+			untouchedPartial++
 		}
 	}
 
+	var multiStmt int
 	if len(modNonTestGo) > 0 {
-		if len(lowLines) == 0 {
-			fmt.Println("all functions in modified .go files are at 100.0% coverage")
+		if len(touchedLow) == 0 {
+			fmt.Println("all diff-touched functions in modified .go files are at 100.0% coverage")
 		} else {
-			for _, l := range lowLines {
-				fmt.Println(l)
+			fmt.Printf("Touched functions <100%% coverage (%d):\n", len(touchedLow))
+			for _, l := range touchedLow {
+				fmt.Println("  " + l)
 			}
-			fmt.Printf("Zero-coverage functions in touched code (excluding main): %d\n", touchedZero)
-			if untouchedZero > 0 {
-				fmt.Printf("Pre-existing untouched 0.0%% functions in modified files: %d\n", untouchedZero)
-			}
-			printUncoveredRanges(coverPath, modPath, modNonTestGo, untrackedSet, diffLines)
 		}
+		if untouchedPartial > 0 || untouchedZero > 0 {
+			fmt.Printf("Pre-existing untouched <100%% functions in modified files: %d (%d at 0.0%%)\n", untouchedPartial+untouchedZero, untouchedZero)
+		}
+		multiStmt = printUncoveredRanges(coverPath, modPath, modNonTestGo, untrackedSet, diffLines, touchedZero, lowNewPkgs, lowNewPkgDirs, minNewPkgCov)
 	}
 	if totalLine != "" {
 		fmt.Println(totalLine)
+	}
+	return coverageStats{
+		touchedZero:  len(touchedZero),
+		multiStmt:    multiStmt,
+		lowNewPkgs:   lowNewPkgs,
+		minNewPkgCov: minNewPkgCov,
+	}, true
+}
+
+func parseMinNewPkgCov() float64 {
+	const defaultThreshold = 85.0
+	raw := strings.TrimSpace(os.Getenv("DIFF_SUMMARY_MIN_NEW_PKG_COV"))
+	if raw == "" {
+		return defaultThreshold
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v <= 0 || v > 100 {
+		return defaultThreshold
+	}
+	return v
+}
+
+func findLowCoverageNewPackages(
+	testOutput, modPath string,
+	modNonTestGo map[string]struct{},
+	minPct float64,
+) ([]string, map[string]bool) {
+	nonTestDirs := make(map[string]bool)
+	for rel := range modNonTestGo {
+		nonTestDirs[filepath.ToSlash(filepath.Dir(rel))] = true
+	}
+	if len(nonTestDirs) == 0 {
+		return nil, nil
+	}
+
+	var low []string
+	lowDirs := make(map[string]bool)
+	for _, rawLine := range strings.Split(testOutput, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		status := fields[0]
+		if status != "ok" && status != "?" {
+			continue
+		}
+		imp := fields[1]
+		relDir := imp
+		if modPath != "" {
+			if imp == modPath {
+				relDir = "."
+			} else if strings.HasPrefix(imp, modPath+"/") {
+				relDir = strings.TrimPrefix(imp, modPath+"/")
+			}
+		}
+		relDir = filepath.ToSlash(filepath.Clean(relDir))
+		if !nonTestDirs[relDir] || !isNewPackage(relDir) {
+			continue
+		}
+		if status == "?" && strings.Contains(line, "[no test files]") {
+			low = append(low, fmt.Sprintf("%s 0.0%% (no test files)", relDir))
+			lowDirs[relDir] = true
+			continue
+		}
+		if strings.Contains(line, "[no statements]") {
+			continue
+		}
+		idx := strings.Index(line, "coverage: ")
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(line[idx+len("coverage: "):])
+		pctTok, _, _ := strings.Cut(rest, "%")
+		pct, err := strconv.ParseFloat(strings.TrimSpace(pctTok), 64)
+		if err != nil {
+			continue
+		}
+		if pct < minPct {
+			low = append(low, fmt.Sprintf("%s %.1f%%", relDir, pct))
+			lowDirs[relDir] = true
+		}
+	}
+	sort.Strings(low)
+	return low, lowDirs
+}
+
+func isNewPackage(relDir string) bool {
+	if err := exec.Command("git", "--no-optional-locks", "rev-parse", "--verify", "HEAD").Run(); err != nil {
+		return false
+	}
+	args := []string{"--no-optional-locks", "--literal-pathspecs", "ls-tree", "--name-only", "HEAD"}
+	if relDir != "." {
+		args = append(args, "--", relDir+"/")
+	}
+	out, err := exec.Command("git", args...).Output()
+	if err != nil {
+		return false
+	}
+	for _, raw := range strings.Split(string(out), "\n") {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		base := filepath.Base(name)
+		if strings.HasSuffix(base, ".go") && !strings.HasSuffix(base, "_test.go") {
+			return false
+		}
 	}
 	return true
 }
@@ -402,10 +683,14 @@ func printUncoveredRanges(
 	modNonTestGo map[string]struct{},
 	untrackedSet map[string]bool,
 	diffLines map[string]map[int]bool,
-) {
+	touchedZero []string,
+	lowNewPkgs []string,
+	lowNewPkgDirs map[string]bool,
+	minNewPkgCov float64,
+) int {
 	data, err := os.ReadFile(coverPath)
 	if err != nil {
-		return
+		return 0
 	}
 	blocks := make(map[coverBlockKey]*coverBlock)
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -463,10 +748,14 @@ func printUncoveredRanges(
 		}
 	}
 
+	mainCache := make(map[string][]lineSpan)
 	var touchedMissed, untouchedMissed []*coverBlock
 	for _, b := range blocks {
 		if b.count == 0 && b.stmts > 0 {
 			if isTouchedLine(b.file, b.startLine, b.endLine, untrackedSet, diffLines) {
+				if isInMainFunc(b.file, b.startLine, b.endLine, mainCache) {
+					continue
+				}
 				touchedMissed = append(touchedMissed, b)
 			} else {
 				untouchedMissed = append(untouchedMissed, b)
@@ -475,10 +764,12 @@ func printUncoveredRanges(
 	}
 	touchedMerged := mergeBlocks(touchedMissed)
 	untouchedMerged := mergeBlocks(untouchedMissed)
-	var multiStmt []coverBlock
+	var multiStmt, smallStmt []coverBlock
 	for _, r := range touchedMerged {
 		if r.stmts >= 3 {
 			multiStmt = append(multiStmt, r)
+		} else {
+			smallStmt = append(smallStmt, r)
 		}
 	}
 	sort.Slice(multiStmt, func(i, j int) bool {
@@ -490,22 +781,53 @@ func printUncoveredRanges(
 		}
 		return multiStmt[i].startLine < multiStmt[j].startLine
 	})
-	if len(multiStmt) == 0 {
-		fmt.Println("Multi-statement (>=3 stmts) uncovered DIFF-CHANGED ranges: 0")
+	sort.Slice(smallStmt, func(i, j int) bool {
+		if smallStmt[i].stmts != smallStmt[j].stmts {
+			return smallStmt[i].stmts > smallStmt[j].stmts
+		}
+		if smallStmt[i].file != smallStmt[j].file {
+			return smallStmt[i].file < smallStmt[j].file
+		}
+		return smallStmt[i].startLine < smallStmt[j].startLine
+	})
+	if len(smallStmt) == 0 {
+		fmt.Println("Small (1-2 stmt) uncovered DIFF-CHANGED ranges (excluding main): 0")
 	} else {
-		fmt.Printf("Multi-statement (>=3 stmts) uncovered DIFF-CHANGED ranges (%d):\n", len(multiStmt))
-		printRanges(multiStmt, 25, true)
-	}
-	if len(touchedMerged) == 0 {
-		fmt.Println("Uncovered DIFF-CHANGED lines: 0")
-	} else {
-		fmt.Printf("Uncovered DIFF-CHANGED lines (%d ranges):\n", len(touchedMerged))
-		printRanges(touchedMerged, 50, true)
+		if len(lowNewPkgDirs) > 0 {
+			sort.SliceStable(smallStmt, func(i, j int) bool {
+				inI := lowNewPkgDirs[filepath.ToSlash(filepath.Dir(smallStmt[i].file))]
+				inJ := lowNewPkgDirs[filepath.ToSlash(filepath.Dir(smallStmt[j].file))]
+				return inI && !inJ
+			})
+		}
+		smallLimit := 12
+		if len(lowNewPkgDirs) > 0 {
+			smallLimit = 20
+		}
+		fmt.Printf("Small (1-2 stmt) uncovered DIFF-CHANGED ranges (excluding main) (%d; showing up to %d):\n", len(smallStmt), smallLimit)
+		printRanges(smallStmt, smallLimit, true)
 	}
 	if len(untouchedMerged) > 0 {
-		fmt.Printf("Pre-existing untouched uncovered ranges in modified files: %d (showing up to 10):\n", len(untouchedMerged))
-		printRanges(untouchedMerged, 10, false)
+		fmt.Printf("Pre-existing untouched uncovered ranges in modified files: %d\n", len(untouchedMerged))
 	}
+	fmt.Println("=== Pass-2 readiness (diff-scoped coverage) ===")
+	fmt.Printf("Zero-coverage functions in touched code (excluding main): %d\n", len(touchedZero))
+	for _, u := range touchedZero {
+		fmt.Printf("  - %s\n", u)
+	}
+	if len(multiStmt) == 0 {
+		fmt.Println("Multi-statement (>=3 stmts) uncovered DIFF-CHANGED ranges (excluding main): 0")
+	} else {
+		fmt.Printf("Multi-statement (>=3 stmts) uncovered DIFF-CHANGED ranges (excluding main) (%d):\n", len(multiStmt))
+		printRanges(multiStmt, 25, true)
+	}
+	if len(lowNewPkgs) > 0 {
+		fmt.Printf("New packages below %.1f%% statement coverage (%d):\n", minNewPkgCov, len(lowNewPkgs))
+		for _, p := range lowNewPkgs {
+			fmt.Printf("  - %s\n", p)
+		}
+	}
+	return len(multiStmt)
 }
 
 func mergeBlocks(missed []*coverBlock) []coverBlock {
@@ -589,8 +911,7 @@ func snippetForRange(cache map[string][]string, file string, startLine, endLine 
 		body = t
 		break
 	}
-	if startLine > 1 && !strings.HasSuffix(body, "{") && !strings.HasPrefix(body, "if ") &&
-		!strings.HasPrefix(body, "case ") && !strings.HasPrefix(body, "default:") && !strings.HasPrefix(body, "else") {
+	if startLine > 1 && !isBlockHeader(body) {
 		prev := strings.TrimSpace(lines[startLine-2])
 		if strings.HasSuffix(prev, "{") || strings.HasSuffix(prev, ":") {
 			if body == "" {
@@ -611,24 +932,211 @@ func snippetForRange(cache map[string][]string, file string, startLine, endLine 
 	return body
 }
 
-func isEmptyFuncAt(filePath string, lineNum int, cache map[string]map[int]bool) bool {
+func isBlockHeader(line string) bool {
+	for _, prefix := range []string{"if ", "for ", "switch ", "select ", "case ", "default:", "else", "func "} {
+		if strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isInMainFunc(filePath string, startLine, endLine int, cache map[string][]lineSpan) bool {
+	spans, ok := cache[filePath]
+	if !ok {
+		fset := token.NewFileSet()
+		if f, err := parser.ParseFile(fset, filepath.FromSlash(filePath), nil, 0); err == nil && f.Name.Name == "main" {
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Recv != nil || fn.Name.Name != "main" || fn.Body == nil {
+					continue
+				}
+				spans = append(spans, lineSpan{
+					start: fset.Position(fn.Pos()).Line,
+					end:   fset.Position(fn.End()).Line,
+				})
+			}
+		}
+		cache[filePath] = spans
+	}
+	for _, sp := range spans {
+		if startLine >= sp.start && endLine <= sp.end {
+			return true
+		}
+	}
+	return false
+}
+
+func lookupFuncSpan(filePath string, lineNum int, cache map[string]map[int]funcSpan) (funcSpan, bool) {
 	m, ok := cache[filePath]
 	if !ok {
-		m = make(map[int]bool)
+		m = make(map[int]funcSpan)
 		cache[filePath] = m
 		fset := token.NewFileSet()
 		if f, err := parser.ParseFile(fset, filepath.FromSlash(filePath), nil, 0); err == nil {
 			for _, decl := range f.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Body == nil || len(fn.Body.List) != 0 {
+				if !ok || fn.Body == nil {
 					continue
 				}
-				m[fset.Position(fn.Pos()).Line] = true
-				m[fset.Position(fn.Name.Pos()).Line] = true
+				sp := funcSpan{
+					startLine: fset.Position(fn.Pos()).Line,
+					endLine:   fset.Position(fn.End()).Line,
+					empty:     len(fn.Body.List) == 0,
+				}
+				m[sp.startLine] = sp
+				m[fset.Position(fn.Name.Pos()).Line] = sp
 			}
 		}
 	}
-	return m[lineNum]
+	sp, found := m[lineNum]
+	return sp, found
+}
+
+func findUncommentedDiffIgnores(files []string, untrackedSet map[string]bool, diffLines map[string]map[int]bool) []string {
+	var findings []string
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.FromSlash(rel))
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, filepath.FromSlash(rel), data, parser.ParseComments)
+		if err != nil {
+			continue
+		}
+		commentLines := make(map[int]bool)
+		for _, cg := range f.Comments {
+			for _, c := range cg.List {
+				startL := fset.Position(c.Pos()).Line
+				endL := fset.Position(c.End()).Line
+				for l := startL; l <= endL; l++ {
+					commentLines[l] = true
+				}
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			assign, ok := n.(*ast.AssignStmt)
+			if !ok || len(assign.Lhs) == 0 || len(assign.Rhs) == 0 {
+				return true
+			}
+			lastLHS, ok := assign.Lhs[len(assign.Lhs)-1].(*ast.Ident)
+			if !ok || lastLHS.Name != "_" {
+				return true
+			}
+			if _, isCall := assign.Rhs[len(assign.Rhs)-1].(*ast.CallExpr); !isCall {
+				return true
+			}
+			startL := fset.Position(assign.Pos()).Line
+			endL := fset.Position(assign.End()).Line
+			if !isTouchedLine(rel, startL, endL, untrackedSet, diffLines) {
+				return true
+			}
+			hasComment := commentLines[startL-1]
+			for l := startL; l <= endL && !hasComment; l++ {
+				if commentLines[l] {
+					hasComment = true
+				}
+			}
+			if !hasComment {
+				snip := ""
+				if startL >= 1 && startL <= len(lines) {
+					snip = strings.Join(strings.Fields(strings.TrimSpace(lines[startL-1])), " ")
+				}
+				findings = append(findings, fmt.Sprintf("%s:%d | %s", rel, startL, snip))
+			}
+			return true
+		})
+	}
+	return findings
+}
+
+func findBareErrNilChecks(files []string, untrackedSet map[string]bool, diffLines map[string]map[int]bool) []string {
+	var findings []string
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.FromSlash(rel))
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, filepath.FromSlash(rel), data, 0)
+		if err != nil {
+			continue
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			stmt, ok := n.(*ast.IfStmt)
+			if !ok || stmt.Init == nil || stmt.Else != nil || stmt.Body == nil {
+				return true
+			}
+			assign, ok := stmt.Init.(*ast.AssignStmt)
+			if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) == 0 {
+				return true
+			}
+			lastIdent, ok := assign.Lhs[len(assign.Lhs)-1].(*ast.Ident)
+			if !ok || (lastIdent.Name != "err" && !strings.HasSuffix(lastIdent.Name, "Err")) {
+				return true
+			}
+			bin, ok := stmt.Cond.(*ast.BinaryExpr)
+			if !ok || bin.Op != token.EQL {
+				return true
+			}
+			var compared string
+			if id, ok := bin.X.(*ast.Ident); ok && isNilIdent(bin.Y) {
+				compared = id.Name
+			} else if id, ok := bin.Y.(*ast.Ident); ok && isNilIdent(bin.X) {
+				compared = id.Name
+			}
+			if compared != lastIdent.Name || !bodyCallsTestFail(stmt.Body) {
+				return true
+			}
+			startL := fset.Position(stmt.Pos()).Line
+			endL := fset.Position(stmt.End()).Line
+			if !isTouchedLine(rel, startL, endL, untrackedSet, diffLines) {
+				return true
+			}
+			snip := ""
+			if startL >= 1 && startL <= len(lines) {
+				snip = strings.Join(strings.Fields(strings.TrimSpace(lines[startL-1])), " ")
+				if runes := []rune(snip); len(runes) > 100 {
+					snip = string(runes[:97]) + "..."
+				}
+			}
+			findings = append(findings, fmt.Sprintf("%s:%d | %s", rel, startL, snip))
+			return true
+		})
+	}
+	return findings
+}
+
+func isNilIdent(expr ast.Expr) bool {
+	id, ok := expr.(*ast.Ident)
+	return ok && id.Name == "nil"
+}
+
+func bodyCallsTestFail(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		switch sel.Sel.Name {
+		case "Fatal", "Fatalf", "Error", "Errorf":
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 func isTouchedLine(file string, startLine, endLine int, untrackedSet map[string]bool, diffLines map[string]map[int]bool) bool {

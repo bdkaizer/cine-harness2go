@@ -1,0 +1,61 @@
+{
+  "name": "cine-greenfield-v4",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "fx11-plate-slate-manifest",
+      "domain": "fx-compositing",
+      "bundle": "bundles/cine-fx-v4-base.bundle",
+      "prompt_file": "prompts/fx11-plate-slate-manifest.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx12-cesium-czml-exporter",
+      "domain": "geospatial-3d",
+      "bundle": "bundles/cine-fx-v4-base.bundle",
+      "prompt_file": "prompts/fx12-cesium-czml-exporter.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-display-take-supervisor",
+      "domain": "studio-automation",
+      "bundle": "bundles/staged-v4-base.bundle",
+      "prompt_file": "prompts/staged-display-take-supervisor.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "go_test_packages": [
+          "./internal/surface/display/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-preflight-rehearsal",
+      "domain": "shoot-readiness",
+      "bundle": "bundles/staged-v4-base.bundle",
+      "prompt_file": "prompts/staged-preflight-rehearsal.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "go_test_packages": [
+          "./internal/preflight/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

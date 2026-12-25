@@ -301,9 +301,11 @@ func TestCineWorkloadsLoadAndValidate(t *testing.T) {
 		{filepath.Join("..", "..", "..", "workloads", "replay", "tasks.json"), 5, true},
 		{filepath.Join("..", "..", "..", "workloads", "replay-v2", "tasks.json"), 5, false},
 		{filepath.Join("..", "..", "..", "workloads", "replay-v3", "tasks.json"), 5, false},
+		{filepath.Join("..", "..", "..", "workloads", "replay-v4", "tasks.json"), 5, false},
 		{filepath.Join("..", "..", "..", "workloads", "cine-fx", "tasks.json"), 4, true},
 		{filepath.Join("..", "..", "..", "workloads", "cine-fx-v2", "tasks.json"), 4, false},
 		{filepath.Join("..", "..", "..", "workloads", "greenfield-v3", "tasks.json"), 4, false},
+		{filepath.Join("..", "..", "..", "workloads", "greenfield-v4", "tasks.json"), 4, false},
 	} {
 		absPath, err := filepath.Abs(tc.rel)
 		if err != nil {
@@ -336,6 +338,7 @@ func TestCineWorkloadsLoadAndValidate(t *testing.T) {
 		filepath.Join("..", "..", "..", "workloads", "cine-fx", "issues.json"),
 		filepath.Join("..", "..", "..", "workloads", "cine-fx-v2", "issues.json"),
 		filepath.Join("..", "..", "..", "workloads", "greenfield-v3", "issues.json"),
+		filepath.Join("..", "..", "..", "workloads", "greenfield-v4", "issues.json"),
 	} {
 		issuesPath, err := filepath.Abs(issuesRel)
 		if err != nil {
