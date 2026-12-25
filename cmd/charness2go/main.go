@@ -108,6 +108,10 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runIntegrateCmd(ctx, args[1:], stdout, stderr)
 	case "pack-workspace":
 		return runPackWorkspaceCmd(ctx, args[1:], stdout, stderr)
+	case "db":
+		return runDBCmd(ctx, args[1:], stdout, stderr)
+	case "gemvm":
+		return runGemVMCmd(ctx, args[1:], stdout, stderr)
 	case "web":
 		return runWebCmd(ctx, args[1:], stdout, stderr)
 	default:
@@ -127,12 +131,14 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  report    Render score and pick-provenance report from judged.json")
 	_, _ = fmt.Fprintln(w, "  work      Run single or parallel Go coding workers sharing a domain library")
 	_, _ = fmt.Fprintln(w, "  check     Verify agy CLI, base harness, and manifest bundle readiness")
-	_, _ = fmt.Fprintln(w, "  config    Initialize, validate, inspect, or emit schema for charness.json")
+	_, _ = fmt.Fprintln(w, "  config    Initialize, install, validate, inspect, or emit schema for charness.json")
 	_, _ = fmt.Fprintln(w, "  eval      Inspect runs, compare runs/batches, and extract library lessons")
 	_, _ = fmt.Fprintln(w, "  promote   Filter, stage, validate, apply, or rollback lesson promotions")
 	_, _ = fmt.Fprintln(w, "  pipeline        Run end-to-end check -> run/work -> judge -> eval -> promote -> integrate -> pack-workspace")
 	_, _ = fmt.Fprintln(w, "  integrate       Merge verified work-batch branches onto one integration branch and run scripts/ci.sh")
 	_, _ = fmt.Fprintln(w, "  pack-workspace  Run gem-pack (bundles + SCIP) and refresh local SQLite SpannerCG graph")
+	_, _ = fmt.Fprintln(w, "  db              Manage SQLite source-of-truth DB (migrate, status, backup, restore, lessons)")
+	_, _ = fmt.Fprintln(w, "  gemvm           Pack, ingest/verify, land (ingest+merge+pack), inspect, and integrate Gemini VM runs")
 	_, _ = fmt.Fprintln(w, "  web             Launch local web UI for config, jobs, eval comparison, and promotion")
 }
 
@@ -146,6 +152,7 @@ type cellFlags struct {
 	agyBin        string
 	agySandbox    bool
 	spannerCG     bool
+	gopls         bool
 	proposerModel string
 	selectorModel string
 	solverModel   string
@@ -154,7 +161,7 @@ type cellFlags struct {
 
 func bindCellFlags(fs *flag.FlagSet, rt config.Runtime) *cellFlags {
 	cf := &cellFlags{}
-	fs.StringVar(&cf.configPath, "config", "", "Path to charness.json project/run config (auto-discovers ./charness.json)")
+	fs.StringVar(&cf.configPath, "config", "", "Path to charness.json project/run config (auto-discovers ./charness.json or ~/cine/.config/charness.json)")
 	fs.StringVar(&cf.suite, "suite", "", "Named suite from charness.json (populates manifest, base-harness, defaults)")
 	fs.StringVar(&cf.manifest, "manifest", "", "Path to godev tasks JSON manifest")
 	fs.StringVar(&cf.baseHarness, "base-harness", "", "Optional override path to starting AGY harness tree")
@@ -162,6 +169,7 @@ func bindCellFlags(fs *flag.FlagSet, rt config.Runtime) *cellFlags {
 	fs.StringVar(&cf.agyBin, "agy-bin", rt.AgyBin, "Path to Antigravity CLI binary")
 	fs.BoolVar(&cf.agySandbox, "agy-sandbox", rt.AgySandbox, "Enable Linux mount-namespace --sandbox on agy rollouts")
 	fs.BoolVar(&cf.spannerCG, "spannercg", rt.SpannerCGEnabled, "Inject warm SpannerCG MCP server into solver rollouts (off by default to prevent replay leakage)")
+	fs.BoolVar(&cf.gopls, "gopls", rt.GoplsEnabled, "Inject workspace-scoped local gopls MCP server into solver rollouts")
 	fs.StringVar(&cf.proposerModel, "proposer-model", rt.ProposerModel, "Model ID for harness proposer sessions")
 	fs.StringVar(&cf.selectorModel, "selector-model", rt.SelectorModel, "Model ID for blind selector and reflection sessions")
 	fs.StringVar(&cf.solverModel, "solver-model", rt.SolverModel, "Model ID for agy solver rollouts")
@@ -215,6 +223,10 @@ func openGoDevCell(cf *cellFlags, rt config.Runtime, requireLiveAuth bool) (*ope
 			ProjectPath: rt.SpannerCGProjectPath,
 			Bin:         rt.SpannerCGBin,
 			MaxFiles:    rt.SpannerCGMaxFiles,
+		},
+		Gopls: agy.GoplsOptions{
+			Enabled: cf.gopls,
+			Bin:     rt.GoplsBin,
 		},
 		Sem:       sem,
 		OnSession: onSession,
@@ -559,6 +571,7 @@ func runSweepCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 2
 	}
 	_, _ = fmt.Fprintf(stdout, "\nsweep %s: %d tasks ok, %d failed\nrecord: %s\n", sumNS, done, failed, recPath)
+	syncRunDirToStore(ctx, filepath.Join(rt.RunsDir, "adapt", sumNS), sumNS)
 	if deadDomainErr != "" {
 		_, _ = fmt.Fprintf(stderr, "error: %s\n", deadDomainErr)
 		return 1
@@ -701,6 +714,7 @@ func runJudgeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	}
 	_, _ = fmt.Fprintf(stdout, "judged.json: %d row(s), %d graded, %d ungraded (judge failure or no pick — NOT zeros)\nwrote %s\n",
 		len(merged), graded, len(merged)-graded, outPath)
+	syncRunDirToStore(ctx, nsDir, sumNS)
 
 	allNewGraded := len(rows) > 0
 	for _, r := range rows {
@@ -906,6 +920,7 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	agyBin := fs.String("agy-bin", rt.AgyBin, "Path to Antigravity CLI binary")
 	agySandbox := fs.Bool("agy-sandbox", rt.AgySandbox, "Enable --sandbox on agy rollouts")
 	spannerCG := fs.Bool("spannercg", rt.SpannerCGEnabled, "Inject warm SpannerCG MCP server into worker rollouts")
+	goplsEnabled := fs.Bool("gopls", rt.GoplsEnabled, "Inject workspace-scoped local gopls MCP server into worker rollouts")
 	solverModel := fs.String("solver-model", rt.SolverModel, "Model ID for solver rollouts")
 	proposerModel := fs.String("proposer-model", rt.ProposerModel, "Model ID for refine proposer sessions")
 	selectorModel := fs.String("selector-model", rt.SelectorModel, "Model ID for refine selector/reflection sessions")
@@ -976,6 +991,9 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if !visited["spannercg"] {
 		*spannerCG = rt.SpannerCGEnabled
 	}
+	if !visited["gopls"] {
+		*goplsEnabled = rt.GoplsEnabled
+	}
 	if !visited["solver-model"] && rt.SolverModel != "" {
 		*solverModel = rt.SolverModel
 	}
@@ -1032,6 +1050,9 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 		if !visited["spannercg"] && sc.SpannerCG != nil {
 			*spannerCG = *sc.SpannerCG
+		}
+		if !visited["gopls"] && sc.Gopls != nil {
+			*goplsEnabled = *sc.Gopls
 		}
 		if !visited["workers"] && sc.Workers > 0 {
 			*workers = sc.Workers
@@ -1132,6 +1153,10 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			Bin:         rt.SpannerCGBin,
 			MaxFiles:    rt.SpannerCGMaxFiles,
 		},
+		Gopls: agy.GoplsOptions{
+			Enabled: *goplsEnabled,
+			Bin:     rt.GoplsBin,
+		},
 		Sem:       sem,
 		OnSession: onSession,
 	})
@@ -1212,6 +1237,7 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	syncRunDirToStore(ctx, *runsDir, filepath.Base(*runsDir))
 
 	okCount := 0
 	for _, r := range results {

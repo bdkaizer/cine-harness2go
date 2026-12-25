@@ -219,6 +219,9 @@ func ProviderKeys(model string) []string {
 // Runtime holds resolved runtime model, CLI, and directory configuration (Decision D17).
 type Runtime struct {
 	RunsDir              string
+	DBPath               string
+	DBBackupDir          string
+	DBBackupKeep         int
 	AgyBin               string
 	AgySandbox           bool
 	MaxConcurrency       int
@@ -232,6 +235,8 @@ type Runtime struct {
 	SpannerCGProjectPath string
 	SpannerCGBin         string
 	SpannerCGMaxFiles    int
+	GoplsEnabled         bool
+	GoplsBin             string
 }
 
 // ResolveAgyBin returns the configured `HARNESS2_AGY_BIN` binary path, falling

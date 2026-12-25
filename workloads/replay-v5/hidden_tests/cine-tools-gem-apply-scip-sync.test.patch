@@ -1,0 +1,120 @@
+diff --git a/cmd/gem-apply/main_test.go b/cmd/gem-apply/main_test.go
+index d1844eb..a61af1a 100644
+--- a/cmd/gem-apply/main_test.go
++++ b/cmd/gem-apply/main_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
+@@ -66,13 +67,26 @@ func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
+ 		wantErr        bool
+ 		wantMergeCalls int
+ 		wantPackCalls  int
++		wantSyncCalls  int
++		wantSCIPOut    bool
+ 	}{
+ 		{
+-			name:           "merge succeeds triggers pack",
++			name:           "merge succeeds triggers pack with default scip and graph sync",
+ 			extraArgs:      []string{"--merge", "--pack"},
+ 			seedPatch:      true,
+ 			wantMergeCalls: 1,
+ 			wantPackCalls:  1,
++			wantSyncCalls:  1,
++			wantSCIPOut:    true,
++		},
++		{
++			name:           "merge succeeds with no-graph-sync skips graph sync",
++			extraArgs:      []string{"--merge", "--pack", "--no-graph-sync"},
++			seedPatch:      true,
++			wantMergeCalls: 1,
++			wantPackCalls:  1,
++			wantSyncCalls:  0,
++			wantSCIPOut:    true,
+ 		},
+ 		{
+ 			name:           "merge fails skips pack",
+@@ -82,6 +96,7 @@ func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
+ 			wantErr:        true,
+ 			wantMergeCalls: 1,
+ 			wantPackCalls:  0,
++			wantSyncCalls:  0,
+ 		},
+ 		{
+ 			name:           "merge without pack does not pack",
+@@ -89,6 +104,7 @@ func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
+ 			seedPatch:      true,
+ 			wantMergeCalls: 1,
+ 			wantPackCalls:  0,
++			wantSyncCalls:  0,
+ 		},
+ 		{
+ 			name:           "dry-run skips merge and pack",
+@@ -96,6 +112,7 @@ func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
+ 			seedPatch:      true,
+ 			wantMergeCalls: 0,
+ 			wantPackCalls:  0,
++			wantSyncCalls:  0,
+ 		},
+ 		{
+ 			name:           "empty inbox skips pack",
+@@ -103,6 +120,7 @@ func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
+ 			seedPatch:      false,
+ 			wantMergeCalls: 0,
+ 			wantPackCalls:  0,
++			wantSyncCalls:  0,
+ 		},
+ 	}
+ 
+@@ -124,6 +142,7 @@ func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
+ 
+ 			mergeCalls := 0
+ 			packCalls := 0
++			syncCalls := 0
+ 			var outBuf bytes.Buffer
+ 
+ 			args := append([]string{
+@@ -132,6 +151,7 @@ func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
+ 				"--log", logPath,
+ 				"--pack-out", packOut,
+ 				"--pack-repos-list", "demo",
++				"--graph-sync-bin", "/tmp/fake-cine-graph-sync",
+ 			}, tc.extraArgs...)
+ 
+ 			err := runWithDeps(args, runDeps{
+@@ -148,11 +168,21 @@ func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
+ 					if opts.OutputPath != packOut {
+ 						t.Errorf("pack OutputPath = %q, want %q", opts.OutputPath, packOut)
+ 					}
++					if tc.wantSCIPOut && !strings.HasSuffix(opts.SCIPOutputPath, "cine-scip.tar.xz") {
++						t.Errorf("pack SCIPOutputPath = %q, want suffix cine-scip.tar.xz", opts.SCIPOutputPath)
++					}
+ 					if len(opts.Repos) != 1 || opts.Repos[0] != "demo" {
+ 						t.Errorf("pack Repos = %v, want [demo]", opts.Repos)
+ 					}
+ 					return bundle.Manifest{}, nil
+ 				},
++				graphSyncFunc: func(_ context.Context, bin, gotReposRoot, gotSCIPTar, gotReposCSV string, _ io.Writer) error {
++					syncCalls++
++					if bin != "/tmp/fake-cine-graph-sync" || gotReposRoot != reposRoot || !strings.HasSuffix(gotSCIPTar, "cine-scip.tar.xz") || gotReposCSV != "demo" {
++						t.Errorf("unexpected graphSync args: bin=%q repos=%q scip=%q list=%q", bin, gotReposRoot, gotSCIPTar, gotReposCSV)
++					}
++					return nil
++				},
+ 				out: &outBuf,
+ 			})
+ 
+@@ -169,6 +199,9 @@ func TestRunMergeAndPackIffMergeSuccess(t *testing.T) {
+ 			if packCalls != tc.wantPackCalls {
+ 				t.Errorf("packCalls = %d, want %d", packCalls, tc.wantPackCalls)
+ 			}
++			if syncCalls != tc.wantSyncCalls {
++				t.Errorf("syncCalls = %d, want %d", syncCalls, tc.wantSyncCalls)
++			}
+ 		})
+ 	}
+ }

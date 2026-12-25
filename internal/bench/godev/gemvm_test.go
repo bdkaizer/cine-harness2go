@@ -1,0 +1,333 @@
+package godev
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bdkaizer/cine-harness2go/internal/core/store"
+	"github.com/bdkaizer/cine-harness2go/internal/procx"
+)
+
+func TestGemVMPackAndIngestEndToEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// Create a tiny real Go git repo under reposRoot/demo-repo.
+	reposRoot := filepath.Join(tmp, "repos")
+	repoDir := filepath.Join(reposRoot, "demo-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) string {
+		t.Helper()
+		res, err := procx.Run(ctx, procx.Spec{Bin: "git", Args: args, Dir: repoDir, Timeout: 15 * time.Second})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("git %v failed: %v %s", args, err, res.Stderr)
+		}
+		return strings.TrimSpace(res.Stdout)
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+	_ = os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/demorepo\n\ngo 1.24\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "add.go"), []byte("package demorepo\n\nfunc Add(a, b int) int { return a + b }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "add_test.go"), []byte("package demorepo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { if Add(2, 3) != 5 { t.Fatal(\"bad\") } }\n"), 0o644)
+	runGit("add", ".")
+	runGit("commit", "-m", "initial")
+	baseSHA := runGit("rev-parse", "HEAD")
+
+	// Open SQLite store and seed one domain lesson.
+	st, err := store.Open(filepath.Join(tmp, "charness.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if err := st.UpsertLesson(ctx, store.LessonRecord{
+		LessonID:        "l-math-1",
+		Domain:          "fx-math",
+		Verdict:         "helped",
+		ConfidenceLevel: "high",
+		Cue:             "Add Multiply pure math overflow",
+		Lesson:          "Always add table-driven edge-case tests for math functions.",
+		Evidence:        "100% coverage",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inDir := filepath.Join(tmp, "in")
+	outDir := filepath.Join(tmp, "out")
+	_ = os.MkdirAll(outDir, 0o755)
+
+	// 1. Pack VM dispatch brief.
+	packed, err := PackVMDispatch(ctx, st, PackVMOptions{
+		Repo:         "demo-repo",
+		Domain:       "fx-math",
+		Branch:       "feat/mul",
+		PRTitle:      "feat: add Mul helper",
+		Prompt:       "Add Mul(a, b int) int and tests.",
+		ReposRoot:    reposRoot,
+		InDir:        inDir,
+		UseSpannerCG: true,
+		MaxLessons:   3,
+		Now:          time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("PackVMDispatch: %v", err)
+	}
+	if packed.Dispatch.DispatchID != "vm-20261225-001" {
+		t.Fatalf("dispatch_id = %q, want vm-20261225-001", packed.Dispatch.DispatchID)
+	}
+	if packed.LessonsIncluded != 1 {
+		t.Fatalf("LessonsIncluded = %d, want 1", packed.LessonsIncluded)
+	}
+	if !strings.Contains(packed.BriefMarkdown, "Always add table-driven edge-case tests") {
+		t.Fatalf("brief missing curated lesson")
+	}
+	if !strings.Contains(packed.ConnectCommand, "connect demo-repo+") {
+		t.Fatalf("unexpected connect command: %q", packed.ConnectCommand)
+	}
+	if _, err := os.Stat(packed.BriefPath); err != nil {
+		t.Fatalf("brief file not written: %v", err)
+	}
+
+	// 2. Simulate VM branch commit + format-patch export into outDir.
+	runGit("checkout", "-b", "feat/mul")
+	_ = os.WriteFile(filepath.Join(repoDir, "mul.go"), []byte("package demorepo\n\nfunc Mul(a, b int) int { return a * b }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "mul_test.go"), []byte("package demorepo\n\nimport \"testing\"\n\nfunc TestMul(t *testing.T) { if Mul(3, 4) != 12 { t.Fatal(\"bad\") } }\n"), 0o644)
+	runGit("add", "mul.go", "mul_test.go")
+	runGit("commit", "-m", "feat: add Mul helper")
+	patchText := runGit("format-patch", "--stdout", baseSHA+"..HEAD")
+	runGit("checkout", "main")
+	runGit("branch", "-D", "feat/mul")
+
+	stem := fmt.Sprintf("demo-repo__20261225-120500Z__%s__feat-mul", shortSHA(baseSHA))
+	_ = os.WriteFile(filepath.Join(outDir, stem+".patch"), []byte(patchText+"\n"), 0o644)
+	metaBytes, _ := json.Marshal(map[string]any{
+		"version":     1,
+		"repo":        "demo-repo",
+		"branch":      "feat/mul",
+		"base_sha":    shortSHA(baseSHA),
+		"pr_title":    "feat: add Mul helper",
+		"ci_passed":   true,
+		"dispatch_id": packed.Dispatch.DispatchID,
+		"origin":      "gemvm",
+	})
+	_ = os.WriteFile(filepath.Join(outDir, stem+".meta.json"), metaBytes, 0o644)
+	resBytes, _ := json.Marshal(VMResultReport{
+		DispatchID:  packed.Dispatch.DispatchID,
+		CIPassed:    true,
+		TestPassed:  2,
+		TestTotal:   2,
+		CoveragePct: 100.0,
+		Lessons: []VMResultLesson{{
+			Cue:      "pure Go multiplication helper",
+			Lesson:   "Keep helper functions side-effect free and unit tested.",
+			Evidence: "2/2 tests pass",
+		}},
+	})
+	_ = os.WriteFile(filepath.Join(outDir, stem+".result.json"), resBytes, 0o644)
+
+	// 3. Ingest and locally verify returning VM patch.
+	raceFalse := false
+	covTrue := true
+	items, err := IngestVMOutputs(ctx, st, IngestVMOptions{
+		OutDir:    outDir,
+		ReposRoot: reposRoot,
+		Verify: VerifySpec{
+			Race:            &raceFalse,
+			RunVet:          true,
+			RunCIScript:     false,
+			CollectCoverage: &covTrue,
+		},
+		GoProxyOff: true,
+	})
+	if err != nil {
+		t.Fatalf("IngestVMOutputs: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d ingested items, want 1", len(items))
+	}
+	if items[0].Status != "verified" || !items[0].BriefRemoved {
+		t.Fatalf("unexpected ingest item: %+v", items[0])
+	}
+	if _, err := os.Stat(packed.BriefPath); !os.IsNotExist(err) {
+		t.Fatalf("expected brief %s to be removed after verification", packed.BriefPath)
+	}
+
+	// Verify unified run + task_results + VM lesson were stored in SQLite.
+	runRec, err := st.GetRun(ctx, "gemvm-"+packed.Dispatch.DispatchID)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if runRec.Kind != "gemvm" || runRec.MeanScorePct == nil || *runRec.MeanScorePct != 100.0 {
+		t.Fatalf("unexpected runRec: %+v", runRec)
+	}
+
+	// Re-running ingest must deduplicate (Skipped == true).
+	items2, err := IngestVMOutputs(ctx, st, IngestVMOptions{
+		OutDir:    outDir,
+		ReposRoot: reposRoot,
+	})
+	if err != nil {
+		t.Fatalf("IngestVMOutputs 2: %v", err)
+	}
+	if len(items2) != 1 || !items2[0].Skipped {
+		t.Fatalf("expected deduplicated skip on second ingest, got %+v", items2)
+	}
+}
+
+func TestVMResultReportPlainStringLessonsAndBriefRFC3339(t *testing.T) {
+	t.Parallel()
+
+	raw := `{
+  "brief_id": "vm-b5-demo",
+  "ci_passed": true,
+  "test_passed": 12,
+  "test_total": 12,
+  "coverage_pct": 88.3,
+  "lessons": [
+    "errorlint requires %w for wrapped error arguments.",
+    {"cue": "Windows rename", "lesson": "Close open file handles before os.Rename.", "evidence": "3-OS CI"}
+  ]
+}`
+	var rep VMResultReport
+	if err := json.Unmarshal([]byte(raw), &rep); err != nil {
+		t.Fatalf("unmarshal VMResultReport with mixed lessons: %v", err)
+	}
+	if rep.BriefID != "vm-b5-demo" || len(rep.Lessons) != 2 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if rep.Lessons[0].Lesson != "errorlint requires %w for wrapped error arguments." || rep.Lessons[0].Cue != "" {
+		t.Fatalf("plain string lesson mismatch: %+v", rep.Lessons[0])
+	}
+	if rep.Lessons[1].Cue != "Windows rename" || rep.Lessons[1].Evidence != "3-OS CI" {
+		t.Fatalf("structured lesson mismatch: %+v", rep.Lessons[1])
+	}
+
+	brief := renderVMBriefMarkdown("vm-20261225-001", "cine-fx", "general", "feat/demo", "d413af3b97be210576f4c81ceb5af2566e7052e1", "feat: demo", true, "Do work", nil, "")
+	if !strings.Contains(brief, `"created_at_utc"`) || !strings.Contains(brief, "RFC3339") {
+		t.Fatalf("expected brief template to pin RFC3339 created_at_utc, got:\n%s", brief)
+	}
+}
+
+func TestLandVMOutputsEndToEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	reposRoot := filepath.Join(tmp, "repos")
+	repoDir := filepath.Join(reposRoot, "demo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) string {
+		t.Helper()
+		res, err := procx.Run(ctx, procx.Spec{Bin: "git", Args: args, Dir: repoDir})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("git %v failed: err=%v out=%s errOut=%s", args, err, res.Stdout, res.Stderr)
+		}
+		return strings.TrimSpace(res.Stdout)
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+	_ = os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/demo\n\ngo 1.22\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "calc.go"), []byte("package demo\n\nfunc Inc(n int) int { return n }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "calc_test.go"), []byte("package demo\n\nimport \"testing\"\n\nfunc TestInc(t *testing.T) { if Inc(2) != 3 { t.Fatal(\"want 3\") } }\n"), 0o644)
+	runGit("add", ".")
+	runGit("commit", "-m", "initial")
+	baseSHA := runGit("rev-parse", "HEAD")
+
+	st, err := store.Open(filepath.Join(tmp, "charness.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	inDir := filepath.Join(tmp, "in")
+	outDir := filepath.Join(tmp, "out")
+	_ = os.MkdirAll(outDir, 0o755)
+	packed, err := PackVMDispatch(ctx, st, PackVMOptions{
+		DispatchID: "vm-land-001",
+		Repo:       "demo",
+		Domain:     "math",
+		Branch:     "feat/fix-inc",
+		ReposRoot:  reposRoot,
+		InDir:      inDir,
+		Prompt:     "Fix Inc.",
+	})
+	if err != nil {
+		t.Fatalf("PackVMDispatch: %v", err)
+	}
+
+	runGit("checkout", "-b", "feat/fix-inc")
+	_ = os.WriteFile(filepath.Join(repoDir, "calc.go"), []byte("package demo\n\nfunc Inc(n int) int { return n + 1 }\n"), 0o644)
+	runGit("add", "calc.go")
+	runGit("commit", "-m", "fix Inc")
+	patchOut := runGit("format-patch", "--binary", "--stdout", baseSHA+"..HEAD")
+	runGit("checkout", "main")
+
+	stem := fmt.Sprintf("demo__20261225-170000Z__%s__feat-fix-inc", baseSHA[:7])
+	_ = os.WriteFile(filepath.Join(outDir, stem+".patch"), []byte(patchOut), 0o644)
+	_ = os.WriteFile(filepath.Join(outDir, stem+".meta.json"), []byte(`{"version":1,"repo":"demo","branch":"feat/fix-inc","dispatch_id":"vm-land-001","ci_passed":true}`), 0o644)
+	resPath := filepath.Join(outDir, stem+".result.json")
+	_ = os.WriteFile(resPath, []byte(`{"dispatch_id":"vm-land-001","ci_passed":true,"lessons":["Always increment by 1."]}`), 0o644)
+
+	fakeGemApply := filepath.Join(tmp, "gem-apply")
+	stub := "#!/bin/sh\nprintf 'STUB_GEM_APPLY %s\\n' \"$*\"\n"
+	if err := os.WriteFile(fakeGemApply, []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	raceFalse := false
+	covTrue := true
+	landed, err := LandVMOutputs(ctx, st, LandVMOptions{
+		Ingest: IngestVMOptions{
+			OutDir:    outDir,
+			ReposRoot: reposRoot,
+			Verify: VerifySpec{
+				Race:            &raceFalse,
+				RunVet:          true,
+				RunCIScript:     false,
+				CollectCoverage: &covTrue,
+			},
+			GoProxyOff: true,
+		},
+		GemApply: GemApplyOptions{
+			Bin:   fakeGemApply,
+			Merge: true,
+			Pack:  true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("LandVMOutputs: %v", err)
+	}
+	if landed.LandedCount != 1 || landed.ResultsCleaned != 1 {
+		t.Fatalf("unexpected LandVMResult: %+v", landed)
+	}
+	if !strings.Contains(landed.GemApplyOutput, "--merge") || !strings.Contains(landed.GemApplyOutput, "--pack") {
+		t.Fatalf("expected --merge and --pack in gem-apply args, got %q", landed.GemApplyOutput)
+	}
+	if _, err := os.Stat(resPath); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be cleaned up after landing", resPath)
+	}
+	if _, err := os.Stat(packed.BriefPath); !os.IsNotExist(err) {
+		t.Fatalf("expected brief %s to be removed after landing", packed.BriefPath)
+	}
+	disp, err := st.GetDispatch(ctx, "vm-land-001")
+	if err != nil || disp.Status != "integrated" {
+		t.Fatalf("expected dispatch status=integrated, got %+v err=%v", disp, err)
+	}
+	lessons, err := st.SearchLessons(ctx, store.LessonSearchOptions{Domain: "math", Query: "increment"})
+	if err != nil || len(lessons) != 1 {
+		t.Fatalf("expected plain-string lesson indexed in FTS5, got %+v err=%v", lessons, err)
+	}
+}

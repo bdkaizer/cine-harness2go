@@ -13,9 +13,11 @@ import (
 
 	"github.com/bdkaizer/cine-harness2go/internal/config"
 	"github.com/bdkaizer/cine-harness2go/internal/core/eval"
+	"github.com/bdkaizer/cine-harness2go/internal/core/migrate"
 	"github.com/bdkaizer/cine-harness2go/internal/core/promote"
 	"github.com/bdkaizer/cine-harness2go/internal/core/proposer"
 	"github.com/bdkaizer/cine-harness2go/internal/core/spec"
+	"github.com/bdkaizer/cine-harness2go/internal/core/store"
 	"github.com/bdkaizer/cine-harness2go/internal/quota"
 	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
@@ -153,6 +155,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}
+		syncPromotionToStore(ctx, *cfgPath, prop, "")
 		if *asJSON {
 			enc, _ := json.MarshalIndent(prop, "", "  ")
 			_, _ = fmt.Fprintln(stdout, string(enc))
@@ -242,6 +245,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}
+		syncPromotionToStore(ctx, *cfgPath, prop, "apply")
 		_, _ = fmt.Fprintf(stdout, "Applied %s to %s (%d file(s), always-on=%d B)\nBackup: %s\n",
 			prop.ID, prop.TargetHarness, len(prop.Diffs), prop.Validation.AlwaysOnBytesAfter, prop.BackupHarnessDir)
 		return 0
@@ -271,6 +275,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}
+		syncPromotionToStore(ctx, *cfgPath, prop, "rollback")
 		_, _ = fmt.Fprintf(stdout, "Rolled back %s: restored %s from %s\n", prop.ID, prop.TargetHarness, prop.BackupHarnessDir)
 		return 0
 
@@ -408,4 +413,42 @@ func matchJudgedForLibrary(runsDir string, lb eval.LibrarySummary) string {
 		}
 	}
 	return ""
+}
+
+func syncPromotionToStore(ctx context.Context, cfgPath string, prop promote.Proposal, ledgerAction string) {
+	st, projCfg, baseDir, err := openCLIStore(cfgPath, "", "")
+	if err != nil {
+		return
+	}
+	defer func() { _ = st.Close() }()
+	_ = migrate.UpsertPromotion(ctx, st, prop)
+	if ledgerAction != "" {
+		changed := make([]string, 0, len(prop.Diffs))
+		for _, d := range prop.Diffs {
+			changed = append(changed, d.Path)
+		}
+		alwaysOn := prop.Validation.AlwaysOnBytesAfter
+		if ledgerAction == "rollback" {
+			alwaysOn = prop.Validation.AlwaysOnBytesBefore
+		}
+		_ = st.UpsertPromotionLedger(ctx, store.PromotionLedgerRecord{
+			Timestamp:     prop.UpdatedAt,
+			Action:        ledgerAction,
+			ProposalID:    prop.ID,
+			TargetHarness: prop.TargetHarness,
+			Mode:          prop.Mode,
+			LessonIDs:     prop.LessonIDs,
+			ChangedFiles:  changed,
+			AlwaysOnBytes: alwaysOn,
+		})
+		if ledgerAction == "apply" {
+			for _, lid := range prop.LessonIDs {
+				_ = st.MarkLessonPromoted(ctx, lid, prop.ID)
+			}
+		}
+		rt := projCfg.ToRuntime(baseDir)
+		if rt.DBBackupDir != "" {
+			_, _ = st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep)
+		}
+	}
 }

@@ -1,0 +1,61 @@
+{
+  "name": "cine-greenfield-v5",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "fx13-freed-ingest",
+      "domain": "tracking-ingest",
+      "bundle": "bundles/cine-fx-v5-base.bundle",
+      "prompt_file": "prompts/fx13-freed-ingest.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "fx14-usd-ascii-exporter",
+      "domain": "scene-interchange",
+      "bundle": "bundles/cine-fx-v5-base.bundle",
+      "prompt_file": "prompts/fx14-usd-ascii-exporter.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-cue-sequencer",
+      "domain": "show-automation",
+      "bundle": "bundles/staged-v5-base.bundle",
+      "prompt_file": "prompts/staged-cue-sequencer.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "go_test_packages": [
+          "./internal/sequencer/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    },
+    {
+      "id": "staged-take-journal",
+      "domain": "take-persistence",
+      "bundle": "bundles/staged-v5-base.bundle",
+      "prompt_file": "prompts/staged-take-journal.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "go_test_packages": [
+          "./internal/journal/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": true
+      }
+    }
+  ]
+}

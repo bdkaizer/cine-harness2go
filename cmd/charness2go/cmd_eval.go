@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,7 +37,7 @@ func (m *multiStringFlag) Set(val string) error {
 	return nil
 }
 
-func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
+func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, "Usage: charness2go eval <inspect|compare|lessons|diagnose|list> [flags]")
 		return 0
@@ -49,6 +50,7 @@ func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int 
 		fs := flag.NewFlagSet("charness2go eval list", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
+		dbFlag := fs.String("db", "", "SQLite database path override")
 		runsDir := fs.String("runs-dir", "", "Override runs directory")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		if err := fs.Parse(rest); err != nil {
@@ -66,11 +68,30 @@ func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int 
 		if strings.TrimSpace(*runsDir) != "" {
 			rd = *runsDir
 		}
-		items, err := eval.DiscoverRuns(rd)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-			return 1
+		byID := make(map[string]eval.RunSummaryItem)
+		if diskItems, dErr := eval.DiscoverRuns(rd); dErr == nil {
+			for _, it := range diskItems {
+				byID[it.ID] = it
+			}
 		}
+		if st, _, _, sErr := openCLIStore(*cfgPath, *dbFlag, *runsDir); sErr == nil {
+			if dbItems, qErr := eval.DiscoverRunsFromStore(ctx, st); qErr == nil {
+				for _, it := range dbItems {
+					byID[it.ID] = it
+				}
+			}
+			_ = st.Close()
+		}
+		items := make([]eval.RunSummaryItem, 0, len(byID))
+		for _, it := range byID {
+			items = append(items, it)
+		}
+		slices.SortFunc(items, func(a, b eval.RunSummaryItem) int {
+			if c := cmp.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.ID, b.ID)
+		})
 		if *asJSON {
 			enc, _ := json.MarshalIndent(items, "", "  ")
 			_, _ = fmt.Fprintln(stdout, string(enc))
@@ -85,7 +106,9 @@ func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int 
 	case "inspect":
 		fs := flag.NewFlagSet("charness2go eval inspect", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		runPath := fs.String("run", "", "Path to run namespace (runs/adapt/<ns>) or work batch (runs/work-*)")
+		cfgPath := fs.String("config", "", "Path to charness.json")
+		dbFlag := fs.String("db", "", "SQLite database path override")
+		runPath := fs.String("run", "", "Path to run namespace, work batch, or SQLite run_id")
 		label := fs.String("label", "", "Optional display label")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		if err := fs.Parse(rest); err != nil {
@@ -95,10 +118,10 @@ func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int 
 			return 2
 		}
 		if strings.TrimSpace(*runPath) == "" {
-			_, _ = fmt.Fprintln(stderr, "error: --run <dir> is required")
+			_, _ = fmt.Fprintln(stderr, "error: --run <dir|run-id> is required")
 			return 2
 		}
-		snap, err := eval.LoadRunSnapshot(*runPath, *label)
+		snap, err := loadRunSnapshotDiskOrStore(ctx, *cfgPath, *dbFlag, *runPath, *label)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
@@ -116,9 +139,10 @@ func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int 
 		fs := flag.NewFlagSet("charness2go eval compare", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
+		dbFlag := fs.String("db", "", "SQLite database path override")
 		var runPaths multiStringFlag
 		var labels multiStringFlag
-		fs.Var(&runPaths, "run", "Run directory path (repeatable or comma-separated)")
+		fs.Var(&runPaths, "run", "Run directory path or SQLite run_id (repeatable or comma-separated)")
 		fs.Var(&labels, "label", "Optional labels corresponding to --run entries")
 		outDir := fs.String("out-dir", "", "Directory to persist eval_report.{json,md} (defaults to config eval.output_dir)")
 		noSave := fs.Bool("no-save", false, "Print Markdown without writing eval_report files")
@@ -130,7 +154,7 @@ func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int 
 			return 2
 		}
 		if len(runPaths) < 2 {
-			_, _ = fmt.Fprintln(stderr, "error: provide at least two --run <dir> arguments to compare")
+			_, _ = fmt.Fprintln(stderr, "error: provide at least two --run <dir|run-id> arguments to compare")
 			return 2
 		}
 		projCfg, baseDir, _, err := loadCLIProjectConfig(*cfgPath)
@@ -144,7 +168,7 @@ func runEvalCmd(_ context.Context, args []string, stdout, stderr io.Writer) int 
 			if i < len(labels) {
 				lbl = labels[i]
 			}
-			snap, lErr := eval.LoadRunSnapshot(rp, lbl)
+			snap, lErr := loadRunSnapshotDiskOrStore(ctx, *cfgPath, *dbFlag, rp, lbl)
 			if lErr != nil {
 				_, _ = fmt.Fprintf(stderr, "error: load %s: %v\n", rp, lErr)
 				return 1
@@ -464,4 +488,18 @@ func judgeWorkBatchDir(
 		return 0
 	}
 	return 2
+}
+
+func loadRunSnapshotDiskOrStore(ctx context.Context, cfgPath, dbFlag, runArg, label string) (eval.RunSnapshot, error) {
+	if stInfo, err := os.Stat(runArg); err == nil && stInfo.IsDir() {
+		return eval.LoadRunSnapshot(runArg, label)
+	}
+	st, _, _, err := openCLIStore(cfgPath, dbFlag, "")
+	if err == nil {
+		defer func() { _ = st.Close() }()
+		if snap, sErr := eval.LoadRunSnapshotFromStore(ctx, st, runArg, label); sErr == nil {
+			return snap, nil
+		}
+	}
+	return eval.LoadRunSnapshot(runArg, label)
 }

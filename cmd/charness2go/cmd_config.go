@@ -27,7 +27,23 @@ func loadCLIProjectConfig(configPath string) (config.ProjectConfig, string, stri
 	if err != nil {
 		cwd = "."
 	}
-	return config.LoadEffectiveConfig(cwd, configPath)
+	target := strings.TrimSpace(configPath)
+	cfg, baseDir, loadedPath, err := config.LoadEffectiveConfig(cwd, target)
+	if err != nil || loadedPath != "" || target != "" || config.Env("CHARNESS_CONFIG", "") != "" {
+		return cfg, baseDir, loadedPath, err
+	}
+	// Fallback: when neither ./charness.json nor ~/cine/.config/charness.json exists,
+	// auto-discover charness.json beside the resolved charness2go binary.
+	if exe, eErr := os.Executable(); eErr == nil && exe != "" {
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
+			exe = resolved
+		}
+		cand := filepath.Join(filepath.Dir(exe), config.DefaultConfigFileName)
+		if st, sErr := os.Stat(cand); sErr == nil && st.Mode().IsRegular() {
+			return config.LoadEffectiveConfig(cwd, cand)
+		}
+	}
+	return cfg, baseDir, loadedPath, nil
 }
 
 // applyCellConfig overlays loaded ProjectConfig and optional named SuiteConfig
@@ -51,6 +67,9 @@ func applyCellConfig(
 	}
 	if !visited["spannercg"] {
 		cf.spannerCG = rt.SpannerCGEnabled
+	}
+	if !visited["gopls"] {
+		cf.gopls = rt.GoplsEnabled
 	}
 	if !visited["proposer-model"] && rt.ProposerModel != "" {
 		cf.proposerModel = rt.ProposerModel
@@ -84,13 +103,16 @@ func applyCellConfig(
 		if !visited["spannercg"] && sc.SpannerCG != nil {
 			cf.spannerCG = *sc.SpannerCG
 		}
+		if !visited["gopls"] && sc.Gopls != nil {
+			cf.gopls = *sc.Gopls
+		}
 	}
 	return rt, suite, nil
 }
 
 func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: charness2go config <init|validate|show|schema> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: charness2go config <init|install|validate|show|schema> [flags]")
 		return 0
 	}
 	sub := args[0]
@@ -124,10 +146,86 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintf(stdout, "Wrote starter config: %s (%d suite(s) discovered)\n", absOut, len(cfg.Suites))
 		return 0
 
+	case "install":
+		fs := flag.NewFlagSet("charness2go config install", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		srcPath := fs.String("src", "", "Source charness.json (defaults to ./charness.json or binary-dir charness.json)")
+		destPath := fs.String("dest", config.DefaultCentralConfigPath(), "Destination central config path (default ~/cine/.config/charness.json)")
+		copyMode := fs.Bool("copy", false, "Copy file with runtime.project_root pinned instead of creating a symlink")
+		withBin := fs.Bool("with-bin", false, "Also install symlink <bin-dir>/charness2go -> current charness2go binary")
+		binDir := fs.String("bin-dir", "", "Target directory for --with-bin (default ~/cine/.bin)")
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 2
+		}
+		src := strings.TrimSpace(*srcPath)
+		if src == "" {
+			if st, sErr := os.Stat(config.DefaultConfigFileName); sErr == nil && st.Mode().IsRegular() {
+				src = config.DefaultConfigFileName
+			} else if exe, eErr := os.Executable(); eErr == nil && exe != "" {
+				if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
+					exe = resolved
+				}
+				cand := filepath.Join(filepath.Dir(exe), config.DefaultConfigFileName)
+				if st, sErr := os.Stat(cand); sErr == nil && st.Mode().IsRegular() {
+					src = cand
+				}
+			}
+		}
+		if src == "" {
+			_, _ = fmt.Fprintln(stderr, "error: no source charness.json found (pass --src <path>)")
+			return 1
+		}
+		res, err := config.InstallConfigFile(src, *destPath, *copyMode)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		_, _ = fmt.Fprintf(stdout, "Installed config (%s): %s -> %s (suites=%d, base=%s)\n",
+			res.Mode, res.DestPath, res.SrcPath, res.SuitesCount, res.BaseDir)
+		if *withBin {
+			targetBinDir := strings.TrimSpace(*binDir)
+			if targetBinDir == "" {
+				targetBinDir = config.ResolveHomeOrConfigPath("", "~/cine/.bin")
+			} else {
+				targetBinDir = config.ResolveHomeOrConfigPath("", targetBinDir)
+			}
+			exe, eErr := os.Executable()
+			if eErr != nil || exe == "" {
+				_, _ = fmt.Fprintf(stderr, "error: resolve executable: %v\n", eErr)
+				return 1
+			}
+			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+				exe = resolved
+			}
+			if mkErr := os.MkdirAll(targetBinDir, 0o755); mkErr != nil {
+				_, _ = fmt.Fprintf(stderr, "error: create %s: %v\n", targetBinDir, mkErr)
+				return 1
+			}
+			binLink := filepath.Join(targetBinDir, "charness2go")
+			if binLink != exe {
+				tmpLink := fmt.Sprintf("%s.tmp.%d", binLink, os.Getpid())
+				_ = os.Remove(tmpLink)
+				if sErr := os.Symlink(exe, tmpLink); sErr != nil {
+					_, _ = fmt.Fprintf(stderr, "error: symlink %s: %v\n", binLink, sErr)
+					return 1
+				}
+				if rErr := os.Rename(tmpLink, binLink); rErr != nil {
+					_ = os.Remove(tmpLink)
+					_, _ = fmt.Fprintf(stderr, "error: install binary symlink %s: %v\n", binLink, rErr)
+					return 1
+				}
+			}
+			_, _ = fmt.Fprintf(stdout, "Installed binary symlink: %s -> %s\n", binLink, exe)
+		}
+		return 0
+
 	case "validate":
 		fs := flag.NewFlagSet("charness2go config validate", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		cfgPath := fs.String("config", "", "Path to charness.json (defaults to ./charness.json)")
+		cfgPath := fs.String("config", "", "Path to charness.json (auto-discovers ./charness.json or ~/cine/.config/charness.json)")
 		if err := fs.Parse(rest); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return 0
@@ -135,16 +233,27 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 			return 2
 		}
 		target := strings.TrimSpace(*cfgPath)
-		if target == "" {
-			target = config.DefaultConfigFileName
+		if target != "" {
+			cfg, baseDir, err := config.LoadProjectConfig(target)
+			if err != nil {
+				_, _ = fmt.Fprintf(stderr, "INVALID: %v\n", err)
+				return 1
+			}
+			_, _ = fmt.Fprintf(stdout, "VALID: %s (schema_version=%d, suites=%d, base=%s)\n",
+				target, cfg.SchemaVersion, len(cfg.Suites), baseDir)
+			return 0
 		}
-		cfg, baseDir, err := config.LoadProjectConfig(target)
+		cfg, baseDir, loaded, err := loadCLIProjectConfig("")
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "INVALID: %v\n", err)
 			return 1
 		}
+		if loaded == "" {
+			_, _ = fmt.Fprintf(stderr, "INVALID: no charness.json found (checked ./charness.json and %s)\n", config.DefaultCentralConfigPath())
+			return 1
+		}
 		_, _ = fmt.Fprintf(stdout, "VALID: %s (schema_version=%d, suites=%d, base=%s)\n",
-			target, cfg.SchemaVersion, len(cfg.Suites), baseDir)
+			loaded, cfg.SchemaVersion, len(cfg.Suites), baseDir)
 		return 0
 
 	case "show":
@@ -186,7 +295,7 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go config: unknown action %q (expected init|validate|show|schema)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "charness2go config: unknown action %q (expected init|install|validate|show|schema)\n", sub)
 		return 2
 	}
 }

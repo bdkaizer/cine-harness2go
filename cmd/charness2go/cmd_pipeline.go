@@ -58,7 +58,7 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	suiteName := fs.String("suite", "", "Suite name from charness.json (required)")
-	stagesCSV := fs.String("stages", "check,run,judge,eval,promote", "Comma-separated stages: check,run,work,judge,eval,diagnose,promote,promote-curate,integrate,verify-fast,pack-workspace")
+	stagesCSV := fs.String("stages", "check,run,judge,eval,promote", "Comma-separated stages: check,run,work,judge,eval,diagnose,promote,promote-curate,integrate,verify-fast,pack-workspace,install")
 	onlyTasks := fs.String("only-tasks", "", "Optional comma-separated task IDs restricting run stage (for targeted fix reruns)")
 	baselineRun := fs.String("baseline", "", "Optional baseline run/work directory for eval compare")
 	workDirFlag := fs.String("work-dir", "", "Optional explicit work directory for work/integrate stages")
@@ -467,6 +467,18 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 				step.Summary = "gem-pack synced cine-workspace.tar.gz + cine-scip.tar.xz"
 			default:
 				step.Summary = "gem-pack synced cine-workspace.tar.gz"
+			}
+
+		case "install":
+			iArgs := []string{"install"}
+			if loadedPath != "" {
+				iArgs = append(iArgs, "--src", loadedPath)
+			}
+			if code := runConfigCmd(ctx, iArgs, stdout, stderr); code != 0 {
+				stageErr = fmt.Errorf("config install exited with code %d", code)
+			} else {
+				rec.Artifacts["installed_config"] = config.DefaultCentralConfigPath()
+				step.Summary = "installed charness.json to " + config.DefaultCentralConfigPath()
 			}
 
 		case "verify-fast":

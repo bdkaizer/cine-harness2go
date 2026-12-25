@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,11 +19,11 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/tree"
 )
 
-func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	cfg, baseDir := s.currentConfig()
 	rt := cfg.ToRuntime(baseDir)
 
-	runs, _ := eval.DiscoverRuns(rt.RunsDir)
+	runs := s.listMergedRuns(r)
 	libs, _ := eval.DiscoverLibraries(rt.RunsDir)
 	evalOut := config.ResolveConfigPath(baseDir, cfg.Eval.OutputDir)
 	if evalOut == "" {
@@ -37,19 +38,29 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 			activeJobs++
 		}
 	}
+	vmDispatchCount := 0
+	dbPath := ""
+	if s.db != nil {
+		dbPath = s.db.Path()
+		if st, err := s.db.Stats(r.Context()); err == nil {
+			vmDispatchCount = st.VMDispatches
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"config_path":    s.configPath,
-		"base_dir":       baseDir,
-		"runs_dir":       rt.RunsDir,
-		"models":         cfg.Runtime.Models,
-		"suite_count":    len(cfg.Suites),
-		"run_count":      len(runs),
-		"eval_count":     len(evals),
-		"library_count":  len(libs),
-		"proposal_count": len(props),
-		"active_jobs":    activeJobs,
-		"target_harness": config.ResolveConfigPath(baseDir, cfg.Promote.TargetHarness),
+		"config_path":       s.configPath,
+		"base_dir":          baseDir,
+		"runs_dir":          rt.RunsDir,
+		"db_path":           dbPath,
+		"models":            cfg.Runtime.Models,
+		"suite_count":       len(cfg.Suites),
+		"run_count":         len(runs),
+		"vm_dispatch_count": vmDispatchCount,
+		"eval_count":        len(evals),
+		"library_count":     len(libs),
+		"proposal_count":    len(props),
+		"active_jobs":       activeJobs,
+		"target_harness":    config.ResolveConfigPath(baseDir, cfg.Promote.TargetHarness),
 	})
 }
 
@@ -176,14 +187,64 @@ func (s *Server) handleGetSuite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) handleListRuns(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) listMergedRuns(r *http.Request) []eval.RunSummaryItem {
 	cfg, baseDir := s.currentConfig()
-	runs, err := eval.DiscoverRuns(cfg.ToRuntime(baseDir).RunsDir)
+	byID := make(map[string]eval.RunSummaryItem)
+	if diskRuns, err := eval.DiscoverRuns(cfg.ToRuntime(baseDir).RunsDir); err == nil {
+		for _, it := range diskRuns {
+			byID[it.ID] = it
+		}
+	}
+	if s.db != nil {
+		if dbRuns, err := eval.DiscoverRunsFromStore(r.Context(), s.db); err == nil {
+			for _, it := range dbRuns {
+				byID[it.ID] = it
+			}
+		}
+	}
+	out := make([]eval.RunSummaryItem, 0, len(byID))
+	for _, it := range byID {
+		out = append(out, it)
+	}
+	slices.SortFunc(out, func(a, b eval.RunSummaryItem) int {
+		if c := cmp.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"runs": s.listMergedRuns(r)})
+}
+
+func (s *Server) handleDBStatus(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeError(w, http.StatusServiceUnavailable, "sqlite store not initialized")
+		return
+	}
+	stats, err := s.db.Stats(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+	writeJSON(w, http.StatusOK, stats)
+}
+
+func (s *Server) handleListVMDispatches(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"dispatches": []any{}})
+		return
+	}
+	status := r.URL.Query().Get("status")
+	repo := r.URL.Query().Get("repo")
+	list, err := s.db.ListDispatches(r.Context(), status, repo, 200)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dispatches": list})
 }
 
 func (s *Server) resolveRunDir(kind, id string) (string, error) {
@@ -204,13 +265,30 @@ func (s *Server) resolveRunDir(kind, id string) (string, error) {
 }
 
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
-	dir, err := s.resolveRunDir(r.PathValue("kind"), r.PathValue("id"))
+	kind := r.PathValue("kind")
+	id := r.PathValue("id")
+	if kind == "gemvm" && s.db != nil {
+		snap, err := eval.LoadRunSnapshotFromStore(r.Context(), s.db, id, "")
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
+		return
+	}
+	dir, err := s.resolveRunDir(kind, id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	snap, err := eval.LoadRunSnapshot(dir, "")
 	if err != nil {
+		if s.db != nil {
+			if dbSnap, dErr := eval.LoadRunSnapshotFromStore(r.Context(), s.db, id, ""); dErr == nil {
+				writeJSON(w, http.StatusOK, dbSnap)
+				return
+			}
+		}
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -237,7 +315,29 @@ func (s *Server) handleDiagnoseRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetTaskPatch(w http.ResponseWriter, r *http.Request) {
-	dir, err := s.resolveRunDir(r.PathValue("kind"), r.PathValue("id"))
+	kind := r.PathValue("kind")
+	id := r.PathValue("id")
+	taskID := r.PathValue("taskID")
+	if kind == "gemvm" && s.db != nil {
+		rows, err := s.db.ListTaskResults(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		for _, tr := range rows {
+			if tr.TaskID == taskID {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"task_id":    taskID,
+					"patch_path": tr.PatchPath,
+					"patch":      tr.PatchText,
+				})
+				return
+			}
+		}
+		writeError(w, http.StatusNotFound, "unknown task "+taskID)
+		return
+	}
+	dir, err := s.resolveRunDir(kind, id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -247,7 +347,6 @@ func (s *Server) handleGetTaskPatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	taskID := r.PathValue("taskID")
 	tm, ok := snap.Tasks[taskID]
 	if !ok {
 		writeError(w, http.StatusNotFound, "unknown task "+taskID)

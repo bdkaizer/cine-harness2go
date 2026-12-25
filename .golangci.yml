@@ -21,6 +21,7 @@ linters:
           allow:
             - $gostd
             - golang.org/x/sync
+            - modernc.org/sqlite
             - github.com/bdkaizer/cine-harness2go
     revive:
       rules:

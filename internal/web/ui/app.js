@@ -16,6 +16,8 @@
     pruneDeleteFiles: new Set(),
     currentJobID: null,
     eventSource: null,
+    lastPackedBrief: null,
+    vmDispatches: [],
   };
   const ALWAYS_ON_FILES = new Set(["system.md", "guardrails.md", "memory.md", "tool_guidance.md"]);
 
@@ -73,9 +75,9 @@
   }
 
   function statusPill(status) {
-    const cls = status === "ok" || status === "applied" ? "pill-ok"
-      : status === "running" || status === "staged" ? "pill-info"
-      : status === "rolled_back" ? "pill-warn"
+    const cls = status === "ok" || status === "applied" || status === "verified" || status === "integrated" ? "pill-ok"
+      : status === "running" || status === "staged" || status === "packed" || status === "ingested" ? "pill-info"
+      : status === "rolled_back" || status === "superseded" ? "pill-warn"
       : "pill-err";
     return `<span class="pill ${cls}">${esc(status)}</span>`;
   }
@@ -87,6 +89,7 @@
     eval: ["Runs & Eval Compare", "Compare sweeps and work batches across score, CI, coverage, LOC, and timing"],
     promote: ["Lessons & Promote", "Review EXPERIENCE.md lessons, stage diffs, validate Always-On budget, apply or rollback"],
     harnesses: ["Harnesses", "Inspect, edit, and validate base harnesses (skills, subagents, Go scripts, hooks)"],
+    gemvm: ["Gemini VM & SQLite DB", "Pack VM briefs for `connect`, ingest/verify `out/` patches, query FTS5 lessons, and manage Drive backups"],
   };
 
   function switchView(view) {
@@ -112,6 +115,7 @@
     const kpis = [
       ["Suites", ov.suite_count],
       ["Runs & Work", ov.run_count],
+      ["VM Dispatches", ov.vm_dispatch_count ?? 0],
       ["Saved Evals", ov.eval_count],
       ["Libraries", ov.library_count],
       ["Promotions", ov.proposal_count],
@@ -1070,6 +1074,282 @@
     }
   });
 
+  // 6. Gemini VM & SQLite DB
+  async function loadGemVMAndDB() {
+    await Promise.all([
+      loadDBStatus(),
+      loadGemVMRepos(),
+      loadGemVMDispatches(),
+      searchDBLessons(),
+    ]);
+  }
+
+  async function loadDBStatus() {
+    try {
+      const st = await api("/api/db/status");
+      const kb = (st.file_bytes / 1024).toFixed(1);
+      const walKB = (st.wal_bytes / 1024).toFixed(1);
+      $("db-path-meta").textContent = `${st.path} · schema v${st.schema_version} · ${kb} KB (+ ${walKB} KB WAL)${st.last_backfill_at ? " · last backfill " + st.last_backfill_at : ""}`;
+      const kpis = [
+        ["Runs", st.runs],
+        ["Tasks", st.task_results],
+        ["Lessons (FTS5)", st.lessons],
+        ["VM Dispatches", st.vm_dispatches],
+        ["Promotions", st.promotions],
+        ["Web Jobs", st.web_jobs],
+      ];
+      $("db-status-kpis").innerHTML = kpis.map(([k, v]) => `
+        <div class="kpi-card">
+          <div class="kpi-label">${esc(k)}</div>
+          <div class="kpi-val">${esc(v)}</div>
+        </div>`).join("");
+    } catch (err) {
+      $("db-path-meta").textContent = "DB unavailable: " + err.message;
+    }
+  }
+
+  async function loadGemVMRepos() {
+    try {
+      const data = await api("/api/gemvm/repos");
+      const repos = data.repos || [];
+      const sel = $("gemvm-repo");
+      const prev = sel.value;
+      if (repos.length) {
+        $("gemvm-ws-meta").textContent = `${data.workspace_tar} · ${repos.length} repos · packed ${data.generated_utc || ""}`;
+        sel.innerHTML = repos.map((r) => {
+          const sha = (r.head_sha || "").slice(0, 7);
+          return `<option value="${esc(r.name)}">${esc(r.name)} (${esc(sha)})</option>`;
+        }).join("");
+        if (prev && repos.some((r) => r.name === prev)) sel.value = prev;
+      } else {
+        $("gemvm-ws-meta").textContent = data.error ? `Manifest warning: ${data.error}` : "No cine-workspace.tar.gz repos discovered";
+        const fallback = ["cine-fx", "cine-domain", "cine-tools", "cine-dock", "cine-harness2go", "staged", "staged-tools"];
+        sel.innerHTML = fallback.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+      }
+    } catch (err) {
+      $("gemvm-ws-meta").textContent = "Manifest check failed: " + err.message;
+    }
+  }
+
+  async function loadGemVMDispatches() {
+    const status = $("gemvm-status-filter")?.value || "";
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    const data = await api(`/api/gemvm/dispatches${qs}`);
+    state.vmDispatches = data.dispatches || [];
+    const tbody = $("gemvm-dispatches-tbody");
+    if (!state.vmDispatches.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="muted small">No Gemini VM dispatches yet. Pack a brief above or click "Ingest out/ &amp; Verify".</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = state.vmDispatches.map((d) => {
+      const sha = (d.base_sha || "").slice(0, 7) || "—";
+      const staleBadge = d.stale_base ? ` <span class="pill pill-warn">STALE</span>` : "";
+      const canIntegrate = d.status === "verified";
+      return `
+        <tr>
+          <td class="mono">${esc(d.dispatch_id)}</td>
+          <td>${statusPill(d.status)}${staleBadge}</td>
+          <td class="mono">${esc(d.repo)}</td>
+          <td class="mono">${esc(d.branch)}</td>
+          <td class="mono">${esc(sha)}</td>
+          <td class="muted small">${esc((d.updated_at || "").replace("T", " ").replace("Z", ""))}</td>
+          <td>
+            <div class="btn-row" style="margin:0">
+              <button class="btn btn-ghost btn-sm" data-vm-inspect="${esc(d.dispatch_id)}">Inspect</button>
+              ${canIntegrate ? `<button class="btn btn-primary btn-sm" data-vm-integrate="${esc(d.dispatch_id)}">Integrate</button>` : ""}
+            </div>
+          </td>
+        </tr>`;
+    }).join("");
+
+    tbody.querySelectorAll("[data-vm-inspect]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const det = await api(`/api/gemvm/dispatches/${encodeURIComponent(btn.dataset.vmInspect)}`);
+          const d = det.dispatch || {};
+          const parts = [
+            `Dispatch: ${d.dispatch_id}  [${d.status}]${d.stale_base ? " [STALE BASE]" : ""}`,
+            `Repo:     ${d.repo} @ ${d.base_sha} -> ${d.branch}`,
+            `Domain:   ${d.domain}`,
+            d.in_brief_path ? `Brief:    ${d.in_brief_path}` : "",
+            d.ingested_patch_path ? `Patch:    ${d.ingested_patch_path}` : "",
+            d.error ? `Error:    ${d.error}` : "",
+            d.verify_score_json ? `\n=== Local Verification ===\n${d.verify_score_json}` : "",
+            d.prompt_text ? `\n=== Prompt ===\n${d.prompt_text}` : "",
+            det.patch_text ? `\n=== Patch Diff ===\n${det.patch_text}` : "",
+          ].filter(Boolean).join("\n");
+          openModal(`VM Dispatch — ${d.dispatch_id}`, parts, Boolean(det.patch_text));
+        } catch (err) {
+          toast("Inspect failed: " + err.message);
+        }
+      });
+    });
+
+    tbody.querySelectorAll("[data-vm-integrate]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.vmIntegrate;
+        try {
+          const job = await api(`/api/gemvm/dispatches/${encodeURIComponent(id)}/integrate`, {
+            method: "POST",
+            body: JSON.stringify({
+              merge: $("gemvm-int-merge").checked,
+              pack: $("gemvm-int-pack").checked,
+            }),
+          });
+          toast(`Started gemvm integrate ${id} (${job.id})`);
+          switchView("pipeline");
+          attachJobStream(job.id);
+        } catch (err) {
+          toast("Integrate failed: " + err.message);
+        }
+      });
+    });
+  }
+
+  async function runGemVMPack(dryRun) {
+    const repo = $("gemvm-repo").value;
+    const prompt = $("gemvm-prompt").value.trim();
+    if (!repo || !prompt) {
+      toast("Repository and prompt are required");
+      return;
+    }
+    try {
+      const res = await api("/api/gemvm/pack", {
+        method: "POST",
+        body: JSON.stringify({
+          repo,
+          domain: $("gemvm-domain").value.trim() || "general",
+          branch: $("gemvm-branch").value.trim(),
+          pr_title: $("gemvm-pr-title").value.trim(),
+          prompt,
+          use_spannercg: $("gemvm-spannercg").checked,
+          max_lessons: Number($("gemvm-max-lessons").value) || 5,
+          dry_run: dryRun,
+        }),
+      });
+      state.lastPackedBrief = res;
+      const box = $("gemvm-pack-result");
+      box.classList.remove("hidden");
+      box.className = `banner ${res.stale_workspace_warning ? "banner-warn" : "banner-ok"}`;
+      const warnHTML = res.stale_workspace_warning ? `<div><strong>Warning:</strong> ${esc(res.stale_workspace_warning)}</div>` : "";
+      box.innerHTML = `
+        <div><strong>${dryRun ? "Dry-Run Preview" : "Packed"} ${esc(res.dispatch.dispatch_id)}</strong> · ${esc(res.dispatch.repo)} @ ${esc((res.dispatch.base_sha || "").slice(0, 7))} · ${res.lessons_included} FTS5 lesson(s)</div>
+        ${warnHTML}
+        ${!dryRun ? `<div class="mono small" style="margin-top:4px">Brief: ${esc(res.brief_path)}</div>` : ""}
+        <div class="mono small" style="margin-top:6px">VM Prompt (or simply <code>connect</code> when sole brief in in/):<br/><code>${esc(res.connect_command)}</code></div>
+        <div class="btn-row" style="margin-top:8px">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-vm-cmd">Copy Connect Prompt</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-preview-vm-brief">View Full Brief</button>
+        </div>`;
+      $("btn-copy-vm-cmd").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(res.connect_command);
+          toast("Copied VM connect prompt");
+        } catch {
+          toast("Clipboard unavailable; copy from banner");
+        }
+      });
+      $("btn-preview-vm-brief").addEventListener("click", () => {
+        openModal(`VM Brief — ${res.dispatch.dispatch_id}`, res.brief_markdown, false);
+      });
+      if (!dryRun) {
+        toast(`Packed ${res.dispatch.dispatch_id} to gdrive/in/`);
+        await loadDBStatus();
+        await loadGemVMDispatches();
+        await loadOverview();
+      }
+    } catch (err) {
+      toast("Pack failed: " + err.message);
+    }
+  }
+
+  async function searchDBLessons() {
+    try {
+      const q = $("db-lesson-query")?.value.trim() || "";
+      const domain = $("db-lesson-domain")?.value.trim() || "";
+      const helped = $("db-lesson-helped")?.checked ? "1" : "0";
+      const params = new URLSearchParams({ limit: "25", only_helped: helped });
+      if (q) params.set("q", q);
+      if (domain) params.set("domain", domain);
+      const data = await api(`/api/db/lessons?${params.toString()}`);
+      const list = data.lessons || [];
+      const el = $("db-lessons-results");
+      if (!list.length) {
+        el.innerHTML = `<div class="muted small">No matching lessons in SQLite. Run "Migrate / Backfill" if you haven't indexed disk libraries yet.</div>`;
+        return;
+      }
+      el.innerHTML = list.map((l) => `
+        <div class="lesson-card" style="margin-bottom:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <strong class="mono small">${esc(l.domain)} · ${esc(l.source_task || l.lesson_id)}</strong>
+            <div>
+              ${statusPill(l.verdict || "unknown")}
+              <span class="pill">${esc(l.confidence_level || "unknown")}</span>
+            </div>
+          </div>
+          <div class="small" style="margin-top:4px">${esc(l.lesson)}</div>
+          ${l.cue ? `<div class="muted small" style="margin-top:3px"><em>Cue:</em> ${esc(l.cue.slice(0, 180))}${l.cue.length > 180 ? "…" : ""}</div>` : ""}
+        </div>`).join("");
+    } catch (err) {
+      $("db-lessons-results").innerHTML = `<div class="muted small">Search error: ${esc(err.message)}</div>`;
+    }
+  }
+
+  $("btn-gemvm-dryrun").addEventListener("click", () => runGemVMPack(true));
+  $("btn-gemvm-pack").addEventListener("click", () => runGemVMPack(false));
+  $("btn-gemvm-reload").addEventListener("click", loadGemVMDispatches);
+  $("gemvm-status-filter").addEventListener("change", loadGemVMDispatches);
+  $("btn-db-search-lessons").addEventListener("click", searchDBLessons);
+  $("db-lesson-query").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") searchDBLessons();
+  });
+
+  $("btn-gemvm-ingest").addEventListener("click", async () => {
+    try {
+      const job = await api("/api/gemvm/ingest", { method: "POST", body: JSON.stringify({}) });
+      toast(`Started gemvm ingest (${job.id})`);
+      switchView("pipeline");
+      attachJobStream(job.id);
+    } catch (err) {
+      toast("Ingest failed: " + err.message);
+    }
+  });
+
+  $("btn-db-backup").addEventListener("click", async () => {
+    const banner = $("db-action-banner");
+    try {
+      const res = await api("/api/db/backup", { method: "POST" });
+      banner.className = "banner banner-ok";
+      banner.classList.remove("hidden");
+      banner.textContent = `Backed up via VACUUM INTO -> ${res.latest_path} (${(res.size_bytes / 1024).toFixed(1)} KB, sha256=${(res.sha256 || "").slice(0, 12)})`;
+      toast("SQLite backup written to Drive");
+    } catch (err) {
+      banner.className = "banner banner-err";
+      banner.classList.remove("hidden");
+      banner.textContent = "Backup failed: " + err.message;
+    }
+  });
+
+  $("btn-db-migrate").addEventListener("click", async () => {
+    const banner = $("db-action-banner");
+    try {
+      const res = await api("/api/db/migrate", { method: "POST", body: JSON.stringify({ backup: true }) });
+      const b = res.backfill || {};
+      banner.className = "banner banner-ok";
+      banner.classList.remove("hidden");
+      banner.textContent = `Migrated runs=${b.runs_upserted} tasks=${b.tasks_upserted} lessons=${b.lessons_upserted} promos=${b.promos_upserted} jobs=${b.jobs_upserted} vm=${b.vm_upserted}` +
+        (res.backup ? ` · backed up (${(res.backup.size_bytes / 1024).toFixed(1)} KB)` : "");
+      toast("SQLite migration + backup complete");
+      await loadGemVMAndDB();
+      await loadOverview();
+      await loadRunsAndEvals();
+    } catch (err) {
+      banner.className = "banner banner-err";
+      banner.classList.remove("hidden");
+      banner.textContent = "Migrate failed: " + err.message;
+    }
+  });
+
   // Modal
   function openModal(title, content, isDiff) {
     $("modal-title").textContent = title;
@@ -1093,6 +1373,7 @@
       loadRunsAndEvals(),
       loadLessonsAndPromotions(),
       loadHarnesses(),
+      loadGemVMAndDB(),
     ]);
   }
 

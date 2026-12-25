@@ -33,6 +33,9 @@
         <button class="nav-item" data-view="harnesses">
           <span class="nav-dot"></span>Harnesses
         </button>
+        <button class="nav-item" data-view="gemvm">
+          <span class="nav-dot"></span>Gemini VM &amp; DB
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -421,6 +424,142 @@
             </div>
             <div id="harness-val-banner" class="banner hidden"></div>
             <textarea id="harness-file-editor" class="code-editor" rows="24" spellcheck="false" placeholder="Select a file on the left to inspect or edit…"></textarea>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: GEMINI VM & SQLITE DB -->
+      <section class="view" id="view-gemvm">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>SQLite Source-of-Truth Store</h2>
+              <div id="db-path-meta" class="mono muted small">Loading DB status…</div>
+            </div>
+            <div class="btn-row" style="margin:0">
+              <button id="btn-db-migrate" class="btn btn-secondary btn-sm">Migrate / Backfill + Backup</button>
+              <button id="btn-db-backup" class="btn btn-primary btn-sm">Backup to Drive (VACUUM INTO)</button>
+            </div>
+          </div>
+          <div id="db-action-banner" class="banner hidden"></div>
+          <div class="kpi-grid" id="db-status-kpis" style="margin-bottom:0"></div>
+        </div>
+
+        <div class="split-2" style="margin-top:16px">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Pack Gemini VM Dispatch</h2>
+                <div id="gemvm-ws-meta" class="mono muted small">Reading cine-workspace.tar.gz manifest…</div>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label>
+                <span>Repository</span>
+                <select id="gemvm-repo"></select>
+              </label>
+              <label>
+                <span>Domain (FTS5 Lessons)</span>
+                <input id="gemvm-domain" type="text" list="gemvm-domain-list" value="general" placeholder="e.g. fx-math, cli-tools" />
+                <datalist id="gemvm-domain-list">
+                  <option value="fx-math"></option>
+                  <option value="fx-bridge"></option>
+                  <option value="wire-codecs"></option>
+                  <option value="cli-tools"></option>
+                  <option value="binary-protocols"></option>
+                  <option value="http-adapters"></option>
+                  <option value="device-drivers"></option>
+                  <option value="general"></option>
+                </datalist>
+              </label>
+              <label>
+                <span>Target Branch</span>
+                <input id="gemvm-branch" type="text" placeholder="feat/my-vm-task" />
+              </label>
+              <label>
+                <span>PR Title (optional)</span>
+                <input id="gemvm-pr-title" type="text" placeholder="feat: describe change" />
+              </label>
+              <label>
+                <span>Max Embedded Lessons</span>
+                <input id="gemvm-max-lessons" type="number" min="0" max="20" value="5" />
+              </label>
+              <div style="display:flex;align-items:flex-end;padding-bottom:6px">
+                <label class="inline-check"><input id="gemvm-spannercg" type="checkbox" checked /> <span>Use SpannerCG (<code>connect &lt;repo&gt;+</code>)</span></label>
+              </div>
+            </div>
+            <label style="display:block;margin-top:10px">
+              <span class="small muted">Task Specification / Prompt</span>
+              <textarea id="gemvm-prompt" class="code-editor" rows="6" placeholder="Describe the task, requirements, acceptance criteria, and tests…"></textarea>
+            </label>
+            <div class="btn-row">
+              <button id="btn-gemvm-dryrun" class="btn btn-secondary">Preview Brief (--dry-run)</button>
+              <button id="btn-gemvm-pack" class="btn btn-primary">Pack to gdrive/in/</button>
+            </div>
+            <div id="gemvm-pack-result" class="banner hidden" style="margin-top:12px"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>SQLite FTS5 Lesson Search</h2>
+                <div class="muted small">BM25-ranked query across all learned EXPERIENCE.md &amp; VM lessons</div>
+              </div>
+            </div>
+            <div class="form-grid" style="margin-bottom:10px">
+              <label>
+                <span>Search Terms</span>
+                <input id="db-lesson-query" type="text" placeholder="e.g. polar Bowring overflow" />
+              </label>
+              <label>
+                <span>Domain Filter (optional)</span>
+                <input id="db-lesson-domain" type="text" list="gemvm-domain-list" placeholder="all domains" />
+              </label>
+            </div>
+            <div class="btn-row" style="margin-top:0;margin-bottom:10px;align-items:center">
+              <label class="inline-check"><input id="db-lesson-helped" type="checkbox" checked /> <span>helped only</span></label>
+              <button id="btn-db-search-lessons" class="btn btn-primary btn-sm">Search Lessons</button>
+            </div>
+            <div id="db-lessons-results" class="scroll-list" style="max-height:360px"></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-header">
+            <div>
+              <h2>Gemini VM Dispatches</h2>
+              <div class="muted small">Packed briefs, locally verified patches from <code>gdrive/gem/git/out/</code>, and <code>gem-apply</code> integration</div>
+            </div>
+            <div class="btn-row" style="margin:0;align-items:center">
+              <select id="gemvm-status-filter" style="width:auto">
+                <option value="">all statuses</option>
+                <option value="packed">packed</option>
+                <option value="verified">verified</option>
+                <option value="integrated">integrated</option>
+                <option value="failed">failed</option>
+                <option value="superseded">superseded</option>
+              </select>
+              <label class="inline-check"><input id="gemvm-int-merge" type="checkbox" checked /> <span>--merge</span></label>
+              <label class="inline-check"><input id="gemvm-int-pack" type="checkbox" checked /> <span>--pack</span></label>
+              <button id="btn-gemvm-ingest" class="btn btn-primary btn-sm">Ingest out/ &amp; Verify</button>
+              <button id="btn-gemvm-reload" class="btn btn-ghost btn-sm">Reload</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Dispatch ID</th>
+                  <th>Status</th>
+                  <th>Repo</th>
+                  <th>Branch</th>
+                  <th>Base SHA</th>
+                  <th>Updated</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="gemvm-dispatches-tbody"></tbody>
+            </table>
           </div>
         </div>
       </section>

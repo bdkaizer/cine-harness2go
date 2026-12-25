@@ -1,0 +1,748 @@
+diff --git a/pkg/previs/previs_test.go b/pkg/previs/previs_test.go
+new file mode 100644
+index 0000000..708b69a
+--- /dev/null
++++ b/pkg/previs/previs_test.go
+@@ -0,0 +1,742 @@
++package previs_test
++
++import (
++	"bytes"
++	"encoding/json"
++	"errors"
++	"math"
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/cine-fx/pkg/framing"
++	"github.com/bdkaizer/cine-fx/pkg/optics"
++	"github.com/bdkaizer/cine-fx/pkg/previs"
++	"github.com/bdkaizer/cine-fx/pkg/timeline"
++)
++
++func baseScene() cine.Scene {
++	return cine.Scene{
++		ID:   "scene_previs",
++		Name: "Courtyard Blocking",
++		Space: cine.StageSpace{
++			Name:   "stage_a",
++			Origin: cine.StageCoord{X: 0, Y: 0, Z: 0},
++		},
++		Ensemble: cine.Ensemble{
++			Slots: []cine.CameraSlot{
++				{
++					ID:          "cam_a",
++					Label:       "A Cam",
++					DefaultRole: cine.RoleEstablishing,
++					Vantage: cine.Vantage{
++						PlacementTag: "dolly_a",
++						Position:     cine.StageCoord{X: 0, Y: 0, Z: 1.5},
++						BaseHeading:  0,
++						Height:       cine.EyeLevel,
++					},
++				},
++			},
++		},
++		Subjects: []cine.Subject{
++			{
++				ID:       "hero",
++				Name:     "Hero",
++				Position: cine.StageCoord{X: 0, Y: 5, Z: 1.5},
++			},
++		},
++	}
++}
++
++func hasCode(diags []previs.Diagnostic, code string) bool {
++	for _, d := range diags {
++		if d.Code == code {
++			return true
++		}
++	}
++	return false
++}
++
++func TestDefaultConstraintsAndValidate(t *testing.T) {
++	t.Parallel()
++
++	def := previs.DefaultConstraints()
++	if err := def.Validate(); err != nil {
++		t.Fatalf("DefaultConstraints().Validate() unexpected error: %v", err)
++	}
++	if def.FPS != (cine.FrameRate{Num: 24000, Den: 1001}) {
++		t.Fatalf("default FPS = %+v, want 24000/1001", def.FPS)
++	}
++	if def.Sensor != optics.SensorFullFrame {
++		t.Fatalf("default Sensor = %+v, want Full Frame", def.Sensor)
++	}
++
++	tests := []struct {
++		name   string
++		mutate func(*previs.Constraints)
++	}{
++		{name: "invalid fps", mutate: func(c *previs.Constraints) { c.FPS = cine.FrameRate{Num: 0, Den: 1} }},
++		{name: "aspect ratio zero", mutate: func(c *previs.Constraints) { c.AspectRatio = 0 }},
++		{name: "aspect ratio negative", mutate: func(c *previs.Constraints) { c.AspectRatio = -1.5 }},
++		{name: "aspect ratio nan", mutate: func(c *previs.Constraints) { c.AspectRatio = math.NaN() }},
++		{name: "aspect ratio inf", mutate: func(c *previs.Constraints) { c.AspectRatio = math.Inf(1) }},
++		{name: "invalid sensor", mutate: func(c *previs.Constraints) { c.Sensor = optics.SensorFormat{} }},
++		{name: "invalid f-stop", mutate: func(c *previs.Constraints) { c.DefaultFStop = 0 }},
++		{name: "invalid pan speed", mutate: func(c *previs.Constraints) { c.MaxPanSpeedDPS = -10 }},
++		{name: "invalid tilt speed", mutate: func(c *previs.Constraints) { c.MaxTiltSpeedDPS = math.Inf(1) }},
++		{name: "invalid roll speed", mutate: func(c *previs.Constraints) { c.MaxRollSpeedDPS = math.NaN() }},
++		{name: "min tilt too low", mutate: func(c *previs.Constraints) { c.MinTiltDeciDeg = -901 }},
++		{name: "min tilt too high", mutate: func(c *previs.Constraints) { c.MinTiltDeciDeg = 901 }},
++		{name: "max tilt too high", mutate: func(c *previs.Constraints) { c.MaxTiltDeciDeg = 901 }},
++		{name: "max tilt too low", mutate: func(c *previs.Constraints) { c.MaxTiltDeciDeg = -901 }},
++		{name: "max tilt below min tilt", mutate: func(c *previs.Constraints) { c.MinTiltDeciDeg = 200; c.MaxTiltDeciDeg = 100 }},
++		{name: "invalid look-at error", mutate: func(c *previs.Constraints) { c.MaxLookAtErrorDeg = 0 }},
++		{name: "invalid subject height", mutate: func(c *previs.Constraints) { c.DefaultSubjectHeightM = -1.7 }},
++		{name: "invalid speed scale", mutate: func(c *previs.Constraints) {
++			c.Speed = &timeline.SpeedScale{
++				CaptureFPS:  cine.FrameRate{Num: 0, Den: 1},
++				PlaybackFPS: cine.FrameRate{Num: 24, Den: 1},
++			}
++		}},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			cfg := previs.DefaultConstraints()
++			tc.mutate(&cfg)
++			if err := cfg.Validate(); !errors.Is(err, previs.ErrInvalidConstraints) {
++				t.Fatalf("Validate() error = %v, want ErrInvalidConstraints", err)
++			}
++		})
++	}
++}
++
++func TestAnalyzeValidationErrors(t *testing.T) {
++	t.Parallel()
++
++	scene := baseScene()
++	cfg := previs.DefaultConstraints()
++
++	if _, err := previs.Analyze(cine.Scene{}, nil, cfg); err == nil {
++		t.Fatal("Analyze with empty scene succeeded, want error")
++	}
++
++	badPlan := &cine.ShotPlan{
++		SceneID: "wrong_scene",
++		Shots: []cine.ShotSpec{
++			{ID: "shot_1", Name: "S1", Role: cine.RoleEstablishing},
++		},
++	}
++	if _, err := previs.Analyze(scene, badPlan, cfg); err == nil {
++		t.Fatal("Analyze with mismatched plan SceneID succeeded, want error")
++	}
++
++	badCfg := cfg
++	badCfg.DefaultFStop = -1
++	if _, err := previs.Analyze(scene, nil, badCfg); !errors.Is(err, previs.ErrInvalidConstraints) {
++		t.Fatalf("Analyze with bad constraints error = %v, want ErrInvalidConstraints", err)
++	}
++}
++
++func TestAnalyzeCleanSceneAndPlanOrdering(t *testing.T) {
++	t.Parallel()
++
++	scene := baseScene()
++	cfg := previs.DefaultConstraints()
++	cfg.FPS = cine.FrameRate{Num: 24, Den: 1}
++
++	shotB := cine.ShotSpec{
++		ID:                "shot_b",
++		Name:              "Shot B",
++		Role:              cine.RoleEstablishing,
++		SlotID:            "cam_a",
++		SubjectID:         "hero",
++		EquivalentFocalMM: 50,
++		Framing:           cine.FrameMedium,
++		Keyframes: []cine.Keyframe{
++			{ID: 1, Name: "Start", Attitude: cine.Attitude{Pan: 0, Tilt: 0, Roll: 0}},
++			{ID: 2, Name: "End", Attitude: cine.Attitude{Pan: 300, Tilt: 50, Roll: 0}},
++		},
++	}
++	shotA := cine.ShotSpec{
++		ID:                "shot_a",
++		Name:              "Shot A",
++		Role:              cine.RoleEstablishing,
++		SubjectID:         "hero",
++		EquivalentFocalMM: 35,
++		Vantage: cine.Vantage{
++			PlacementTag: "tripod_a",
++			Position:     cine.StageCoord{X: 0, Y: 0, Z: 1.5},
++		},
++		Keyframes: []cine.Keyframe{
++			{ID: 1, Name: "Center", Attitude: cine.Attitude{Pan: 0, Tilt: 0, Roll: 0}},
++		},
++	}
++	cueB := cine.Cue{
++		ID:         "cue_b",
++		Name:       "Pan to End",
++		ShotID:     "shot_b",
++		KeyframeID: 2,
++		Transition: cine.TransitionSpec{DurationMS: 1000, Curve: cine.EasingLinear},
++	}
++	cueA := cine.Cue{
++		ID:         "cue_a",
++		Name:       "Hold",
++		ShotID:     "shot_a",
++		KeyframeID: 1,
++		Transition: cine.TransitionSpec{DurationMS: 0, Curve: cine.EasingLinear},
++	}
++
++	// Test plan == nil using scene.Shots / scene.Cues in reversed order.
++	scene.Shots = []cine.ShotSpec{shotB, shotA}
++	scene.Cues = []cine.Cue{cueB, cueA}
++
++	repScene, err := previs.Analyze(scene, nil, cfg)
++	if err != nil {
++		t.Fatalf("Analyze(scene, nil) unexpected error: %v", err)
++	}
++	if !repScene.Passed {
++		t.Fatalf("expected Passed=true, got false (errors=%d, diags=%+v)", repScene.ErrorCount, repScene.Diagnostics)
++	}
++	if repScene.SceneID != scene.ID {
++		t.Fatalf("SceneID = %q, want %q", repScene.SceneID, scene.ID)
++	}
++	if len(repScene.Shots) != 2 || repScene.Shots[0].ShotID != "shot_a" || repScene.Shots[1].ShotID != "shot_b" {
++		t.Fatalf("shots not sorted deterministically: %+v", repScene.Shots)
++	}
++	if len(repScene.Cues) != 2 || repScene.Cues[0].CueID != "cue_a" || repScene.Cues[1].CueID != "cue_b" {
++		t.Fatalf("cues not sorted deterministically: %+v", repScene.Cues)
++	}
++	if repScene.Shots[1].VantageID != "dolly_a" {
++		t.Fatalf("shot_b VantageID = %q, want inherited dolly_a", repScene.Shots[1].VantageID)
++	}
++	if repScene.Shots[1].Framing == nil || repScene.Shots[1].DOF == nil {
++		t.Fatalf("expected Framing and DOF populated for shot_b: %+v", repScene.Shots[1])
++	}
++	if repScene.Shots[1].LookAtErrorDeg > 1e-6 {
++		t.Fatalf("expected LookAtErrorDeg ≈ 0, got %v", repScene.Shots[1].LookAtErrorDeg)
++	}
++	if repScene.Cues[0].SampleCount != 0 {
++		t.Fatalf("zero-duration cue_a SampleCount = %d, want 0", repScene.Cues[0].SampleCount)
++	}
++	if math.Abs(repScene.Cues[1].PeakPanDPS-30.0) > 0.5 {
++		t.Fatalf("cue_b PeakPanDPS = %.2f, want ~30.0 deg/s", repScene.Cues[1].PeakPanDPS)
++	}
++
++	// Verify plan overrides scene shots/cues.
++	plan := &cine.ShotPlan{
++		SceneID: scene.ID,
++		Shots:   []cine.ShotSpec{shotB},
++		Cues:    []cine.Cue{cueB},
++	}
++	repPlan, err := previs.Analyze(scene, plan, cfg)
++	if err != nil {
++		t.Fatalf("Analyze(scene, plan) unexpected error: %v", err)
++	}
++	if len(repPlan.Shots) != 1 || repPlan.Shots[0].ShotID != "shot_b" {
++		t.Fatalf("expected only plan shot_b, got %+v", repPlan.Shots)
++	}
++	if len(repPlan.Cues) != 1 || repPlan.Cues[0].CueID != "cue_b" {
++		t.Fatalf("expected only plan cue_b, got %+v", repPlan.Cues)
++	}
++}
++
++func TestShotDiagnostics(t *testing.T) {
++	t.Parallel()
++
++	t.Run("unbound vantage", func(t *testing.T) {
++		t.Parallel()
++		scene := baseScene()
++		scene.Shots = []cine.ShotSpec{
++			{ID: "shot_unb", Name: "Unbound", Role: cine.RoleEstablishing},
++		}
++		rep, err := previs.Analyze(scene, nil, previs.DefaultConstraints())
++		if err != nil {
++			t.Fatalf("unexpected error: %v", err)
++		}
++		if rep.Passed || rep.ErrorCount != 1 {
++			t.Fatalf("expected Passed=false ErrorCount=1, got Passed=%v ErrorCount=%d", rep.Passed, rep.ErrorCount)
++		}
++		if !hasCode(rep.Shots[0].Diagnostics, previs.CodeUnboundVantage) {
++			t.Fatalf("expected %s, got %+v", previs.CodeUnboundVantage, rep.Shots[0].Diagnostics)
++		}
++	})
++
++	t.Run("lookat mismatch and framing mismatch are warnings", func(t *testing.T) {
++		t.Parallel()
++		scene := baseScene()
++		scene.Shots = []cine.ShotSpec{
++			{
++				ID:                "shot_warn",
++				Name:              "Off Axis",
++				Role:              cine.RoleEstablishing,
++				SlotID:            "cam_a",
++				SubjectID:         "hero",
++				EquivalentFocalMM: 50,
++				Framing:           cine.FrameExtremeWide,
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "Off", Attitude: cine.Attitude{Pan: 300, Tilt: 0, Roll: 0}},
++				},
++			},
++		}
++		rep, err := previs.Analyze(scene, nil, previs.DefaultConstraints())
++		if err != nil {
++			t.Fatalf("unexpected error: %v", err)
++		}
++		if !rep.Passed {
++			t.Fatalf("warnings must not fail report: %+v", rep.Diagnostics)
++		}
++		if rep.WarningCount != 2 {
++			t.Fatalf("WarningCount = %d, want 2 (%+v)", rep.WarningCount, rep.Diagnostics)
++		}
++		if !hasCode(rep.Shots[0].Diagnostics, previs.CodeLookAtMismatch) {
++			t.Fatalf("expected %s in %+v", previs.CodeLookAtMismatch, rep.Shots[0].Diagnostics)
++		}
++		if !hasCode(rep.Shots[0].Diagnostics, previs.CodeFramingMismatch) {
++			t.Fatalf("expected %s in %+v", previs.CodeFramingMismatch, rep.Shots[0].Diagnostics)
++		}
++	})
++
++	t.Run("subject behind camera is error", func(t *testing.T) {
++		t.Parallel()
++		scene := baseScene()
++		scene.Subjects[0].Position = cine.StageCoord{X: 0, Y: -5, Z: 1.5}
++		scene.Shots = []cine.ShotSpec{
++			{
++				ID:                "shot_behind",
++				Name:              "Behind",
++				Role:              cine.RoleEstablishing,
++				SlotID:            "cam_a",
++				SubjectID:         "hero",
++				EquivalentFocalMM: 35,
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "Forward", Attitude: cine.Attitude{Pan: 0, Tilt: 0, Roll: 0}},
++				},
++			},
++		}
++		rep, err := previs.Analyze(scene, nil, previs.DefaultConstraints())
++		if err != nil {
++			t.Fatalf("unexpected error: %v", err)
++		}
++		if rep.Passed {
++			t.Fatal("expected Passed=false when subject is behind camera")
++		}
++		if !hasCode(rep.Shots[0].Diagnostics, previs.CodeSubjectBehindCamera) {
++			t.Fatalf("expected %s in %+v", previs.CodeSubjectBehindCamera, rep.Shots[0].Diagnostics)
++		}
++		if rep.Shots[0].Framing == nil || rep.Shots[0].Framing.Center.DepthM >= 0 {
++			t.Fatalf("expected negative DepthM in FramingCheck, got %+v", rep.Shots[0].Framing)
++		}
++	})
++
++	t.Run("vantage base heading applies to keyframe attitude", func(t *testing.T) {
++		t.Parallel()
++		scene := baseScene()
++		scene.Subjects[0].Position = cine.StageCoord{X: 5, Y: 0, Z: 1.5} // due +X (+90 deg)
++		scene.Ensemble.Slots[0].Vantage.BaseHeading = 900
++		scene.Shots = []cine.ShotSpec{
++			{
++				ID:                "shot_heading",
++				Name:              "Rotated Mount",
++				Role:              cine.RoleEstablishing,
++				SlotID:            "cam_a",
++				SubjectID:         "hero",
++				EquivalentFocalMM: 50,
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "LocalZero", Attitude: cine.Attitude{Pan: 0, Tilt: 0, Roll: 0}},
++				},
++			},
++		}
++		rep, err := previs.Analyze(scene, nil, previs.DefaultConstraints())
++		if err != nil {
++			t.Fatalf("unexpected error: %v", err)
++		}
++		if !rep.Passed || rep.WarningCount != 0 {
++			t.Fatalf("expected clean pass with BaseHeading=+900, got %+v", rep.Diagnostics)
++		}
++		if rep.Shots[0].LookAtErrorDeg > 1e-6 {
++			t.Fatalf("LookAtErrorDeg = %v, want 0", rep.Shots[0].LookAtErrorDeg)
++		}
++	})
++}
++
++func TestCueDiagnosticsAndSpeedScale(t *testing.T) {
++	t.Parallel()
++
++	t.Run("unresolved keyframe", func(t *testing.T) {
++		t.Parallel()
++		scene := baseScene()
++		scene.Shots = []cine.ShotSpec{
++			{
++				ID:     "shot_1",
++				Name:   "S1",
++				Role:   cine.RoleEstablishing,
++				SlotID: "cam_a",
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "Real", Attitude: cine.Attitude{}},
++				},
++			},
++		}
++		scene.Cues = []cine.Cue{
++			{
++				ID:         "cue_missing_kf",
++				Name:       "Missing KF",
++				ShotID:     "shot_1",
++				KeyframeID: 99,
++				Transition: cine.TransitionSpec{DurationMS: 0, Curve: cine.EasingLinear},
++			},
++		}
++		rep, err := previs.Analyze(scene, nil, previs.DefaultConstraints())
++		if err == nil && (rep.Passed || !hasCode(rep.Cues[0].Diagnostics, previs.CodeUnresolvedKeyframe)) {
++			t.Fatalf("expected error or %s, got err=%v diags=%+v", previs.CodeUnresolvedKeyframe, err, rep.Cues[0].Diagnostics)
++		}
++		if err != nil && !strings.Contains(err.Error(), "keyframe_id") {
++			t.Fatalf("expected keyframe_id validation error, got %v", err)
++		}
++	})
++
++	t.Run("tilt limit exceeded", func(t *testing.T) {
++		t.Parallel()
++		scene := baseScene()
++		scene.Shots = []cine.ShotSpec{
++			{
++				ID:     "shot_1",
++				Name:   "Tilt",
++				Role:   cine.RoleEstablishing,
++				SlotID: "cam_a",
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "Level", Attitude: cine.Attitude{Tilt: 0}},
++					{ID: 2, Name: "Up", Attitude: cine.Attitude{Tilt: 600}},
++				},
++			},
++		}
++		scene.Cues = []cine.Cue{
++			{
++				ID:         "cue_tilt",
++				Name:       "Tilt Up",
++				ShotID:     "shot_1",
++				KeyframeID: 2,
++				Transition: cine.TransitionSpec{DurationMS: 1000, Curve: cine.EasingLinear},
++			},
++		}
++		cfg := previs.DefaultConstraints()
++		cfg.MinTiltDeciDeg = -450
++		cfg.MaxTiltDeciDeg = 450
++
++		rep, err := previs.Analyze(scene, nil, cfg)
++		if err != nil {
++			t.Fatalf("unexpected error: %v", err)
++		}
++		if rep.Passed || !hasCode(rep.Cues[0].Diagnostics, previs.CodeTiltLimitExceeded) {
++			t.Fatalf("expected %s, got %+v", previs.CodeTiltLimitExceeded, rep.Cues[0].Diagnostics)
++		}
++		if rep.Cues[0].MinTiltDeciDeg != 0 || rep.Cues[0].MaxTiltDeciDeg != 600 {
++			t.Fatalf("tilt range = [%d, %d], want [0, 600]", rep.Cues[0].MinTiltDeciDeg, rep.Cues[0].MaxTiltDeciDeg)
++		}
++
++		// Lower tilt bound (0 -> -600).
++		sceneDown := baseScene()
++		sceneDown.Shots = []cine.ShotSpec{
++			{
++				ID:     "shot_1",
++				Name:   "TiltDown",
++				Role:   cine.RoleEstablishing,
++				SlotID: "cam_a",
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "Level", Attitude: cine.Attitude{Tilt: 0}},
++					{ID: 2, Name: "Down", Attitude: cine.Attitude{Tilt: -600}},
++				},
++			},
++		}
++		sceneDown.Cues = scene.Cues
++		repDown, err := previs.Analyze(sceneDown, nil, cfg)
++		if err != nil {
++			t.Fatalf("unexpected error: %v", err)
++		}
++		if repDown.Passed || !hasCode(repDown.Cues[0].Diagnostics, previs.CodeTiltLimitExceeded) {
++			t.Fatalf("expected %s for downward tilt, got %+v", previs.CodeTiltLimitExceeded, repDown.Cues[0].Diagnostics)
++		}
++		if repDown.Cues[0].MinTiltDeciDeg != -600 || repDown.Cues[0].MaxTiltDeciDeg != 0 {
++			t.Fatalf("downward tilt range = [%d, %d], want [-600, 0]", repDown.Cues[0].MinTiltDeciDeg, repDown.Cues[0].MaxTiltDeciDeg)
++		}
++	})
++
++	t.Run("slew rate exceeded on all axes", func(t *testing.T) {
++		t.Parallel()
++		scene := baseScene()
++		scene.Shots = []cine.ShotSpec{
++			{
++				ID:     "shot_1",
++				Name:   "Fast",
++				Role:   cine.RoleEstablishing,
++				SlotID: "cam_a",
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "Start", Attitude: cine.Attitude{Pan: 1700, Tilt: 0, Roll: 1700}},
++					{ID: 2, Name: "End", Attitude: cine.Attitude{Pan: -1700, Tilt: 600, Roll: -1700}},
++				},
++			},
++		}
++		scene.Cues = []cine.Cue{
++			{
++				ID:         "cue_fast",
++				Name:       "Whip",
++				ShotID:     "shot_1",
++				KeyframeID: 2,
++				Transition: cine.TransitionSpec{DurationMS: 500, Curve: cine.EasingLinear},
++			},
++		}
++		cfg := previs.DefaultConstraints()
++		cfg.FPS = cine.FrameRate{Num: 24, Den: 1}
++		cfg.MaxPanSpeedDPS = 30.0
++		cfg.MaxTiltSpeedDPS = 60.0
++		cfg.MaxRollSpeedDPS = 30.0
++
++		rep, err := previs.Analyze(scene, nil, cfg)
++		if err != nil {
++			t.Fatalf("unexpected error: %v", err)
++		}
++		if rep.Passed {
++			t.Fatal("expected Passed=false for fast multi-axis move")
++		}
++		slewCount := 0
++		for _, d := range rep.Cues[0].Diagnostics {
++			if d.Code == previs.CodeSlewRateExceeded {
++				slewCount++
++			}
++		}
++		if slewCount != 3 {
++			t.Fatalf("expected 3 %s diagnostics (pan/tilt/roll), got %d (%+v)", previs.CodeSlewRateExceeded, slewCount, rep.Cues[0].Diagnostics)
++		}
++		// Shortest pan/roll delta from +170° to -170° is 20° over 0.5s = 40 deg/s.
++		if math.Abs(rep.Cues[0].PeakPanDPS-40.0) > 1.5 {
++			t.Fatalf("PeakPanDPS = %.2f, want ~40 deg/s", rep.Cues[0].PeakPanDPS)
++		}
++		if math.Abs(rep.Cues[0].PeakRollDPS-40.0) > 1.5 {
++			t.Fatalf("PeakRollDPS = %.2f, want ~40 deg/s", rep.Cues[0].PeakRollDPS)
++		}
++	})
++
++	t.Run("pan sweep and speed scale overcrank vs undercrank", func(t *testing.T) {
++		t.Parallel()
++		scene := baseScene()
++		scene.Shots = []cine.ShotSpec{
++			{
++				ID:     "shot_sweep",
++				Name:   "Sweep",
++				Role:   cine.RoleEstablishing,
++				SlotID: "cam_a",
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "Start", Attitude: cine.Attitude{Pan: 0, Tilt: 0, Roll: 0}},
++				},
++			},
++		}
++		// 360° pan in 3000ms screen time = 120 deg/s at 1x.
++		scene.Cues = []cine.Cue{
++			{
++				ID:     "cue_sweep",
++				Name:   "Full 360",
++				ShotID: "shot_sweep",
++				Transition: cine.TransitionSpec{
++					DurationMS: 3000,
++					Curve:      cine.EasingLinear,
++					PanSweep:   &cine.PanSweep{DeltaDeciDeg: 3600},
++				},
++			},
++		}
++
++		baseCfg := previs.DefaultConstraints()
++		baseCfg.FPS = cine.FrameRate{Num: 24, Den: 1}
++		baseCfg.MaxPanSpeedDPS = 180.0
++
++		// 1x: 120 deg/s <= 180 deg/s -> pass.
++		rep1x, err := previs.Analyze(scene, nil, baseCfg)
++		if err != nil {
++			t.Fatalf("1x error: %v", err)
++		}
++		if !rep1x.Passed {
++			t.Fatalf("expected 1x pass, got %+v", rep1x.Diagnostics)
++		}
++		if math.Abs(rep1x.Cues[0].PeakPanDPS-120.0) > 1.0 {
++			t.Fatalf("1x PeakPanDPS = %.2f, want ~120", rep1x.Cues[0].PeakPanDPS)
++		}
++
++		// Overcrank 2x (48/24): 240 deg/s > 180 deg/s -> fail.
++		overCfg := baseCfg
++		overCfg.Speed = &timeline.SpeedScale{
++			CaptureFPS:  cine.FrameRate{Num: 48, Den: 1},
++			PlaybackFPS: cine.FrameRate{Num: 24, Den: 1},
++		}
++		repOver, err := previs.Analyze(scene, nil, overCfg)
++		if err != nil {
++			t.Fatalf("overcrank error: %v", err)
++		}
++		if repOver.Passed || !hasCode(repOver.Cues[0].Diagnostics, previs.CodeSlewRateExceeded) {
++			t.Fatalf("expected overcrank %s, got %+v", previs.CodeSlewRateExceeded, repOver.Cues[0].Diagnostics)
++		}
++		if math.Abs(repOver.Cues[0].PeakPanDPS-240.0) > 2.0 {
++			t.Fatalf("overcrank PeakPanDPS = %.2f, want ~240", repOver.Cues[0].PeakPanDPS)
++		}
++
++		// Undercrank 0.5x (12/24): 60 deg/s <= 180 deg/s -> pass.
++		underCfg := baseCfg
++		underCfg.Speed = &timeline.SpeedScale{
++			CaptureFPS:  cine.FrameRate{Num: 12, Den: 1},
++			PlaybackFPS: cine.FrameRate{Num: 24, Den: 1},
++		}
++		repUnder, err := previs.Analyze(scene, nil, underCfg)
++		if err != nil {
++			t.Fatalf("undercrank error: %v", err)
++		}
++		if !repUnder.Passed {
++			t.Fatalf("expected undercrank pass, got %+v", repUnder.Diagnostics)
++		}
++		if math.Abs(repUnder.Cues[0].PeakPanDPS-60.0) > 1.0 {
++			t.Fatalf("undercrank PeakPanDPS = %.2f, want ~60", repUnder.Cues[0].PeakPanDPS)
++		}
++	})
++
++	t.Run("pan sweep on shot without keyframes", func(t *testing.T) {
++		t.Parallel()
++		scene := baseScene()
++		scene.Shots = []cine.ShotSpec{
++			{
++				ID:     "shot_nokf",
++				Name:   "No Keyframes",
++				Role:   cine.RoleEstablishing,
++				SlotID: "cam_a",
++			},
++		}
++		scene.Cues = []cine.Cue{
++			{
++				ID:     "cue_nokf_sweep",
++				Name:   "Sweep",
++				ShotID: "shot_nokf",
++				Transition: cine.TransitionSpec{
++					DurationMS: 1000,
++					Curve:      cine.EasingLinear,
++					PanSweep:   &cine.PanSweep{DeltaDeciDeg: 900},
++				},
++			},
++		}
++		cfg := previs.DefaultConstraints()
++		cfg.FPS = cine.FrameRate{Num: 24, Den: 1}
++		rep, err := previs.Analyze(scene, nil, cfg)
++		if err != nil {
++			t.Fatalf("unexpected error: %v", err)
++		}
++		if !rep.Passed {
++			t.Fatalf("expected pass, got %+v", rep.Diagnostics)
++		}
++		if math.Abs(rep.Cues[0].PeakPanDPS-90.0) > 1.0 {
++			t.Fatalf("PeakPanDPS = %.2f, want ~90", rep.Cues[0].PeakPanDPS)
++		}
++	})
++}
++
++func TestMarshalReportJSON(t *testing.T) {
++	t.Parallel()
++
++	negZero := math.Copysign(0, -1)
++	rep := previs.PrevisReport{
++		SceneID: "scene_json",
++		Passed:  true,
++		Shots: []previs.ShotReport{
++			{
++				ShotID:         "shot_1",
++				LookAtErrorDeg: negZero,
++				Framing: &framing.FramingCheck{
++					Center: framing.Projection{
++						NDCX:   negZero,
++						NDCY:   negZero,
++						DepthM: 5.0,
++					},
++					VerticalFillFrac: negZero,
++					AngularErrorDeg:  negZero,
++				},
++				DOF: &optics.DOFResult{
++					HyperfocalMM: 10000,
++					NearLimitMM:  5000,
++					FarLimitMM:   math.Inf(1),
++					InfiniteFar:  true,
++					TotalDOFMM:   math.Inf(1),
++				},
++			},
++		},
++		Cues: []previs.CueReport{
++			{
++				CueID:       "cue_1",
++				PeakPanDPS:  negZero,
++				PeakTiltDPS: negZero,
++				PeakRollDPS: negZero,
++			},
++		},
++		Diagnostics: []previs.Diagnostic{
++			{
++				Severity: previs.SeverityInfo,
++				Code:     "NOTE",
++				Message:  "angle < 15° & depth > 0",
++			},
++		},
++	}
++
++	b1, err := previs.MarshalReportJSON(rep)
++	if err != nil {
++		t.Fatalf("MarshalReportJSON() error: %v", err)
++	}
++	b2, err := previs.MarshalReportJSON(rep)
++	if err != nil {
++		t.Fatalf("second MarshalReportJSON() error: %v", err)
++	}
++	if !bytes.Equal(b1, b2) {
++		t.Fatal("MarshalReportJSON() is not deterministic")
++	}
++
++	s := string(b1)
++	if strings.Contains(s, "-0") {
++		t.Fatalf("JSON contains negative zero:\n%s", s)
++	}
++	if !strings.Contains(s, "angle < 15° & depth > 0") {
++		t.Fatalf("JSON escaped HTML characters:\n%s", s)
++	}
++
++	var decoded previs.PrevisReport
++	if err := json.Unmarshal(b1, &decoded); err != nil {
++		t.Fatalf("json.Unmarshal failed: %v", err)
++	}
++	if decoded.SceneID != "scene_json" || !decoded.Passed {
++		t.Fatalf("unexpected decoded report: %+v", decoded)
++	}
++	if decoded.Shots[0].DOF == nil || !decoded.Shots[0].DOF.InfiniteFar || decoded.Shots[0].DOF.FarLimitMM != 0 {
++		t.Fatalf("unexpected decoded DOF: %+v", decoded.Shots[0].DOF)
++	}
++
++	// Finite DOF and nil Diagnostics slice normalize cleanly.
++	finiteRep := previs.PrevisReport{
++		SceneID: "scene_finite",
++		Passed:  true,
++		Shots: []previs.ShotReport{
++			{
++				ShotID: "shot_1",
++				DOF: &optics.DOFResult{
++					HyperfocalMM: 10000,
++					NearLimitMM:  4000,
++					FarLimitMM:   6000,
++					InfiniteFar:  false,
++					TotalDOFMM:   2000,
++				},
++			},
++		},
++	}
++	fb, err := previs.MarshalReportJSON(finiteRep)
++	if err != nil {
++		t.Fatalf("MarshalReportJSON(finiteRep) error: %v", err)
++	}
++	if !strings.Contains(string(fb), `"diagnostics": []`) {
++		t.Fatalf("expected nil Diagnostics normalized to [], got:\n%s", string(fb))
++	}
++	if !strings.Contains(string(fb), `"FarLimitMM": 6000`) {
++		t.Fatalf("expected finite FarLimitMM preserved, got:\n%s", string(fb))
++	}
++}

@@ -286,3 +286,55 @@ func TestTrimSpannerCGResponseClosesFenceAndStaysUnderCap(t *testing.T) {
 		t.Fatalf("expected trim footer, got tail: %q", got[max(0, len(got)-120):])
 	}
 }
+
+func TestInstallRolloutMCPsGoplsAndSpannerCG(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	fakeGopls := filepath.Join(tmp, "gopls")
+	fakeSpanner := filepath.Join(tmp, "spannercg")
+	graphDir := filepath.Join(tmp, "graph")
+	if err := os.MkdirAll(filepath.Join(graphDir, ".spannercg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fakeGopls, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fakeSpanner, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := InstallRolloutMCPs(
+		home,
+		SpannerCGOptions{Enabled: true, Backend: "sqlite", ProjectPath: graphDir, Bin: fakeSpanner, ProxyBin: fakeSpanner, MaxFiles: 2},
+		GoplsOptions{Enabled: true, Bin: fakeGopls},
+		"/tmp/gocache", "/tmp/gomodcache", "/tmp/gopath", true,
+	)
+	if err != nil {
+		t.Fatalf("InstallRolloutMCPs: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"))
+	if err != nil {
+		t.Fatalf("read mcp_config.json: %v", err)
+	}
+	var got agyMCPConfig
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal mcp_config.json: %v", err)
+	}
+	if _, ok := got.MCPServers["spannercg"]; !ok {
+		t.Fatalf("missing spannercg server in merged config")
+	}
+	gsrv, ok := got.MCPServers["gopls"]
+	if !ok {
+		t.Fatalf("missing gopls server in merged config")
+	}
+	if gsrv.Command != fakeGopls || len(gsrv.Args) != 1 || gsrv.Args[0] != "mcp" {
+		t.Fatalf("unexpected gopls server command/args: %+v", gsrv)
+	}
+	if gsrv.Env["GOWORK"] != "off" || gsrv.Env["GOPROXY"] != "off" || gsrv.Env["GOMODCACHE"] != "/tmp/gomodcache" {
+		t.Fatalf("unexpected gopls env: %+v", gsrv.Env)
+	}
+	if !gsrv.Tools["go_package_api"].Eager || !gsrv.Tools["go_diagnostics"].Eager || !gsrv.Tools["go_symbol_references"].Eager {
+		t.Fatalf("expected 3 eager gopls tools, got %+v", gsrv.Tools)
+	}
+}
