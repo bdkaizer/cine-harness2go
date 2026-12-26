@@ -263,7 +263,7 @@ func DefaultProjectConfig() ProjectConfig {
 			TimeoutSec:         300,
 			StaticAuditMode:    "advisory",
 			LLMJudgeGate:       "fail_first_blocking",
-			LLMJudgeTimeoutSec: 360,
+			LLMJudgeTimeoutSec: 600,
 			MaxAdversarialTest: 3,
 		},
 		Work: WorkConfig{

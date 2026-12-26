@@ -146,9 +146,9 @@ func JudgePatchWithLLM(
 	timeoutSec := opts.TimeoutSec
 	if timeoutSec <= 0 {
 		if opts.FailFirst {
-			timeoutSec = 420
+			timeoutSec = 600
 		} else {
-			timeoutSec = 300
+			timeoutSec = 420
 		}
 	}
 	maxCtxBytes := opts.MaxContextBytes
@@ -462,10 +462,14 @@ func IsVerifyGatePassing(score map[string]any, staticMode, llmGate string) bool 
 				gate = LLMJudgeGateFailFirstBlocking
 			}
 		}
+		verdict, _ := score["llm_judge_verdict"].(string)
 		switch gate {
 		case LLMJudgeGateAdvisory:
 			// Never blocks.
 		case LLMJudgeGateAllBlocking:
+			if strings.EqualFold(strings.TrimSpace(verdict), "error") {
+				return false
+			}
 			if ff, ok := intFromScoreAny(score["fail_first_repros"]); ok && ff > 0 {
 				return false
 			}
@@ -473,6 +477,9 @@ func IsVerifyGatePassing(score map[string]any, staticMode, llmGate string) bool 
 				return false
 			}
 		default: // fail_first_blocking
+			if strings.EqualFold(strings.TrimSpace(verdict), "error") {
+				return false
+			}
 			if ff, ok := intFromScoreAny(score["fail_first_repros"]); ok && ff > 0 {
 				return false
 			}
@@ -488,7 +495,7 @@ func llmJudgeReportPassesGate(rep LLMJudgeReport, gate string) bool {
 	case LLMJudgeGateAllBlocking:
 		return rep.Verdict != "error" && rep.FailFirstRepros == 0 && rep.BlockingCount == 0
 	default: // fail_first_blocking
-		return rep.FailFirstRepros == 0
+		return rep.Verdict != "error" && rep.FailFirstRepros == 0
 	}
 }
 
