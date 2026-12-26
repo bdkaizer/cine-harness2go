@@ -491,7 +491,7 @@ type ValidationError struct {
 	Problems []string
 }
 
-// Error joins all collected validation messages with `" | "` matching tree.py:378.
+// Error joins all collected validation messages with `" | "`.
 func (e *ValidationError) Error() string {
 	return strings.Join(e.Problems, " | ")
 }
@@ -960,7 +960,7 @@ type DiversityStats struct {
 }
 
 // Diversity computes the pairwise non-blank line Jaccard similarity over trees,
-// rounded to 4 decimal places matching tree.py:diversity.
+// rounded to 4 decimal places.
 func Diversity(trees map[string]Tree) DiversityStats {
 	names := make([]string, 0, len(trees))
 	for k := range trees {
@@ -990,7 +990,7 @@ func Diversity(trees map[string]Tree) DiversityStats {
 			sigBuilder.WriteByte(0)
 			sigBuilder.WriteString(content)
 			sigBuilder.WriteByte(0)
-			for _, ln := range splitLinesPython(content) {
+			for _, ln := range splitLinesUniversal(content) {
 				if strings.TrimSpace(ln) != "" {
 					ls[rel+":"+ln] = struct{}{}
 				}
@@ -1029,7 +1029,7 @@ func Diversity(trees map[string]Tree) DiversityStats {
 	}
 }
 
-func splitLinesPython(s string) []string {
+func splitLinesUniversal(s string) []string {
 	if s == "" {
 		return nil
 	}

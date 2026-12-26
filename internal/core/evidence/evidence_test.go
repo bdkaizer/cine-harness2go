@@ -239,7 +239,7 @@ func TestFnmatchGoldenParityViaAssertNoLeakPaths(t *testing.T) {
 		}
 		gotErr := evidence.AssertNoLeakPaths(root, []string{tc.Pattern})
 		gotMatch := gotErr != nil
-		// Note: for patterns where Python top-level match is false, check if suffix `*/pat` explains it.
+		// Note: for patterns where top-level match is false, check if suffix `*/pat` explains it.
 		if tc.Pattern == "answers/*" && tc.Name == "other/answers/rubric.json" {
 			if !gotMatch {
 				t.Fatalf("AssertNoLeakPaths should match nested %q against %q", tc.Name, tc.Pattern)

@@ -1033,7 +1033,7 @@ func replaySchedStates(t *testing.T, traceName string, kVal int, schedRoot strin
 
 				switch {
 				case pStep == "DomStepRetain" && cStep == "DomStepCheckResume":
-					// Causal prefix retain before task tIdx (`schedule.py:769`).
+					// Causal prefix retain before task tIdx.
 					if err := libs["agg"][d].Retain(allTasks[:tIdx-1]); err != nil {
 						t.Fatal(err)
 					}

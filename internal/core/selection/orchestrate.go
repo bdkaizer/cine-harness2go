@@ -112,7 +112,7 @@ func FormatStructuredChoice(so map[string]any) string {
 
 // RunSelection anonymizes delivered candidate artifacts into
 // `<workDir>/selection/<mode><k>/`, invokes `prop`, and falls back
-// deterministically on selector or choice-parse errors (`selection.py:run_selection`).
+// deterministically on selector or choice-parse errors.
 func RunSelection(
 	ctx context.Context,
 	taskID string,
@@ -271,7 +271,7 @@ func RunSelection(
 
 // ReflectAdoption builds `<workDir>/reflection/<mode><k>/`, calls `prop` with
 // `experience.<mode><k>`, distils a supported `<experience>` entry, updates
-// `sel.Experience`, and re-persists `selection.json` (`selection.py:reflect_adoption`).
+// `sel.Experience`, and re-persists `selection.json`.
 func ReflectAdoption(
 	ctx context.Context,
 	taskID string,

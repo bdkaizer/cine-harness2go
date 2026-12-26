@@ -132,7 +132,7 @@ func Fingerprint(dir string, extraIgnoreNames ...string) (string, error) {
 		_, _ = h.Write([]byte{0})
 		data, readErr := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
 		if readErr != nil {
-			// Match runmark.py fallback sentinel when a transient file becomes unreadable.
+			// Use fallback sentinel when a transient file becomes unreadable.
 			_, _ = h.Write([]byte("<unreadable>"))
 		} else {
 			_, _ = h.Write(data)

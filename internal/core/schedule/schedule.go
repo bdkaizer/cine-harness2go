@@ -2,7 +2,7 @@
 // seeded task-stream ordering (`StreamOrder`, `TaskStream`), crash-safe
 // `summary.json` resumption and `flock` merging, and task/domain/sweep drivers
 // (`RunTask`, `RunDomain`, `RunSweep`) with strict per-mode causal `Library`
-// isolation (`schedule.py`).
+// isolation.
 package schedule
 
 import (
@@ -122,7 +122,7 @@ func (n Namespace) TaskDir(root, taskID string) string {
 }
 
 // NamespaceGlob returns the bare and suffixed glob patterns matching seeded,
-// tagged, and bare namespaces (`schedule.py:Namespace.glob`).
+// tagged, and bare namespaces.
 func NamespaceGlob(benchmark, substrate string, k int, mode string) (bare, suffixed string) {
 	if mode == "" {
 		mode = "*"
@@ -207,7 +207,7 @@ type OrderedStream struct {
 }
 
 // TaskStream resolves the ordered task stream per domain after applying
-// `OnlyDomains`, `OnlyTasks`, and `MaxTasks` filters (`schedule.py:task_stream`).
+// `OnlyDomains`, `OnlyTasks`, and `MaxTasks` filters.
 func TaskStream(adapter bench.BenchmarkAdapter, opts StreamOptions) (OrderedStream, error) {
 	split := opts.Split
 	if split == "" {

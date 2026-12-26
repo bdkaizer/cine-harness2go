@@ -13,7 +13,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/spec"
 )
 
-// Version identifies the prompt pack revision matching prompts.py.
+// Version identifies the prompt pack revision.
 const Version = "harness2-1"
 
 //go:embed templates/*.md

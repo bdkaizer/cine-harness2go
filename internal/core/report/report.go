@@ -1,6 +1,6 @@
 // Package report aggregates post-hoc `judged.json` rows and task `summary.json`
 // metadata into printable benchmark tables, `k=1` noise-floor notes, and
-// pick-provenance / mixed-unit sanity warnings (`report.py` & `cli/report.py`).
+// pick-provenance / mixed-unit sanity warnings.
 package report
 
 import (
@@ -35,7 +35,7 @@ func ModeLabel(mode string) string {
 }
 
 // Summary holds aggregated score, provenance, fallback, and spend figures for
-// one `(Mode, K)` cell (`report.py:Summary`).
+// one `(Mode, K)` cell.
 type Summary struct {
 	Mode           string
 	K              int
@@ -56,7 +56,7 @@ func (s Summary) Name() string {
 	return fmt.Sprintf("%s k=%d", ModeLabel(s.Mode), s.K)
 }
 
-// Line formats one summary row matching `report.py:Summary.line`.
+// Line formats one summary row.
 func (s Summary) Line(benchName string) string {
 	if s.N == 0 || s.Score == nil {
 		return fmt.Sprintf("  %s: no graded task", s.Name())
@@ -104,7 +104,7 @@ func pickKind(r judge.Scored) string {
 }
 
 // Summarise groups `rows` by `(Mode, K)`, excluding ungraded rows from score
-// denominators rather than treating them as zeros (`report.py:summarise`).
+// denominators rather than treating them as zeros.
 func Summarise(
 	rows []judge.Scored,
 	fellBack map[ModeKey]int,
@@ -187,7 +187,7 @@ func Summarise(
 }
 
 // Render formats `summaries` into the printable multi-line report block
-// matching `report.py:render`.
+// into a human-readable summary table.
 func Render(summaries []Summary, title, benchName string) string {
 	var lines []string
 	if title != "" {
@@ -270,7 +270,7 @@ func Render(summaries []Summary, title, benchName string) string {
 }
 
 // SpendAndFallbacks scans `<nsDir>/*/summary.json` to sum stage fallbacks and
-// improver USD spend per `(mode, k)` (`cli/report.py:_spend_and_fallbacks`).
+// improver USD spend per `(mode, k)`.
 func SpendAndFallbacks(nsDir string, modes []string, k int) (fellBack map[ModeKey]int, usd map[ModeKey]float64) {
 	fellBack = make(map[ModeKey]int)
 	usd = make(map[ModeKey]float64)

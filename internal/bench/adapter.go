@@ -85,25 +85,25 @@ type DeliverableAssetsProvider interface {
 }
 
 // PromptsForProvider is an optional capability supplying task-specific prompt
-// overlays (`spec.py:resolve_prompts`).
+// overlays.
 type PromptsForProvider interface {
 	PromptsFor(taskID string) spec.BenchPrompts
 }
 
 // ReferenceDomainOrderProvider is an optional capability supplying a benchmark's
-// frozen canonical domain ordering when `seed == nil` (`schedule.py:171`).
+// frozen canonical domain ordering when `seed == nil`.
 type ReferenceDomainOrderProvider interface {
 	ReferenceDomainOrder() []string
 }
 
 // ArtifactsIntactProvider is an optional capability verifying that cached
-// execution artifacts inside runDir have not been tampered with (`schedule.py:447`).
+// execution artifacts inside runDir have not been tampered with.
 type ArtifactsIntactProvider interface {
 	ArtifactsIntact(runDir string) bool
 }
 
 // ExecuteManyProvider is an optional capability batching multiple independent
-// rollouts against the same harnessDir (`schedule.py:480`).
+// rollouts against the same harnessDir.
 type ExecuteManyProvider interface {
 	ExecuteMany(ctx context.Context, taskID, harnessDir string, runIDs []string) ([]string, error)
 }

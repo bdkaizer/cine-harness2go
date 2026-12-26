@@ -39,7 +39,7 @@ func TestLibraryCausalPrefixAndModeIsolation(t *testing.T) {
 	// Add task 1 and task 2 to aggLib, and task 1 to seqLib.
 	exp1 := &library.Experience{
 		Cue:        "when signed credits appear in a ledger CSV",
-		Lesson:     "preserve negative signs in scripts/summarize.py",
+		Lesson:     "preserve negative signs in scripts/summarize.go",
 		Evidence:   "inv1 vs base1 trajectory contrast",
 		Confidence: "high",
 	}

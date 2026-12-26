@@ -15,7 +15,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 )
 
-// Marker filename and schema version constants matching runmark.py.
+// Marker filename and schema version constants.
 const (
 	// MarkFile is the completion marker filename written inside finished run directories.
 	MarkFile = ".adapt_complete"

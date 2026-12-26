@@ -251,7 +251,7 @@ func (l *Library) forgetUnlocked(taskIDs []string) error {
 }
 
 // Retain prunes the library to strictly those entries whose slugs belong to
-// precedingTaskIDs, enforcing causal task ordering (`schedule.py:769`).
+// precedingTaskIDs, enforcing causal task ordering.
 func (l *Library) Retain(precedingTaskIDs []string) error {
 	return fsx.WithFlock(context.Background(), l.LockPath(), func() error {
 		keep := make(map[string]struct{}, len(precedingTaskIDs))
@@ -419,7 +419,7 @@ func (l *Library) rebuildIndexUnlocked() (string, error) {
 	return idxPath, nil
 }
 
-// Inventory produces a one-line human-readable component summary matching library.py:_inventory.
+// Inventory produces a one-line human-readable component summary.
 func Inventory(surface tree.SurfaceSpec, t tree.Tree) string {
 	var nSkills, nSubs, nScripts, nPlugins, nHooks int
 	skillPfx := surface.SkillDir + "/"

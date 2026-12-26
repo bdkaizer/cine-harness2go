@@ -49,7 +49,7 @@ func TestTrajectoryRendererGoldensAndAgyTranscript(t *testing.T) {
 	// Native agy transcript_full.jsonl + synthetic RunnerExit rendering (§2.6).
 	txSample := strings.Join([]string{
 		`{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\nReconcile ledger.csv\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"}`,
-		`{"step_index":1,"type":"PLANNER_RESPONSE","thought":"Check rows","content":"Reading file.","tool_calls":[{"name":"run_command","args":{"CommandLine":"python3 scripts/sum.py"}}]}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","thought":"Check rows","content":"Reading file.","tool_calls":[{"name":"run_command","args":{"CommandLine":"sh scripts/sum.sh"}}]}`,
 		`{"step_index":2,"type":"GENERIC","status":"DONE","exit_code":0,"content":"Created At: 2026-12-20\nCompleted At: 2026-12-20\nTotal: 85.15"}`,
 		`{"step_index":3,"type":"GENERIC","status":"ERROR","error":"tool call denied by pre-tool hook","content":""}`,
 		`{"step_index":4,"type":"SYSTEM_MESSAGE","content":"subagent completed"}`,
@@ -60,7 +60,7 @@ func TestTrajectoryRendererGoldensAndAgyTranscript(t *testing.T) {
 		"[USER] Reconcile ledger.csv",
 		"[THINKING] Check rows",
 		"[ASSISTANT] Reading file.",
-		`[ACTION] run_command({"CommandLine": "python3 scripts/sum.py"})`,
+		`[ACTION] run_command({"CommandLine": "sh scripts/sum.sh"})`,
 		"[OBSERVATION] Total: 85.15",
 		"[OBSERVATION ERROR] tool call denied by pre-tool hook",
 		"[HARNESS] subagent completed",

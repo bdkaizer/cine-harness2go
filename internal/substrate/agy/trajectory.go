@@ -152,7 +152,7 @@ func renderAgyTranscriptStep(
 				if name == "" {
 					name = "tool"
 				}
-				argsStr := marshalPythonStyleJSON(tc["args"])
+				argsStr := marshalSpacedJSON(tc["args"])
 				*lines = append(*lines, fmt.Sprintf("[ACTION] %s(%s)", name, ClipTrajectoryText(argsStr, argsTrunc)))
 			}
 		}
@@ -224,7 +224,7 @@ func renderAgyStreamEvent(ev map[string]any, kind string, obsTrunc, argsTrunc in
 				params = ti["parameters"]
 				out = ti["output"]
 			}
-			*lines = append(*lines, fmt.Sprintf("[ACTION] %s(%s)", name, ClipTrajectoryText(marshalPythonStyleJSON(params), argsTrunc)))
+			*lines = append(*lines, fmt.Sprintf("[ACTION] %s(%s)", name, ClipTrajectoryText(marshalSpacedJSON(params), argsTrunc)))
 			if outStr, ok := out.(string); ok && strings.TrimSpace(outStr) != "" {
 				*lines = append(*lines, "[OBSERVATION] "+ClipTrajectoryText(outStr, obsTrunc))
 			}
@@ -312,7 +312,7 @@ func renderOpenCodeEvent(ev map[string]any, obsTrunc, argsTrunc int, lines *[]st
 		tout := firstNonNil(state["output"], state["result"], part["output"])
 		argsStr := ""
 		if tin != nil {
-			argsStr = marshalPythonStyleJSON(tin)
+			argsStr = marshalSpacedJSON(tin)
 		}
 		*lines = append(*lines, fmt.Sprintf("[ACTION] %s(%s)", name, ClipTrajectoryText(argsStr, argsTrunc)))
 		if status == "error" {
@@ -350,9 +350,9 @@ func floatField(m map[string]any, k string) (float64, bool) {
 	return v, ok
 }
 
-// marshalPythonStyleJSON serializes v without HTML escaping and inserts spaces
-// after `:` and `,` outside string literals so JSON args match Python's `json.dumps`.
-func marshalPythonStyleJSON(v any) string {
+// marshalSpacedJSON serializes v without HTML escaping and inserts spaces
+// after `:` and `,` outside string literals for canonical trajectory formatting.
+func marshalSpacedJSON(v any) string {
 	if v == nil {
 		return ""
 	}

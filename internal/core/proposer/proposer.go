@@ -1,7 +1,7 @@
 // Package proposer runs agentic improver, selector, and reflection sessions
 // against an isolated on-disk evidence workspace (`context/` + `MISSION.md`),
 // providing content-addressed audit caching, directory harvesting, retry
-// handling, and Antigravity CLI (`agy`) integration (`proposer.py` + §2.1).
+// handling, and Antigravity CLI (`agy`) integration (`spec/agy-cli.lock.md` §2.1).
 package proposer
 
 import (
@@ -809,7 +809,7 @@ func (c *AgyChannel) writeAudit(r *Reply, mission, system, cacheKey string) {
 
 // CallFingerprint computes a 16-hex-character SHA-256 cache key over label,
 // mission, system, resolved contextDir path, and all non-`__pycache__` files
-// inside contextDir (`proposer.py:_call_fingerprint`).
+// inside contextDir.
 func CallFingerprint(label, mission, system, contextDir string) string {
 	return RequestFingerprint("", CallRequest{
 		Label:      label,

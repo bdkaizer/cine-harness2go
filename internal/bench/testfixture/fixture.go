@@ -1,6 +1,6 @@
 // Package testfixture provides a fast, pure-Go deterministic BenchmarkAdapter
 // and Proposer fixture for unit-testing core schedule, selection, library, and
-// judge workflows without invoking external LLM CLIs or Python.
+// judge workflows without invoking external LLM CLIs.
 package testfixture
 
 import (

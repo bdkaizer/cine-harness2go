@@ -166,13 +166,13 @@ func TestTrivialSelectionAtK1NoSelectorCallAndExperienceParse(t *testing.T) {
 	}
 
 	// NO_ENTRY reflection returns nil Experience while preserving <edits>.
-	edits, expNo, err := selection.ParseExperience("<edits>\ncomponent: scripts/summarize.py\n</edits>\nNO_ENTRY")
+	edits, expNo, err := selection.ParseExperience("<edits>\ncomponent: scripts/summarize.go\n</edits>\nNO_ENTRY")
 	if err != nil || expNo != nil || edits == "" {
 		t.Fatalf("expected NO_ENTRY -> nil exp with edits, got (%q, %+v, %v)", edits, expNo, err)
 	}
 
 	// Valid reflection parses cue/lesson/evidence/confidence.
-	reply := "<edits>\ncomponent: system.md\n</edits>\n<experience>\nheader without colon\ncue: signed amounts\nlesson: keep negative signs in scripts/summarize.py\nevidence: inv1 vs base1\nconfidence: high\n</experience>"
+	reply := "<edits>\ncomponent: system.md\n</edits>\n<experience>\nheader without colon\ncue: signed amounts\nlesson: keep negative signs in scripts/summarize.go\nevidence: inv1 vs base1\nconfidence: high\n</experience>"
 	_, expOK, err := selection.ParseExperience(reply)
 	if err != nil || expOK == nil || expOK.Cue != "signed amounts" {
 		t.Fatalf("valid reflection failed: %+v, err=%v", expOK, err)
@@ -183,14 +183,14 @@ func TestTrivialSelectionAtK1NoSelectorCallAndExperienceParse(t *testing.T) {
 		t.Fatalf("incomplete experience should be nil: (%+v, %v)", incExp, incErr)
 	}
 
-	// H1: prose quoting `"pass_rate"` inside <edits> must be accepted just like Python selection.py:504,
+	// H1: prose quoting `"pass_rate"` inside <edits> must be accepted,
 	// while an unquoted grader marker (`deterministic_eval_result`) inside <experience> is blocked.
 	if _, qExp, qErr := selection.ParseExperience(`<edits>
 fixed the "pass_rate" column parser
 </edits>
 <experience>
 cue: parsing CSV headers
-lesson: quote headers in scripts/summarize.py
+lesson: quote headers in scripts/summarize.go
 evidence: inv1 vs base1
 </experience>`); qErr != nil || qExp == nil {
 		t.Fatalf("expected quoted pass_rate in <edits> prose to be accepted (H1), got (%+v, %v)", qExp, qErr)
