@@ -33,3 +33,16 @@ Both Gram and GemVM query the unified 7-repo SCIP-overlaid SQLite SpannerCG inde
 - **On LG Gram (`agv`):** Always pass `projectPath: "/home/wdk/.local/share/cine-graph-all"` to `spannercg_explore` (or run `spannercg explore -p ~/.local/share/cine-graph-all "<query>"`). Do **not** rely on legacy Omni `spannercg.json` endpoints (`127.0.0.1:15000`).
 - **On Gemini VM (`gemvm`):** Query `/tmp/cine-graph-all` (`cg-explore /tmp/cine-graph-all "<query>"`).
 - Keep queries narrow (`maxFiles: 2`, 1–3 symbols, scoped by repo/package) for call flows and blast radius before broad file reads; treat returned verbatim source as already read.
+
+## 3. Shared `convergence-queue` Review CLI (Gram + GemVM, Orthogonal to `charness2go`)
+
+`convergence-queue` (reading each repository's `docs/review-tracks.json` + `docs/CODE_REVIEW_PROMPTS.md`) is strictly orthogonal to `charness2go` and works identically on LG Gram and Gemini VM:
+
+- **On LG Gram (`agv`):** Installed at `~/cine/.bin/convergence-queue` (on `PATH`).
+- **On Gemini VM (`gemvm`):** Installed at `/tmp/cine-bin/convergence-queue` (built automatically by `spannercg-omni-boot-gemvm.sh` and `scripts/ci.sh`). If not yet built in a fresh VM shell, compile it offline in `< 1s` from the bundled pure-stdlib `cine-tools` source:
+  ```bash
+  if [ ! -x /tmp/cine-bin/convergence-queue ] && [ -f /tmp/cine-bundles/cine-tools.bundle ]; then
+    tmp_cq="$(mktemp -d /tmp/cine-tools-cq.XXXXXX)" && git clone -q /tmp/cine-bundles/cine-tools.bundle "$tmp_cq" && mkdir -p /tmp/cine-bin && (cd "$tmp_cq" && GOWORK=off go build -o /tmp/cine-bin/convergence-queue ./cmd/convergence-queue) && rm -rf "$tmp_cq"
+  fi
+  ```
+- Remove temporary `.convergence-queue.json*` checkpoint files before exporting patches.

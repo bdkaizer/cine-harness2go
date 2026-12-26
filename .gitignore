@@ -23,3 +23,8 @@ __pycache__/
 !/dependencies/README.md
 !/dependencies/PINNED.md
 !/dependencies/ASSETS.json
+
+# Local convergence-queue checkpoint files
+.convergence-queue.json
+.convergence-queue.json.lock
+.convergence-queue.json.tmp*
