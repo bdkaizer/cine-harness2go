@@ -763,6 +763,12 @@ func IngestVMOutputs(ctx context.Context, st *store.Store, opts IngestVMOptions)
 						rec.Status = "failed"
 						if em, ok := scoreMap["error"].(string); ok && em != "" {
 							rec.Error = em
+						} else if v, ok := scoreMap["llm_judge_verdict"].(string); ok && strings.EqualFold(strings.TrimSpace(v), "error") {
+							if lj, ok := scoreMap["llm_judge"].(LLMJudgeReport); ok && strings.TrimSpace(lj.Error) != "" {
+								rec.Error = "layer 3 llm judge error: " + strings.TrimSpace(lj.Error)
+							} else {
+								rec.Error = "layer 3 llm judge returned error verdict"
+							}
 						} else if ff, ok := intFromScoreAny(scoreMap["fail_first_repros"]); ok && ff > 0 {
 							rec.Error = fmt.Sprintf("layer 3 fail-first judge reproduced %d defect(s)", ff)
 						} else if lb, ok := intFromScoreAny(scoreMap["llm_blocking"]); ok && lb > 0 && effLLMGate == LLMJudgeGateAllBlocking {

@@ -199,7 +199,7 @@
     "llm_judge": false,
     "fail_first_judge": false,
     "llm_judge_gate": "fail_first_blocking",
-    "llm_judge_timeout_sec": 360,
+    "llm_judge_timeout_sec": 600,
     "max_adversarial_tests": 3
   },
   "work": {

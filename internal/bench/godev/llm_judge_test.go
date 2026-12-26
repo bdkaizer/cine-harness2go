@@ -193,6 +193,18 @@ func TestJudgePatchWithLLMFailFirstClassification(t *testing.T) {
 	if !IsVerifyGatePassing(score, StaticAuditModeAdvisory, LLMJudgeGateAdvisory) {
 		t.Error("advisory gate should pass even when FailFirstRepros == 1")
 	}
+
+	errScore := map[string]any{"n_passed": 5, "n_criteria": 5, "ci_ok": true}
+	AttachLLMJudgeToScore(errScore, LLMJudgeReport{Verdict: "error", Error: "timeout"}, LLMJudgeGateFailFirstBlocking)
+	if IsVerifyGatePassing(errScore, StaticAuditModeAdvisory, LLMJudgeGateFailFirstBlocking) {
+		t.Error("fail_first_blocking gate should fail when llm_judge verdict is error")
+	}
+	if IsVerifyGatePassing(errScore, StaticAuditModeAdvisory, LLMJudgeGateAllBlocking) {
+		t.Error("all_blocking gate should fail when llm_judge verdict is error")
+	}
+	if !IsVerifyGatePassing(errScore, StaticAuditModeAdvisory, LLMJudgeGateAdvisory) {
+		t.Error("advisory gate should pass even when llm_judge verdict is error")
+	}
 }
 
 type sequenceMockJudgeChannel struct {
