@@ -39,6 +39,8 @@ type Stats struct {
 	PromotionLedger int    `json:"promotion_ledger"`
 	WebJobs         int    `json:"web_jobs"`
 	JudgeFindings   int    `json:"judge_findings"`
+	ComponentUsage  int    `json:"component_usage"`
+	LessonUsage     int    `json:"lesson_usage"`
 	LastBackfillAt  string `json:"last_backfill_at,omitempty"`
 }
 
@@ -141,20 +143,67 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 
 	if existingVer < 2 {
-		// Decision 5A: write a one-time local .v1.bak safety copy when upgrading an existing v1 database.
+		// Write a one-time local .v1.bak safety copy when upgrading an existing v1 database.
 		if existingVer == 1 && s.path != "" {
-			if fi, stErr := os.Stat(s.path); stErr == nil && fi.Size() > 0 {
-				bakPath := s.path + ".v1.bak"
-				if _, bErr := os.Stat(bakPath); errors.Is(bErr, os.ErrNotExist) {
-					if raw, rErr := os.ReadFile(s.path); rErr == nil {
-						_ = os.WriteFile(bakPath, raw, 0o600)
-					}
-				}
-			}
+			s.writePreMigrationBackup(".v1.bak")
 		}
 		if err := s.applyV2Migration(ctx, now); err != nil {
 			return err
 		}
+	}
+	if existingVer < currentSchemaVersion {
+		// Write a one-time local .v2.bak safety copy when upgrading an existing v2 database.
+		if existingVer == 2 && s.path != "" {
+			s.writePreMigrationBackup(".v2.bak")
+		}
+		if err := s.applyV3Migration(ctx, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) writePreMigrationBackup(suffix string) {
+	if fi, stErr := os.Stat(s.path); stErr == nil && fi.Size() > 0 {
+		bakPath := s.path + suffix
+		if _, bErr := os.Stat(bakPath); errors.Is(bErr, os.ErrNotExist) {
+			if raw, rErr := os.ReadFile(s.path); rErr == nil {
+				_ = os.WriteFile(bakPath, raw, 0o600)
+			}
+		}
+	}
+}
+
+func (s *Store) applyV3Migration(ctx context.Context, now string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin v3 migration: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx, schemaV3SQL); err != nil {
+		return fmt.Errorf("store: apply schema v3 tables: %w", err)
+	}
+	for _, col := range schemaV3AlterColumns {
+		exists, cErr := tableHasColumnTx(ctx, tx, col.table, col.column)
+		if cErr != nil {
+			return fmt.Errorf("store: check %s.%s: %w", col.table, col.column, cErr)
+		}
+		if !exists {
+			if _, aErr := tx.ExecContext(ctx, col.ddl); aErr != nil {
+				return fmt.Errorf("store: alter %s.%s: %w", col.table, col.column, aErr)
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)`, currentSchemaVersion, now,
+	); err != nil {
+		return fmt.Errorf("store: record schema v3 migration: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit v3 migration: %w", err)
 	}
 	return nil
 }
@@ -183,8 +232,7 @@ func (s *Store) applyV2Migration(ctx context.Context, now string) error {
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)`,
-		currentSchemaVersion, now,
+		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, ?)`, now,
 	); err != nil {
 		return fmt.Errorf("store: record schema v2 migration: %w", err)
 	}
@@ -254,6 +302,8 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		{`SELECT COUNT(*) FROM promotion_ledger`, &st.PromotionLedger},
 		{`SELECT COUNT(*) FROM web_jobs`, &st.WebJobs},
 		{`SELECT COUNT(*) FROM judge_findings`, &st.JudgeFindings},
+		{`SELECT COUNT(*) FROM component_usage`, &st.ComponentUsage},
+		{`SELECT COUNT(*) FROM lesson_usage`, &st.LessonUsage},
 	}
 	for _, c := range counts {
 		if err := s.db.QueryRowContext(ctx, c.query).Scan(c.dst); err != nil {

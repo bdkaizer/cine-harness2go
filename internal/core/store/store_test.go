@@ -243,8 +243,29 @@ func TestStoreV1ToV2MigrationBackupAndFindingsCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if stats.SchemaVersion != 2 || stats.Runs != 1 {
-		t.Fatalf("unexpected v2 stats: %+v", stats)
+	if stats.SchemaVersion != 3 || stats.Runs != 1 {
+		t.Fatalf("unexpected v3 stats: %+v", stats)
+	}
+
+	// Verify component_usage & lesson_usage CRUD.
+	if err := st.ReplaceTaskComponentUsage(ctx, "r1", "task-a", "fast", []ComponentUsageRecord{
+		{ComponentPath: "skills/go-diff-audit/SKILL.md", Kind: "skill", CallCount: 1, FirstStep: 4, HarnessFP: "abc123"},
+		{ComponentPath: "scripts/diff_summary.go", Kind: "script", CallCount: 2, FirstStep: 6, HarnessFP: "abc123"},
+	}); err != nil {
+		t.Fatalf("ReplaceTaskComponentUsage: %v", err)
+	}
+	if err := st.ReplaceTaskLessonUsage(ctx, "r1", "task-a", "fast", "activated_component", []LessonUsageRecord{
+		{LessonID: "l-1", ProposalID: "promo-1", ComponentPath: "skills/go-diff-audit/SKILL.md", UsageKind: "activated_component", CallCount: 1},
+	}); err != nil {
+		t.Fatalf("ReplaceTaskLessonUsage: %v", err)
+	}
+	cu, err := st.ListComponentUsage(ctx, UsageFilter{RunID: "r1"})
+	if err != nil || len(cu) != 2 {
+		t.Fatalf("ListComponentUsage: (%+v, %v)", cu, err)
+	}
+	lu, err := st.ListLessonUsage(ctx, UsageFilter{LessonID: "l-1"})
+	if err != nil || len(lu) != 1 {
+		t.Fatalf("ListLessonUsage: (%+v, %v)", lu, err)
 	}
 
 	// Verify findings CRUD and replacement semantics.

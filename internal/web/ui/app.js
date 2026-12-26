@@ -714,6 +714,7 @@
       api(`/api/libraries?include_confounded=${inc}`),
       api("/api/promotions"),
     ]);
+    await loadUtilityPanel();
     state.libraries = libData;
     state.promotions = promoData.promotions || [];
 
@@ -1395,6 +1396,101 @@
       banner.textContent = "Migrate failed: " + err.message;
     }
   });
+
+  async function loadUtilityPanel() {
+    const tbody = $("utility-components-tbody");
+    if (!tbody) return;
+    const kind = $("utility-kind-filter")?.value || "";
+    try {
+      const data = await api(`/api/eval/utility?kind=${encodeURIComponent(kind)}`);
+      const rep = data.report || {};
+      $("utility-summary").textContent =
+        `Tasks analyzed: ${rep.total_tasks || 0} · Components: ${rep.total_components || 0} · Promoted lessons: ${rep.total_promoted_lessons || 0} · Prune candidates: ${(rep.prune_candidates || []).length}`;
+
+      const comps = rep.components || [];
+      if (!comps.length) {
+        tbody.innerHTML = `<tr><td colspan="9" class="muted small">No usage telemetry yet. Run DB Migrate in the Gemini VM / DB tab to backfill historical trajectories.</td></tr>`;
+      } else {
+        const tagPill = (tag) => {
+          if (tag === "high_value") return `<span class="pill pill-ok">high_value</span>`;
+          if (tag === "unused_prune_candidate") return `<span class="pill pill-warn">unused_prune</span>`;
+          if (tag === "review_regression") return `<span class="pill pill-err">regression</span>`;
+          return `<span class="pill">${esc(tag || "active")}</span>`;
+        };
+        tbody.innerHTML = comps.map((c, idx) => {
+          const passStr = c.activated_all_pass_pct != null ? `${c.activated_all_pass_pct.toFixed(1)}%` : "—";
+          const deltaStr = c.pass_rate_delta_pct != null ? ` (${c.pass_rate_delta_pct >= 0 ? "+" : ""}${c.pass_rate_delta_pct.toFixed(1)}%)` : "";
+          const defStr = c.activated_defect_rate_pct != null ? `${c.activated_defect_rate_pct.toFixed(1)}%` : "—";
+          const bytesStr = `${c.file_bytes || 0} B${c.trigger_line_bytes ? ` (+${c.trigger_line_bytes} B trig)` : ""}`;
+          const canPrune = c.in_current_harness && c.kind !== "always_on" && (c.tag === "unused_prune_candidate" || c.activated_tasks === 0);
+          return `<tr>
+            <td class="mono">${esc(c.component_path)}</td>
+            <td>${esc(c.kind)}</td>
+            <td>${tagPill(c.tag)}</td>
+            <td>${c.activated_tasks} / ${c.eligible_tasks} (${(c.activation_rate_pct || 0).toFixed(1)}%)</td>
+            <td>${c.total_calls}</td>
+            <td>${passStr}${deltaStr}</td>
+            <td>${defStr}</td>
+            <td class="mono small">${bytesStr}</td>
+            <td>${canPrune ? `<button class="btn btn-danger btn-sm" data-quick-prune="${idx}">Stage Prune</button>` : "—"}</td>
+          </tr>`;
+        }).join("");
+
+        tbody.querySelectorAll("[data-quick-prune]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const c = comps[Number(btn.dataset.quickPrune)];
+            if (!c) return;
+            const removeLines = {};
+            if (c.trigger_line_num > 0) {
+              removeLines["guardrails.md"] = [c.trigger_line_num];
+            }
+            try {
+              const prop = await api("/api/promotions/prune", {
+                method: "POST",
+                body: JSON.stringify({
+                  delete_files: [c.component_path],
+                  remove_lines: removeLines,
+                  rationale: `Prune unused component ${c.component_path} (0 activations across ${c.eligible_tasks} eligible tasks)`,
+                }),
+              });
+              toast(`Staged prune proposal ${prop.id} (reversible)`);
+              await loadLessonsAndPromotions();
+              await selectPromotion(prop.id);
+            } catch (err) {
+              toast("Stage prune failed: " + err.message);
+            }
+          });
+        });
+      }
+
+      const promos = rep.promotions || [];
+      const pWrap = $("utility-promotions-wrap");
+      if (!promos.length) {
+        pWrap.innerHTML = "";
+      } else {
+        pWrap.innerHTML = `<div class="section-label">Promotion Cohort Before/After Impact</div>` +
+          promos.map((p) => {
+            const pre = p.pre_all_pass_pct != null ? `${p.pre_tasks} tasks (${p.pre_all_pass_pct.toFixed(1)}%)` : `${p.pre_tasks} tasks`;
+            const post = p.post_all_pass_pct != null ? `${p.post_tasks} tasks (${p.post_all_pass_pct.toFixed(1)}%)` : `${p.post_tasks} tasks`;
+            const delta = p.delta_all_pass_pct != null ? `${p.delta_all_pass_pct >= 0 ? "+" : ""}${p.delta_all_pass_pct.toFixed(1)}%` : "n/a";
+            return `<div class="list-item" style="margin-bottom:6px">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <strong class="mono">${esc(p.proposal_id)}</strong>
+                <span class="pill pill-info">post activations: ${p.component_activations_post}</span>
+              </div>
+              <div class="muted small" style="margin-top:4px">
+                ${esc(p.applied_at)} · mode=${esc(p.mode)} · ${p.changed_files_count} files · Pre: ${pre} → Post: ${post} · Pass Delta: <strong>${delta}</strong>
+              </div>
+            </div>`;
+          }).join("");
+      }
+    } catch (err) {
+      $("utility-summary").textContent = "Utility unavailable: " + err.message;
+    }
+  }
+
+  $("btn-reload-utility")?.addEventListener("click", loadUtilityPanel);
+  $("utility-kind-filter")?.addEventListener("change", loadUtilityPanel);
 
   // Modal
   function openModal(title, content, isDiff) {

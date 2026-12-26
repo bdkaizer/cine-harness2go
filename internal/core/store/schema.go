@@ -4,7 +4,7 @@
 // and web job history, with atomic VACUUM INTO backups for Google Drive.
 package store
 
-const currentSchemaVersion = 2
+const currentSchemaVersion = 3
 
 const schemaV1SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -301,4 +301,48 @@ var schemaV2AlterColumns = []struct {
 	{"task_results", "llm_minor", `ALTER TABLE task_results ADD COLUMN llm_minor INTEGER NOT NULL DEFAULT 0`},
 	{"task_results", "fail_first_repros", `ALTER TABLE task_results ADD COLUMN fail_first_repros INTEGER NOT NULL DEFAULT 0`},
 	{"task_results", "judge_json", `ALTER TABLE task_results ADD COLUMN judge_json TEXT NOT NULL DEFAULT ''`},
+}
+
+const schemaV3SQL = `
+CREATE TABLE IF NOT EXISTS component_usage (
+	run_id         TEXT NOT NULL,
+	task_id        TEXT NOT NULL,
+	label          TEXT NOT NULL DEFAULT '',
+	component_path TEXT NOT NULL,
+	kind           TEXT NOT NULL,            -- 'skill' | 'script' | 'subagent' | 'hook'
+	call_count     INTEGER NOT NULL DEFAULT 1,
+	first_step     INTEGER NOT NULL DEFAULT 0,
+	harness_fp     TEXT NOT NULL DEFAULT '',
+	source         TEXT NOT NULL DEFAULT 'transcript',
+	recorded_at    TEXT NOT NULL,
+	PRIMARY KEY (run_id, task_id, label, component_path),
+	FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_component_usage_comp ON component_usage(component_path, recorded_at DESC);
+
+CREATE TABLE IF NOT EXISTS lesson_usage (
+	run_id         TEXT NOT NULL,
+	task_id        TEXT NOT NULL,
+	label          TEXT NOT NULL DEFAULT '',
+	lesson_id      TEXT NOT NULL,
+	proposal_id    TEXT NOT NULL DEFAULT '',
+	component_path TEXT NOT NULL DEFAULT '',
+	usage_kind     TEXT NOT NULL,            -- 'activated_component' | 'gemvm_brief'
+	call_count     INTEGER NOT NULL DEFAULT 1,
+	recorded_at    TEXT NOT NULL,
+	PRIMARY KEY (run_id, task_id, label, lesson_id, usage_kind),
+	FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_lesson_usage_lesson ON lesson_usage(lesson_id, recorded_at DESC);
+`
+
+var schemaV3AlterColumns = []struct {
+	table  string
+	column string
+	ddl    string
+}{
+	{"task_results", "harness_fp", `ALTER TABLE task_results ADD COLUMN harness_fp TEXT NOT NULL DEFAULT ''`},
+	{"promotions", "after_harness_fp", `ALTER TABLE promotions ADD COLUMN after_harness_fp TEXT NOT NULL DEFAULT ''`},
 }

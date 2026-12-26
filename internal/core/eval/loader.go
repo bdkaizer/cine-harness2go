@@ -177,6 +177,19 @@ func loadWorkSnapshot(absDir, label string) (RunSnapshot, error) {
 			DurationSec: wr.DurationSec,
 			Error:       wr.Error,
 		}
+		if tm.RunDir == "" && tm.PatchPath != "" {
+			if cand := filepath.Dir(tm.PatchPath); cand != "" && cand != "." {
+				if st, sErr := os.Stat(cand); sErr == nil && st.IsDir() {
+					tm.RunDir = cand
+				}
+			}
+		}
+		if tm.RunDir == "" && wr.ID != "" {
+			cand := filepath.Join(absDir, wr.ID, "rollout")
+			if st, sErr := os.Stat(cand); sErr == nil && st.IsDir() {
+				tm.RunDir = cand
+			}
+		}
 		if scoreMap := wr.VerifyScore; len(scoreMap) > 0 {
 			applyRawScoreMap(&tm, scoreMap)
 		}

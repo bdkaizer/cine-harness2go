@@ -104,3 +104,76 @@ verdict: helped
 		t.Fatalf("expected idempotent counts after re-run, got %+v", stats)
 	}
 }
+
+func TestBackfillComponentAndLessonUsage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	runsDir := filepath.Join(tmp, "runs")
+
+	// Seed a work rollout with trajectory.full.jsonl + .adapt_complete.
+	workDir := filepath.Join(runsDir, "work-usage")
+	rollDir := filepath.Join(workDir, "t1", "rollout")
+	if err := os.MkdirAll(rollDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(rollDir, ".adapt_complete"), []byte(`{"harness":"abcdef0123456789"}`), 0o644)
+	traj := "{\"event\":\"tool_use\",\"tool_name\":\"read_file\",\"arguments\":{\"Path\":\"/repo/.agents/skills/go-numeric-transforms/SKILL.md\"}}\n" +
+		"{\"event\":\"tool_use\",\"tool_name\":\"run_command\",\"arguments\":{\"CommandLine\":\"go run .agents/scripts/check_bounds.go\"}}\n"
+	_ = os.WriteFile(filepath.Join(rollDir, "trajectory.full.jsonl"), []byte(traj), 0o644)
+	patchFile := filepath.Join(rollDir, "patch.diff")
+	_ = os.WriteFile(patchFile, []byte("diff --git a/x.go b/x.go\n+ok\n"), 0o644)
+
+	wsBytes, _ := json.Marshal(map[string]any{
+		"mode": "fast", "workers": 1, "duration_sec": 10.0, "total": 1, "ok": 1,
+		"results": []map[string]any{{
+			"id": "t1", "domain": "fx-math", "mode": "fast", "patch_path": patchFile,
+			"verified": true, "ok": true,
+			"verify_score": map[string]any{"n_passed": 5, "n_criteria": 5, "ci_ok": true, "vet_ok": true},
+		}},
+	})
+	_ = os.WriteFile(filepath.Join(workDir, "work_summary.json"), wsBytes, 0o644)
+
+	// Seed a promotion ledger entry linking skills/go-numeric-transforms/SKILL.md to a promoted lesson.
+	promoDir := filepath.Join(runsDir, "promotions")
+	_ = os.MkdirAll(promoDir, 0o755)
+	ledgerJSON := `[{"timestamp":"2026-01-01T00:00:00Z","action":"apply","proposal_id":"prop-1","mode":"direct","lesson_ids":["k1-agy/agg/fx-math/t1"],"changed_files":["skills/go-numeric-transforms/SKILL.md"],"always_on_bytes":2500}]`
+	_ = os.WriteFile(filepath.Join(promoDir, "ledger.json"), []byte(ledgerJSON), 0o644)
+
+	st, err := store.Open(filepath.Join(tmp, "charness.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if _, err := BackfillFromDisk(ctx, st, BackfillOptions{RunsDir: runsDir}); err != nil {
+		t.Fatalf("BackfillFromDisk: %v", err)
+	}
+
+	compRows, err := st.ListComponentUsage(ctx, store.UsageFilter{})
+	if err != nil {
+		t.Fatalf("ListComponentUsage: %v", err)
+	}
+	if len(compRows) != 2 {
+		t.Fatalf("expected 2 component_usage rows (skill + script), got %d: %+v", len(compRows), compRows)
+	}
+	lessonRows, err := st.ListLessonUsage(ctx, store.UsageFilter{})
+	if err != nil {
+		t.Fatalf("ListLessonUsage: %v", err)
+	}
+	if len(lessonRows) != 1 || lessonRows[0].LessonID != "k1-agy/agg/fx-math/t1" {
+		t.Fatalf("expected 1 attributed lesson_usage row, got %+v", lessonRows)
+	}
+
+	// Idempotent re-run must keep counts unchanged.
+	if _, err := BackfillFromDisk(ctx, st, BackfillOptions{RunsDir: runsDir}); err != nil {
+		t.Fatalf("BackfillFromDisk 2: %v", err)
+	}
+	stats, err := st.Stats(ctx)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.ComponentUsage != 2 || stats.LessonUsage != 1 {
+		t.Fatalf("expected idempotent usage counts (2, 1), got %+v", stats)
+	}
+}
