@@ -338,6 +338,58 @@ PY
   fi
 fi
 
+if [ -f docs/review-tracks.json ] && [ -f docs/CODE_REVIEW_PROMPTS.md ]; then
+  echo "==> Validating docs/review-tracks.json review catalog"
+  python3 - << 'PY'
+import json
+import sys
+
+with open("docs/review-tracks.json", encoding="utf-8") as f:
+    data = json.load(f)
+if data.get("schema_version") != 1:
+    sys.exit(f"ERROR: docs/review-tracks.json schema_version must be 1, got {data.get('schema_version')!r}")
+tracks = data.get("tracks")
+if not isinstance(tracks, list) or not tracks:
+    sys.exit("ERROR: docs/review-tracks.json must contain a non-empty tracks array")
+seen_ids, seen_slugs = set(), set()
+for idx, t in enumerate(tracks):
+    tid, slug, name, model = t.get("id"), t.get("slug", ""), t.get("name", ""), t.get("model_pass1", "")
+    if isinstance(tid, bool) or not isinstance(tid, int) or tid <= 0 or tid in seen_ids:
+        sys.exit(f"ERROR: docs/review-tracks.json tracks[{idx}] has invalid or duplicate id {tid!r}")
+    if not isinstance(slug, str) or not slug or slug in seen_slugs:
+        sys.exit(f"ERROR: docs/review-tracks.json tracks[{idx}] has invalid or duplicate slug {slug!r}")
+    if not isinstance(name, str) or not name.strip() or not isinstance(model, str) or not model.strip():
+        sys.exit(f"ERROR: docs/review-tracks.json tracks[{idx}] has empty name or model_pass1")
+    seen_ids.add(tid)
+    seen_slugs.add(slug)
+PY
+
+  CQ_BIN=""
+  if [ -n "${CONVERGENCE_QUEUE_BIN:-}" ] && [ -x "${CONVERGENCE_QUEUE_BIN}" ]; then
+    CQ_BIN="${CONVERGENCE_QUEUE_BIN}"
+  elif command -v convergence-queue >/dev/null 2>&1; then
+    CQ_BIN="convergence-queue"
+  elif [ -n "${HOME:-}" ] && [ -x "${HOME}/cine/.bin/convergence-queue" ]; then
+    CQ_BIN="${HOME}/cine/.bin/convergence-queue"
+  elif [ -x /tmp/cine-bin/convergence-queue ]; then
+    CQ_BIN="/tmp/cine-bin/convergence-queue"
+  elif [ -f /tmp/cine-bundles/cine-tools.bundle ] && command -v go >/dev/null 2>&1; then
+    CQ_SRC="$(mktemp -d "${TMPDIR:-/tmp}/cine-tools-cq.XXXXXX")"
+    if git clone -q /tmp/cine-bundles/cine-tools.bundle "$CQ_SRC" >/dev/null 2>&1 \
+       && mkdir -p /tmp/cine-bin \
+       && (cd "$CQ_SRC" && GOWORK=off go build -o /tmp/cine-bin/convergence-queue ./cmd/convergence-queue) >/dev/null 2>&1; then
+      CQ_BIN="/tmp/cine-bin/convergence-queue"
+    fi
+    rm -rf "$CQ_SRC"
+  fi
+  if [ -n "$CQ_BIN" ]; then
+    echo "==> Verifying docs/review-tracks.json against docs/CODE_REVIEW_PROMPTS.md ($CQ_BIN verify)"
+    "$CQ_BIN" verify
+  else
+    echo "==> convergence-queue not found; skipping prompt-heading verification (JSON schema validated only)"
+  fi
+fi
+
 if [ "${SKIP_LINT:-0}" != "1" ]; then
   if command -v golangci-lint >/dev/null 2>&1; then
     echo "==> Running golangci-lint config verify & run"

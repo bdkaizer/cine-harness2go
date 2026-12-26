@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "tracks": [
+    {
+      "id": 1,
+      "name": "General Full Code Review",
+      "slug": "general-full",
+      "model_pass1": "gemini-4-hydrogen-high"
+    },
+    {
+      "id": 2,
+      "name": "Completeness & Testability Deep Pass",
+      "slug": "completeness-testability",
+      "model_pass1": "gemini-4-hydrogen-high"
+    },
+    {
+      "id": 3,
+      "name": "Security, Tool Fence & Environment Scrubbing Audit",
+      "slug": "security-tool-fence",
+      "model_pass1": "gemini-4-neon-medium"
+    },
+    {
+      "id": 4,
+      "name": "Answer-Free Taint Isolation & Judging Integrity",
+      "slug": "taint-isolation-judge",
+      "model_pass1": "gemini-4-neon-medium"
+    },
+    {
+      "id": 5,
+      "name": "Concurrency, SQLite Store & Subprocess Lifecycle Safety",
+      "slug": "concurrency-store-proc",
+      "model_pass1": "gemini-4-neon-medium"
+    },
+    {
+      "id": 6,
+      "name": "Formal Spec & Oracle Parity Audit",
+      "slug": "formal-spec-oracle",
+      "model_pass1": "gemini-4-neon-medium"
+    },
+    {
+      "id": 7,
+      "name": "Harness Surface, Promotion & Budget Cap Invariants",
+      "slug": "surface-promotion-cap",
+      "model_pass1": "gemini-4-neon-medium"
+    },
+    {
+      "id": 8,
+      "name": "GemVM Handoff, Verification & Bundle Integrity",
+      "slug": "gemvm-verify-bundles",
+      "model_pass1": "gemini-4-hydrogen-high"
+    },
+    {
+      "id": 9,
+      "name": "Operational Readiness & CLI/Config UX Review",
+      "slug": "ops-cli-config",
+      "model_pass1": "gemini-4-hydrogen-high"
+    },
+    {
+      "id": 10,
+      "name": "Performance, Allocation & Scalability Review",
+      "slug": "perf-allocation",
+      "model_pass1": "gemini-4-hydrogen-high"
+    },
+    {
+      "id": 11,
+      "name": "Maintainability, Modularity & Stdlib-First Boundary",
+      "slug": "maintainability-depguard",
+      "model_pass1": "gemini-4-hydrogen-high"
+    },
+    {
+      "id": 12,
+      "name": "Focused Branch Diff Review",
+      "slug": "branch-diff",
+      "model_pass1": "gemini-4-hydrogen-high"
+    },
+    {
+      "id": 13,
+      "name": "Build, Portability & Lint-Blind-Spot Audit",
+      "slug": "build-portability",
+      "model_pass1": "gemini-4-hydrogen-high"
+    },
+    {
+      "id": 14,
+      "name": "Operator Cold-Start, Docs Drift & Devil's Advocate",
+      "slug": "docs-devils-advocate",
+      "model_pass1": "gemini-4-neon-medium"
+    }
+  ]
+}
