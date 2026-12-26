@@ -1,0 +1,49 @@
+diff --git a/internal/show/controller_test.go b/internal/show/controller_test.go
+index 1453663..6db39f1 100644
+--- a/internal/show/controller_test.go
++++ b/internal/show/controller_test.go
+@@ -455,3 +455,44 @@ func TestControllerPauseResumeJumpToAbortAndConcurrentRunGuard(t *testing.T) {
+ 		t.Fatalf("state after Abort: got %s, want %s", got, SessionAborted)
+ 	}
+ }
++
++func TestControllerPreservesCallerWithOnStatusOption(t *testing.T) {
++	t.Parallel()
++
++	disp, scene, plan := buildShowFixture(t, true)
++	clk := newFakeClock()
++
++	var (
++		mu       sync.Mutex
++		observed []sequencer.State
++	)
++	ctrl, err := NewController(Config{
++		Dispatcher: disp,
++		Scene:      scene,
++		Plan:       plan,
++		Clock:      clk,
++		SequencerOpts: []sequencer.Option{
++			sequencer.WithOnStatus(func(st sequencer.Status) {
++				mu.Lock()
++				observed = append(observed, st.State)
++				mu.Unlock()
++			}),
++		},
++	})
++	if err != nil {
++		t.Fatalf("NewController: %v", err)
++	}
++	if err := ctrl.Run(context.Background()); err != nil {
++		t.Fatalf("Run: %v", err)
++	}
++
++	mu.Lock()
++	count := len(observed)
++	mu.Unlock()
++	if count == 0 {
++		t.Fatalf("caller-supplied sequencer.WithOnStatus was overwritten and never invoked")
++	}
++	if got := ctrl.Snapshot().State; got != SessionCompleted {
++		t.Fatalf("expected controller state SessionCompleted, got %s", got)
++	}
++}

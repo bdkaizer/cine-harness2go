@@ -1,0 +1,94 @@
+diff --git a/internal/journal/journal_test.go b/internal/journal/journal_test.go
+index 3eecc42..bdc2fd5 100644
+--- a/internal/journal/journal_test.go
++++ b/internal/journal/journal_test.go
+@@ -570,3 +570,66 @@ func TestCompactRenameFailureAndReadBoundedEOF(t *testing.T) {
+ 		t.Fatalf("nonl RecoveryReport: %+v", rep)
+ 	}
+ }
++
++func TestAppendAndLatestTakesDeepCloneSyncRefSubfields(t *testing.T) {
++	t.Parallel()
++
++	st, _, err := Open(filepath.Join(t.TempDir(), "sync-clone.ndjson"))
++	if err != nil {
++		t.Fatalf("Open: %v", err)
++	}
++	defer st.Close()
++
++	take := sampleTake("scn_1", "shot_1", 1, true, "sync-deep-clone")
++	take.SyncRef = &cine.SyncReference{
++		WallClock: "2026-12-25T20:00:00Z",
++		Timecode: &cine.SMPTETimecode{
++			Hours:   1,
++			Minutes: 2,
++			Seconds: 3,
++			Frames:  4,
++			Rate:    cine.FrameRate{Num: 24, Den: 1},
++		},
++		SpeedRatio: &cine.SpeedRatio{
++			CaptureFPS:  cine.FrameRate{Num: 48, Den: 1},
++			PlaybackFPS: cine.FrameRate{Num: 24, Den: 1},
++		},
++		AudioSample: &cine.AudioSampleClock{SampleRateHz: 48000, SampleCount: 96000},
++		Beat:        &cine.MusicalTime{BPMHundredths: 12000, Bar: 1, Beat: 2, Subdivision: 4},
++	}
++
++	if _, err := st.Append(take, false); err != nil {
++		t.Fatalf("Append: %v", err)
++	}
++
++	// Mutate caller's nested SyncRef pointer subfields after Append.
++	take.SyncRef.Timecode.Frames = 99
++	take.SyncRef.SpeedRatio.CaptureFPS.Num = 120
++	take.SyncRef.AudioSample.SampleCount = 1234567
++	take.SyncRef.Beat.Bar = 77
++
++	got := st.LatestTakes(Query{})
++	if len(got) != 1 || got[0].SyncRef == nil {
++		t.Fatalf("LatestTakes = %+v, want 1 take with SyncRef", got)
++	}
++	sr := got[0].SyncRef
++	if sr.Timecode == nil || sr.Timecode.Frames != 4 {
++		t.Fatalf("SyncRef.Timecode.Frames mutated to %v, want 4", sr.Timecode)
++	}
++	if sr.SpeedRatio == nil || sr.SpeedRatio.CaptureFPS.Num != 48 {
++		t.Fatalf("SyncRef.SpeedRatio.CaptureFPS.Num mutated to %v, want 48", sr.SpeedRatio)
++	}
++	if sr.AudioSample == nil || sr.AudioSample.SampleCount != 96000 {
++		t.Fatalf("SyncRef.AudioSample.SampleCount mutated to %v, want 96000", sr.AudioSample)
++	}
++	if sr.Beat == nil || sr.Beat.Bar != 1 {
++		t.Fatalf("SyncRef.Beat.Bar mutated to %v, want 1", sr.Beat)
++	}
++
++	// Mutate returned LatestTakes nested subfields and verify stored copy stays intact.
++	sr.Timecode.Frames = 88
++	got2 := st.LatestTakes(Query{})
++	if got2[0].SyncRef.Timecode.Frames != 4 {
++		t.Fatalf("stored SyncRef.Timecode.Frames mutated via LatestTakes to %d, want 4", got2[0].SyncRef.Timecode.Frames)
++	}
++}
+diff --git a/internal/rehearsal/rehearsal_test.go b/internal/rehearsal/rehearsal_test.go
+index e230062..22468d7 100644
+--- a/internal/rehearsal/rehearsal_test.go
++++ b/internal/rehearsal/rehearsal_test.go
+@@ -409,3 +409,18 @@ func TestDiffPlansAdditionalBranchesAndEmptyTakes(t *testing.T) {
+ 		t.Fatalf("MarshalTakeCoverageJSON zero value failed: %v", err)
+ 	}
+ }
++
++func TestFormatMarkdownStripsC1ControlCharacters(t *testing.T) {
++	t.Parallel()
++
++	diff := rehearsal.PlanDiff{
++		SceneID:       "scn_c1",
++		BeforeName:    "Before\u009b31mRed",
++		AfterName:     "After\u0085Next",
++		HighestImpact: rehearsal.ImpactMinor,
++	}
++	md := rehearsal.FormatPlanDiffMarkdown(diff)
++	if strings.ContainsRune(md, '\u009b') || strings.ContainsRune(md, '\u0085') {
++		t.Fatalf("FormatPlanDiffMarkdown leaked C1 control characters: %q", md)
++	}
++}

@@ -13,7 +13,7 @@
       "solver": "gemini-4-neon-low",
       "proposer": "gemini-4-neon-high",
       "selector": "gemini-4-neon-high",
-      "judge": "gemini-4-neon-medium"
+      "judge": "gemini-4-neon-high"
     },
     "spannercg": {
       "enabled": false,
@@ -172,6 +172,19 @@
       "split": "all",
       "go_proxy_off": true,
       "spannercg": true
+    },
+    "cine-replay-v6": {
+      "description": "Suite A6: 6 real Loop 1 (staged) and Loop 2 (cine-fx) deep-audit bug-fix commits covering 32 fail-first verified bugs across concurrency, security, deep-cloning, numerical overflows, and exporter escaping",
+      "manifest": "./workloads/replay-v6/tasks.json",
+      "base_harness": "./harnesses/cine-base",
+      "k": 1,
+      "modes": [
+        "parallel"
+      ],
+      "workers": 3,
+      "tag": "neon-low",
+      "split": "all",
+      "go_proxy_off": true
     }
   },
   "verify": {

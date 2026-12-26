@@ -33,13 +33,13 @@ Use this skill whenever implementing `With*` functional options, struct clone he
 ## 2. Integer Narrowing Bounds in Options & Constructors (`int -> int32/int16/uint*`)
 
 - **Hazard:** Accepting `n int` and casting `int32(n)` / `uint16(n)` / `atomic.Int32.Store(int32(n))` after checking only `n <= 0` silently wraps on 64-bit hosts when `n > math.MaxInt32` (producing negative or truncated limits).
-- **Rule:** Validate **both** lower and upper bounds at constructor/option time (`if n <= 0 || n > math.MaxInt32 { return ErrInvalidOption }`).
+- **Rule:** Validate **both** lower and upper bounds at constructor/option time (`if n <= 0 || n > math.MaxInt32 { return ErrInvalidOption }`). For wire/protocol buffer size options (e.g., `WithMaxPacketBytes`), clamp or reject values below the protocol minimum `PacketSize` so valid datagrams are never silently truncated.
 - **Pass-1 Test:** Add a 64-bit boundary test passing `math.MaxInt32 + 1` (guarded cleanly or using `int64` / `^uint(0)>>1` check when 32-bit targets exist) asserting `errors.Is(err, ErrInvalidOption)`.
 
 ## 3. Deep-Clone Isolation Across Nested Pointer, Slice & Map Subfields
 
 - **Hazard:** Shallow dereference `cp := *src` copies top-level value fields while leaving nested pointer fields (e.g., `*cine.SyncReference` containing `*Timecode`), slices, and maps aliased to caller memory.
-- **Rule:** Recursively deep-clone every nested pointer, slice, and map field in `clone*`/`Clone*` helpers on both ingest (storing caller input) and egress (returning snapshots).
+- **Rule:** Recursively deep-clone every nested pointer, slice, and map field — including fields inside embedded cross-repo domain value structs (such as `cine.ParallelPair.LiveShotSpec.Keyframes` and `ExposureOverride`, or `cine.SyncReference.{Timecode,SpeedRatio,AudioSample,Beat}`) — in `clone*`/`Clone*` helpers on both ingest (storing caller input) and egress (returning snapshots).
 - **Pass-1 Test:** Add a bidirectional mutation-isolation test that mutates nested pointer/slice/map subfields on (a) the caller's input struct after passing it in, and (b) the returned snapshot after reading it out, asserting stored state is unchanged.
 
 ## 4. Dual-Source Telemetry Freshness & Asymmetric Debounce State Machines

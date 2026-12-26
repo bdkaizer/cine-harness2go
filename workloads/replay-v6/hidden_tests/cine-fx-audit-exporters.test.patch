@@ -1,0 +1,236 @@
+diff --git a/cmd/cine-fx-chan/main_audit_test.go b/cmd/cine-fx-chan/main_audit_test.go
+new file mode 100644
+index 0000000..3afb0a0
+--- /dev/null
++++ b/cmd/cine-fx-chan/main_audit_test.go
+@@ -0,0 +1,14 @@
++package main
++
++import (
++	"bytes"
++	"testing"
++)
++
++func TestAudit_EXP12_ChanCLIRejectsPositionalArgs(t *testing.T) {
++	var stdout, stderr bytes.Buffer
++	err := run([]string{"--scene", "nonexistent.json", "--shot", "sh1", "stray_arg"}, &stdout, &stderr)
++	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("unexpected")) {
++		t.Fatalf("expected unexpected positional argument error, got %v", err)
++	}
++}
+diff --git a/cmd/cine-fx-usda/main_audit_test.go b/cmd/cine-fx-usda/main_audit_test.go
+new file mode 100644
+index 0000000..3b350de
+--- /dev/null
++++ b/cmd/cine-fx-usda/main_audit_test.go
+@@ -0,0 +1,21 @@
++package main
++
++import (
++	"bytes"
++	"testing"
++)
++
++func TestAudit_EXP11_EXP12_USDACLIRejectsZeroClipAndPositionalArgs(t *testing.T) {
++	var stdout, stderr bytes.Buffer
++	if err := run([]string{"--scene", "nonexistent.json", "--clip-near", "0", "--clip-far", "0"}, &stdout, &stderr); err == nil {
++		t.Fatalf("expected error for --clip-near 0 --clip-far 0, got nil")
++	}
++
++	stdout.Reset()
++	stderr.Reset()
++	// Verify unexpected positional args are rejected before even opening the scene file.
++	err := run([]string{"--scene", "nonexistent.json", "stray_arg"}, &stdout, &stderr)
++	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("unexpected")) {
++		t.Fatalf("expected unexpected positional argument error, got %v", err)
++	}
++}
+diff --git a/pkg/emit/emit_audit_test.go b/pkg/emit/emit_audit_test.go
+new file mode 100644
+index 0000000..9771b50
+--- /dev/null
++++ b/pkg/emit/emit_audit_test.go
+@@ -0,0 +1,47 @@
++package emit_test
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-fx/pkg/emit"
++)
++
++func TestAudit_EXP01_RenderBlenderPythonPreventsSchemaVersionInjection(t *testing.T) {
++	b := emit.EmitBundle{
++		SchemaVersion: "1.0.0\nprint('pwned')",
++		SceneID:       "scene\u0085id\u2028next",
++		Engine:        emit.TargetBlender,
++		FPSNum:        24,
++		FPSDen:        1,
++	}
++	py, err := emit.RenderBlenderPython(b)
++	if err == nil {
++		if strings.Contains(py, "\nprint('pwned')") {
++			t.Fatalf("RenderBlenderPython allowed Python code injection via SchemaVersion:\n%s", py)
++		}
++		if strings.ContainsRune(py, '\u0085') || strings.ContainsRune(py, '\u2028') {
++			t.Fatalf("RenderBlenderPython leaked C1/Unicode line separator in comments")
++		}
++	}
++}
++
++func TestAudit_EXP07_RenderBlenderPythonRationalFPSBounds(t *testing.T) {
++	b := emit.EmitBundle{
++		SchemaVersion: "1.0.0",
++		SceneID:       "scene_ntsc",
++		Engine:        emit.TargetBlender,
++		FPSNum:        60000,
++		FPSDen:        1001,
++	}
++	py, err := emit.RenderBlenderPython(b)
++	if err != nil {
++		t.Fatalf("RenderBlenderPython: %v", err)
++	}
++	if strings.Contains(py, "scene.render.fps = 60000") {
++		t.Fatalf("RenderBlenderPython emitted raw 60000 exceeding Blender int16 fps limit:\n%s", py)
++	}
++	if !strings.Contains(py, "scene.render.fps = 60\n") {
++		t.Fatalf("expected scene.render.fps = 60, got:\n%s", py)
++	}
++}
+diff --git a/pkg/usda/usda_audit_test.go b/pkg/usda/usda_audit_test.go
+new file mode 100644
+index 0000000..0bf9f79
+--- /dev/null
++++ b/pkg/usda/usda_audit_test.go
+@@ -0,0 +1,13 @@
++package usda
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestAudit_EXP08_EscapeUSDStringStripsC1AndUnicodeLineSeparators(t *testing.T) {
++	got := escapeUSDString("shot\u0085name\u2028line\u2029para")
++	if strings.ContainsRune(got, '\u0085') || strings.ContainsRune(got, '\u2028') || strings.ContainsRune(got, '\u2029') {
++		t.Fatalf("escapeUSDString leaked C1 or Unicode line/paragraph separator: %q", got)
++	}
++}
+diff --git a/pkg/vcam/vcam_audit_test.go b/pkg/vcam/vcam_audit_test.go
+new file mode 100644
+index 0000000..97f38fa
+--- /dev/null
++++ b/pkg/vcam/vcam_audit_test.go
+@@ -0,0 +1,23 @@
++package vcam_test
++
++import (
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/cine-fx/pkg/vcam"
++)
++
++func TestAudit_EXP02_SampleTransitionRejectsExcessiveFrameCount(t *testing.T) {
++	// 50,000,000 ms * 24 fps = 1,200,000 frames (> 1,000,000 cap).
++	_, err := vcam.SampleTransition(
++		cine.Attitude{},
++		cine.Attitude{Pan: 900},
++		nil,
++		50_000_000,
++		cine.FrameRate{Num: 24, Den: 1},
++	)
++	if err == nil {
++		t.Fatalf("expected error for excessive frame count (>1M frames), got nil")
++	}
++}
+diff --git a/pkg/vfxtrack/vfxtrack_audit_test.go b/pkg/vfxtrack/vfxtrack_audit_test.go
+new file mode 100644
+index 0000000..8973c93
+--- /dev/null
++++ b/pkg/vfxtrack/vfxtrack_audit_test.go
+@@ -0,0 +1,82 @@
++package vfxtrack_test
++
++import (
++	"errors"
++	"math"
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/cine-fx/pkg/vfxtrack"
++)
++
++func TestAudit_EXP05_BuildFromSceneAppliesBaseHeading(t *testing.T) {
++	sc := cine.Scene{
++		ID:   "sc_heading",
++		Name: "Heading Test",
++		Ensemble: cine.Ensemble{
++			Slots: []cine.CameraSlot{
++				{ID: "cam_a", Realm: cine.RealmLiveAction},
++			},
++		},
++		Shots: []cine.ShotSpec{
++			{
++				ID:     "shot_1",
++				Name:   "Shot 1",
++				SlotID: "cam_a",
++				Role:   cine.RoleEstablishing,
++				Vantage: cine.Vantage{
++					PlacementTag: "tripod",
++					Position:     cine.StageCoord{X: 1, Y: 2, Z: 1.5},
++					BaseHeading:  450, // +45.0 deg
++				},
++				EquivalentFocalMM: 50,
++				Keyframes: []cine.Keyframe{
++					{ID: 1, Name: "kf1", Attitude: cine.Attitude{Pan: 100}}, // +10.0 deg -> stage pan = +55.0 deg
++				},
++			},
++		},
++	}
++	frames, _, err := vfxtrack.BuildFromScene(sc, nil, "shot_1", vfxtrack.ExportOptions{
++		FPS: cine.FrameRate{Num: 24, Den: 1},
++	})
++	if err != nil {
++		t.Fatalf("BuildFromScene: %v", err)
++	}
++	if len(frames) != 1 {
++		t.Fatalf("len(frames) = %d, want 1", len(frames))
++	}
++	if math.Abs(frames[0].RZ-55.0) > 1e-6 {
++		t.Fatalf("RZ = %v, want 55.0 (BaseHeading 45 + Pan 10)", frames[0].RZ)
++	}
++}
++
++func TestAudit_EXP06_FormatChanNoInfOverflow(t *testing.T) {
++	out, err := vfxtrack.FormatChan([]vfxtrack.ChanFrame{
++		{Frame: 1, TX: 1e305, VFOVDeg: 40},
++	}, 6)
++	if err != nil {
++		t.Fatalf("FormatChan returned unexpected error: %v", err)
++	}
++	if strings.Contains(out, "Inf") || strings.Contains(out, "NaN") {
++		t.Fatalf("FormatChan emitted non-finite token in .chan output: %q", out)
++	}
++}
++
++func TestAudit_EXP10_FormatChanEnforcesMonotonicFramesAndVFOV(t *testing.T) {
++	_, err := vfxtrack.FormatChan([]vfxtrack.ChanFrame{
++		{Frame: 2, VFOVDeg: 40},
++		{Frame: 1, VFOVDeg: 40},
++	}, 6)
++	if !errors.Is(err, vfxtrack.ErrInvalidChanLine) {
++		t.Fatalf("FormatChan non-monotonic frames err = %v, want ErrInvalidChanLine", err)
++	}
++
++	_, err = vfxtrack.FormatChan([]vfxtrack.ChanFrame{
++		{Frame: 1, VFOVDeg: 200},
++	}, 6)
++	if !errors.Is(err, vfxtrack.ErrInvalidChanLine) {
++		t.Fatalf("FormatChan out-of-range VFOV err = %v, want ErrInvalidChanLine", err)
++	}
++}

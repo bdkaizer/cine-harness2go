@@ -1,0 +1,147 @@
+diff --git a/internal/health/monitor_test.go b/internal/health/monitor_test.go
+index 935fe05..b8afc26 100644
+--- a/internal/health/monitor_test.go
++++ b/internal/health/monitor_test.go
+@@ -409,3 +409,113 @@ func TestMarshalReportJSONDeterminismAndNegZero(t *testing.T) {
+ 		t.Fatalf("MarshalReportJSON empty units = %s", emptyJSON)
+ 	}
+ }
++
++func TestMonitorPrefersNewerEventBusTelemetry(t *testing.T) {
++	t.Parallel()
++
++	t0 := time.Date(2026, 12, 25, 19, 0, 0, 0, time.UTC)
++	clk := newFakeClock(t0)
++	reg, bus := newTestRig(t, clk)
++
++	// Seed older healthy telemetry directly into Registry.
++	reg.UpdateTelemetry(unit.Telemetry{
++		UnitID:     1,
++		Online:     true,
++		MotorPower: unit.MotorsAwake,
++		UpdatedAt:  t0,
++	})
++	reg.UpdateTelemetry(unit.Telemetry{
++		UnitID:     2,
++		Online:     true,
++		MotorPower: unit.MotorsAwake,
++		UpdatedAt:  t0,
++	})
++
++	mon, err := health.NewMonitor(reg, bus, health.DefaultPolicy(), health.WithClock(clk.Now))
++	if err != nil {
++		t.Fatalf("NewMonitor: %v", err)
++	}
++
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan error, 1)
++	go func() { done <- mon.Run(ctx) }()
++	t.Cleanup(func() {
++		cancel()
++		<-done
++	})
++
++	// Publish newer E-Stop telemetry on EventBus only until the Run loop subscription consumes it.
++	clk.Advance(200 * time.Millisecond)
++	evt := unit.TelemetryUpdatedEvent{
++		Telemetry: unit.Telemetry{
++			UnitID:          1,
++			Online:          true,
++			EmergencyHalted: true,
++			MotorPower:      unit.MotorsAwake,
++			UpdatedAt:       clk.Now(),
++		},
++	}
++
++	var rep health.HealthReport
++	deadline := time.Now().Add(2 * time.Second)
++	for time.Now().Before(deadline) {
++		bus.Publish(evt)
++		rep = mon.Evaluate()
++		if rep.Units[0].State == health.StateFaulted {
++			return
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	t.Fatalf("unit 1 state = %s (emergency_halted=%v), want faulted after newer EventBus telemetry",
++		rep.Units[0].State, rep.Units[0].EmergencyHalted)
++}
++
++func TestMonitorRecoveryFromFaultedToDegradedNotStuck(t *testing.T) {
++	t.Parallel()
++
++	t0 := time.Date(2026, 12, 25, 19, 0, 0, 0, time.UTC)
++	clk := newFakeClock(t0)
++	reg, bus := newTestRig(t, clk)
++
++	policy := health.DefaultPolicy()
++	policy.DebounceCount = 3
++
++	mon, err := health.NewMonitor(reg, bus, policy, health.WithClock(clk.Now))
++	if err != nil {
++		t.Fatalf("NewMonitor: %v", err)
++	}
++
++	// Step 1: Unit 1 enters StateFaulted immediately (E-Stop).
++	reg.UpdateTelemetry(unit.Telemetry{
++		UnitID:          1,
++		Online:          true,
++		EmergencyHalted: true,
++		MotorPower:      unit.MotorsAwake,
++		UpdatedAt:       clk.Now(),
++	})
++	reg.UpdateTelemetry(unit.Telemetry{
++		UnitID:     2,
++		Online:     true,
++		MotorPower: unit.MotorsAwake,
++		UpdatedAt:  clk.Now(),
++	})
++	rep := mon.Evaluate()
++	if rep.Units[0].State != health.StateFaulted {
++		t.Fatalf("step 1 state = %s, want faulted", rep.Units[0].State)
++	}
++
++	// Step 2: E-Stop clears, but motors are asleep/locked (degraded, not faulted).
++	// Even though consecutiveFaults (2) < DebounceCount (3), unit must NOT remain stuck in faulted.
++	clk.Advance(100 * time.Millisecond)
++	reg.UpdateTelemetry(unit.Telemetry{
++		UnitID:          1,
++		Online:          true,
++		EmergencyHalted: false,
++		MotorPower:      unit.MotorsAsleepLocked,
++		UpdatedAt:       clk.Now(),
++	})
++	rep = mon.Evaluate()
++	if rep.Units[0].State != health.StateDegraded {
++		t.Fatalf("step 2 state = %s, want degraded after clearing E-Stop with MotorsAsleepLocked", rep.Units[0].State)
++	}
++}
+diff --git a/internal/showapi/handler_test.go b/internal/showapi/handler_test.go
+index f9dadf0..be82c76 100644
+--- a/internal/showapi/handler_test.go
++++ b/internal/showapi/handler_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"math"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"path/filepath"
+@@ -508,3 +509,16 @@ func assertErrorCode(t *testing.T, body []byte, wantCode string) {
+ 		t.Fatalf("error message is empty (body=%s)", string(body))
+ 	}
+ }
++
++func TestWithMaxSSEOverflowRejected(t *testing.T) {
++	t.Parallel()
++
++	ctrl, _, _, _ := buildShowAPIFixture(t, false)
++	// On 64-bit platforms, math.MaxInt32+1 overflows int32(cfg.maxSSE) to negative.
++	if math.MaxInt > math.MaxInt32 {
++		_, err := showapi.NewServer(ctrl, showapi.WithMaxSSE(math.MaxInt32+1))
++		if !errors.Is(err, showapi.ErrInvalidOption) {
++			t.Fatalf("NewServer(WithMaxSSE(MaxInt32+1)) err = %v, want ErrInvalidOption", err)
++		}
++	}
++}

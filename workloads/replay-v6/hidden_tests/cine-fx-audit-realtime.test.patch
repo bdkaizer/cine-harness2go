@@ -1,0 +1,419 @@
+diff --git a/cmd/cine-fx-bridge/main_audit_test.go b/cmd/cine-fx-bridge/main_audit_test.go
+new file mode 100644
+index 0000000..432f9ea
+--- /dev/null
++++ b/cmd/cine-fx-bridge/main_audit_test.go
+@@ -0,0 +1,19 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"testing"
++	"time"
++)
++
++func TestAudit_RT03_BearerTokenEnvFailsClosedWhenUnset(t *testing.T) {
++	var stdout, stderr bytes.Buffer
++	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
++	defer cancel()
++
++	code := run(ctx, []string{"--listen", "127.0.0.1:0", "--bearer-token-env", "CINE_FX_AUDIT_MISSING_SECRET_VAR"}, &stdout, &stderr)
++	if code == exitOK {
++		t.Fatalf("expected non-zero exit when --bearer-token-env points to unset var, got exitOK")
++	}
++}
+diff --git a/cmd/cine-fx-capture/main_audit_test.go b/cmd/cine-fx-capture/main_audit_test.go
+new file mode 100644
+index 0000000..de354a0
+--- /dev/null
++++ b/cmd/cine-fx-capture/main_audit_test.go
+@@ -0,0 +1,42 @@
++package main
++
++import (
++	"bytes"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/bdkaizer/cine-fx/pkg/capture"
++	"github.com/bdkaizer/cine-fx/pkg/coords"
++)
++
++func TestAudit_RT11_CaptureCLIWarnsOnCorruptLines(t *testing.T) {
++	dir := t.TempDir()
++	p := filepath.Join(dir, "corrupt.ndjson")
++	lg, _, err := capture.OpenLog(p)
++	if err != nil {
++		t.Fatalf("OpenLog: %v", err)
++	}
++	if _, err := lg.Append(capture.FrameRecord{OffsetMS: 0, CameraID: 1, SlotID: "cam_a", Quat: coords.Quat{W: 1}}); err != nil {
++		t.Fatalf("Append: %v", err)
++	}
++	if err := lg.Close(); err != nil {
++		t.Fatalf("Close: %v", err)
++	}
++	// Append a corrupt truncated line.
++	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0o600)
++	if err != nil {
++		t.Fatalf("OpenFile: %v", err)
++	}
++	_, _ = f.WriteString("{corrupt json\n")
++	_ = f.Close()
++
++	var stdout, stderr bytes.Buffer
++	if err := run([]string{"--in", p, "--format", "json"}, &stdout, &stderr); err != nil {
++		t.Fatalf("run returned error: %v, stderr=%s", err, stderr.String())
++	}
++	if !strings.Contains(strings.ToLower(stderr.String()), "corrupt") {
++		t.Fatalf("expected stderr warning about corrupt lines, got %q", stderr.String())
++	}
++}
+diff --git a/pkg/capture/capture_audit_test.go b/pkg/capture/capture_audit_test.go
+new file mode 100644
+index 0000000..12bd178
+--- /dev/null
++++ b/pkg/capture/capture_audit_test.go
+@@ -0,0 +1,74 @@
++package capture_test
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/cine-fx/pkg/capture"
++	"github.com/bdkaizer/cine-fx/pkg/coords"
++)
++
++func TestAudit_RT08_CompactCleansTempFileOnRenameError(t *testing.T) {
++	dir := t.TempDir()
++	logPath := filepath.Join(dir, "take.ndjson")
++	lg, _, err := capture.OpenLog(logPath)
++	if err != nil {
++		t.Fatalf("OpenLog: %v", err)
++	}
++	defer func() { _ = lg.Close() }()
++
++	rec := capture.FrameRecord{
++		OffsetMS: 0,
++		CameraID: 1, SlotID: "cam_a",
++		Quat: coords.Quat{W: 1},
++	}
++	if _, err := lg.Append(rec); err != nil {
++		t.Fatalf("Append: %v", err)
++	}
++
++	// Replace logPath with a non-empty directory so os.Rename(tmpPath, logPath) fails.
++	if err := os.Remove(logPath); err != nil {
++		t.Fatalf("Remove: %v", err)
++	}
++	if err := os.Mkdir(logPath, 0o700); err != nil {
++		t.Fatalf("Mkdir: %v", err)
++	}
++	if err := os.WriteFile(filepath.Join(logPath, "blocker"), []byte("x"), 0o600); err != nil {
++		t.Fatalf("WriteFile: %v", err)
++	}
++
++	if err := lg.Compact(); err == nil {
++		t.Fatalf("Compact expected error when target is a non-empty directory, got nil")
++	}
++
++	tmpPath := logPath + ".compact.tmp"
++	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
++		t.Fatalf("Compact leaked temp file %s after Rename error", tmpPath)
++	}
++}
++
++func TestAudit_RT10_ExportCZMLPreservesSubSecondInterval(t *testing.T) {
++	origin := cine.GeoPose{Latitude: 44.6488, Longitude: -63.5752, ElevationMeters: 10}
++	epoch := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
++	samples := []capture.SampledFrame{
++		{FrameIndex: 0, TimeSec: 0.0, Quat: coords.Quat{W: 1}},
++		{FrameIndex: 1, TimeSec: 0.5, Quat: coords.Quat{W: 1}},
++	}
++	pkts, err := capture.ExportCZML("short_shot", origin, epoch, samples)
++	if err != nil {
++		t.Fatalf("ExportCZML: %v", err)
++	}
++	raw, err := json.Marshal(pkts)
++	if err != nil {
++		t.Fatalf("Marshal: %v", err)
++	}
++	if strings.Contains(string(raw), `"2026-01-01T00:00:00Z/2026-01-01T00:00:00Z"`) {
++		t.Fatalf("ExportCZML truncated sub-second interval to zero duration: %s", string(raw))
++	}
++}
+diff --git a/pkg/freed/freed_audit_test.go b/pkg/freed/freed_audit_test.go
+new file mode 100644
+index 0000000..55f3167
+--- /dev/null
++++ b/pkg/freed/freed_audit_test.go
+@@ -0,0 +1,107 @@
++package freed_test
++
++import (
++	"context"
++	"math"
++	"net"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++
++	"github.com/bdkaizer/cine-fx/pkg/coords"
++	"github.com/bdkaizer/cine-fx/pkg/freed"
++)
++
++func TestAudit_RT05_SmootherRejectsNonFinitePoison(t *testing.T) {
++	sm, err := freed.NewSmoother(0.5)
++	if err != nil {
++		t.Fatalf("NewSmoother: %v", err)
++	}
++	valid := freed.FrameUpdate{
++		CameraID: 1,
++		StagePos: cine.StageCoord{X: 1, Y: 2, Z: 3},
++		Quat:     coords.Quat{W: 1},
++	}
++	sm.Smooth(valid)
++
++	poison := freed.FrameUpdate{
++		CameraID: 1,
++		StagePos: cine.StageCoord{X: math.NaN(), Y: 2, Z: 3},
++		Quat:     coords.Quat{W: 1},
++	}
++	_ = sm.Smooth(poison)
++
++	after := sm.Smooth(valid)
++	if math.IsNaN(after.StagePos.X) || math.IsInf(after.StagePos.X, 0) {
++		t.Fatalf("Smoother state permanently poisoned by NaN frame: StagePos=%+v", after.StagePos)
++	}
++}
++
++func TestAudit_RT06_RT07_ListenerMaxPacketClampAndCallbackChaining(t *testing.T) {
++	var mu sync.Mutex
++	var calls []int
++	gotCh := make(chan struct{}, 2)
++
++	// RT-06: WithMaxPacketBytes(16) (< PacketSize=29) must not truncate valid 29-byte D1 packets.
++	// RT-07: Multiple WithOnUpdate options must chain, and nil must not wipe earlier callbacks.
++	l, err := freed.NewListener("127.0.0.1:0",
++		freed.WithMaxPacketBytes(16),
++		freed.WithOnUpdate(func(freed.FrameUpdate) {
++			mu.Lock()
++			calls = append(calls, 1)
++			mu.Unlock()
++			gotCh <- struct{}{}
++		}),
++		freed.WithOnUpdate(func(freed.FrameUpdate) {
++			mu.Lock()
++			calls = append(calls, 2)
++			mu.Unlock()
++			gotCh <- struct{}{}
++		}),
++		freed.WithOnUpdate(nil),
++	)
++	if err != nil {
++		t.Fatalf("NewListener: %v", err)
++	}
++	defer func() { _ = l.Close() }()
++
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	done := make(chan error, 1)
++	go func() { done <- l.Run(ctx) }()
++
++	pkt, err := freed.EncodeD1(freed.Packet{CameraID: 1, PanDeg: 15, TiltDeg: -5})
++	if err != nil {
++		t.Fatalf("EncodeD1: %v", err)
++	}
++	conn, err := net.Dial("udp", l.Addr().String())
++	if err != nil {
++		t.Fatalf("Dial UDP: %v", err)
++	}
++	defer func() { _ = conn.Close() }()
++	if _, err := conn.Write(pkt[:]); err != nil {
++		t.Fatalf("Write UDP: %v", err)
++	}
++
++	deadline := time.After(2 * time.Second)
++	for range 2 {
++		select {
++		case <-gotCh:
++		case <-deadline:
++			mu.Lock()
++			got := append([]int(nil), calls...)
++			mu.Unlock()
++			t.Fatalf("timed out waiting for chained callbacks (stats=%+v, calls=%v)", l.Stats(), got)
++		}
++	}
++	cancel()
++	<-done
++
++	mu.Lock()
++	defer mu.Unlock()
++	if len(calls) != 2 || calls[0] != 1 || calls[1] != 2 {
++		t.Fatalf("WithOnUpdate calls = %v, want [1 2]", calls)
++	}
++}
+diff --git a/pkg/receiver/receiver_audit_test.go b/pkg/receiver/receiver_audit_test.go
+new file mode 100644
+index 0000000..deaed74
+--- /dev/null
++++ b/pkg/receiver/receiver_audit_test.go
+@@ -0,0 +1,119 @@
++package receiver
++
++import (
++	"bytes"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/bdkaizer/cine-domain/pkg/cine"
++)
++
++func TestAudit_RT01_ParallelSyncRejectsCrossOriginAndNonJSON(t *testing.T) {
++	srv, err := NewServer()
++	if err != nil {
++		t.Fatalf("NewServer: %v", err)
++	}
++	body, err := json.Marshal(validPayload())
++	if err != nil {
++		t.Fatalf("Marshal: %v", err)
++	}
++
++	// Cross-site CSRF attempt with text/plain simple POST must be rejected.
++	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/parallel-sync", bytes.NewReader(body))
++	req.Header.Set("Sec-Fetch-Site", "cross-site")
++	req.Header.Set("Origin", "https://evil.example")
++	req.Header.Set("Content-Type", "text/plain")
++	rec := httptest.NewRecorder()
++	srv.Handler().ServeHTTP(rec, req)
++	if rec.Code != http.StatusForbidden {
++		t.Fatalf("cross-site POST /v1/parallel-sync status = %d, want 403 Forbidden", rec.Code)
++	}
++
++	// Non-JSON Content-Type (even without Origin) must be rejected with 415.
++	req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/parallel-sync", bytes.NewReader(body))
++	req2.Header.Set("Content-Type", "text/plain")
++	rec2 := httptest.NewRecorder()
++	srv.Handler().ServeHTTP(rec2, req2)
++	if rec2.Code != http.StatusUnsupportedMediaType {
++		t.Fatalf("text/plain POST /v1/parallel-sync status = %d, want 415 Unsupported Media Type", rec2.Code)
++	}
++}
++
++func TestAudit_RT02_CloneTransformDeepCopiesKeyframes(t *testing.T) {
++	p := validPayload()
++	p.Pair.LiveShotSpec.Keyframes = []cine.Keyframe{
++		{ID: 1, Name: "kf1", Attitude: cine.Attitude{Pan: 100}},
++	}
++	p.Pair.AnimShotSpec.Keyframes = []cine.Keyframe{
++		{ID: 2, Name: "kf2", Attitude: cine.Attitude{Pan: 200}},
++	}
++
++	// 1. Translate must not alias caller's Keyframes slice.
++	tx, err := Translate(p, nil, nil, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
++	if err != nil {
++		t.Fatalf("Translate: %v", err)
++	}
++	p.Pair.LiveShotSpec.Keyframes[0].Name = "mutated"
++	if tx.Payload.Pair.LiveShotSpec.Keyframes[0].Name != "kf1" {
++		t.Fatalf("Translate aliased caller LiveShotSpec.Keyframes: got %q, want %q", tx.Payload.Pair.LiveShotSpec.Keyframes[0].Name, "kf1")
++	}
++
++	// 2. Server.Snapshot must not alias internal Server state.
++	srv, err := NewServer()
++	if err != nil {
++		t.Fatalf("NewServer: %v", err)
++	}
++	p.Pair.LiveShotSpec.Keyframes[0].Name = "kf1"
++	body, err := json.Marshal(p)
++	if err != nil {
++		t.Fatalf("Marshal: %v", err)
++	}
++	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/parallel-sync", bytes.NewReader(body))
++	req.Header.Set("Content-Type", "application/json")
++	rec := httptest.NewRecorder()
++	srv.Handler().ServeHTTP(rec, req)
++	if rec.Code != http.StatusOK {
++		t.Fatalf("POST status = %d, body=%s", rec.Code, rec.Body.String())
++	}
++
++	snap1 := srv.Snapshot()
++	snap1.Latest.Payload.Pair.LiveShotSpec.Keyframes[0].Name = "mutated1"
++	snap1.Latest.Payload.Pair.AnimShotSpec.Keyframes[0].Name = "mutated2"
++
++	snap2 := srv.Snapshot()
++	if snap2.Latest.Payload.Pair.LiveShotSpec.Keyframes[0].Name != "kf1" {
++		t.Fatalf("Snapshot aliased LiveShotSpec.Keyframes: got %q, want %q", snap2.Latest.Payload.Pair.LiveShotSpec.Keyframes[0].Name, "kf1")
++	}
++	if snap2.Latest.Payload.Pair.AnimShotSpec.Keyframes[0].Name != "kf2" {
++		t.Fatalf("Snapshot aliased AnimShotSpec.Keyframes: got %q, want %q", snap2.Latest.Payload.Pair.AnimShotSpec.Keyframes[0].Name, "kf2")
++	}
++}
++
++func TestAudit_RT07_WithOnTransformChainsCallbacks(t *testing.T) {
++	var calls []int
++	srv, err := NewServer(
++		WithOnTransform(func(EngineTransform) { calls = append(calls, 1) }),
++		WithOnTransform(func(EngineTransform) { calls = append(calls, 2) }),
++		WithOnTransform(nil), // nil must not wipe earlier callbacks
++	)
++	if err != nil {
++		t.Fatalf("NewServer: %v", err)
++	}
++	body, err := json.Marshal(validPayload())
++	if err != nil {
++		t.Fatalf("Marshal: %v", err)
++	}
++	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/parallel-sync", bytes.NewReader(body))
++	req.Header.Set("Content-Type", "application/json")
++	rec := httptest.NewRecorder()
++	srv.Handler().ServeHTTP(rec, req)
++	if rec.Code != http.StatusOK {
++		t.Fatalf("POST status = %d", rec.Code)
++	}
++	if len(calls) != 2 || calls[0] != 1 || calls[1] != 2 {
++		t.Fatalf("WithOnTransform calls = %v, want [1 2]", calls)
++	}
++}
+diff --git a/pkg/syncalign/align_audit_test.go b/pkg/syncalign/align_audit_test.go
+new file mode 100644
+index 0000000..23fbccc
+--- /dev/null
++++ b/pkg/syncalign/align_audit_test.go
+@@ -0,0 +1,22 @@
++package syncalign_test
++
++import (
++	"errors"
++	"math"
++	"testing"
++
++	"github.com/bdkaizer/cine-fx/pkg/syncalign"
++)
++
++func TestAudit_RT04_EstimateDriftPPMOverflowReturnsError(t *testing.T) {
++	offset, drift, maxRes, err := syncalign.EstimateDriftPPM(
++		[]float64{-1e200, 1e200},
++		[]float64{-1e200, 1e200},
++	)
++	if !errors.Is(err, syncalign.ErrInvalidStream) {
++		t.Fatalf("EstimateDriftPPM overflow = (offset=%v, drift=%v, maxRes=%v, err=%v), want ErrInvalidStream", offset, drift, maxRes, err)
++	}
++	if math.IsNaN(offset) || math.IsNaN(drift) || math.IsNaN(maxRes) {
++		t.Fatalf("EstimateDriftPPM returned NaN values: %v, %v, %v", offset, drift, maxRes)
++	}
++}
