@@ -337,3 +337,142 @@ func TestLandVMOutputsEndToEnd(t *testing.T) {
 		t.Fatalf("expected plain-string lesson indexed in FTS5, got %+v err=%v", lessons, err)
 	}
 }
+
+func TestParseGoTestJSONAllowSkippedAndPackageFailure(t *testing.T) {
+	t.Parallel()
+
+	stream := strings.Join([]string{
+		`{"Action":"pass","Package":"example.com/p","Test":"TestOK"}`,
+		`{"Action":"skip","Package":"example.com/p","Test":"TestEnvGated"}`,
+		`{"Action":"pass","Package":"example.com/p"}`,
+		`{"Action":"skip","Package":"example.com/bad","Test":"TestSkippedBeforeCrash"}`,
+		`{"Action":"fail","Package":"example.com/bad"}`,
+	}, "\n")
+
+	// Strict mode (benchmark/hidden test grading): skips fail.
+	p, tot, failed, bf := parseGoTestJSON(stream)
+	if p != 1 || tot != 3 || len(failed) != 2 || len(bf) != 0 {
+		t.Fatalf("strict parse mismatch: passed=%d total=%d failed=%v bf=%v", p, tot, failed, bf)
+	}
+
+	// AllowSkipped mode (gemvm full-repo verification): skips excluded from passed/total,
+	// while package-level fail in example.com/bad is STILL reported as package_fail.
+	p2, tot2, skipped2, failed2, bf2 := parseGoTestJSONWithOptions(stream, true)
+	if p2 != 1 || tot2 != 2 || len(skipped2) != 2 || len(bf2) != 0 {
+		t.Fatalf("allowSkipped parse mismatch: passed=%d total=%d skipped=%v failed=%v bf=%v", p2, tot2, skipped2, failed2, bf2)
+	}
+	if len(failed2) != 1 || failed2[0] != "example.com/bad::(package_fail)" {
+		t.Fatalf("expected package_fail after skipped test, got %v", failed2)
+	}
+}
+
+func TestGemVMIngestAllowsEnvGatedSkippedTests(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	reposRoot := filepath.Join(tmp, "repos")
+	repoDir := filepath.Join(reposRoot, "skipdemo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) string {
+		t.Helper()
+		res, err := procx.Run(ctx, procx.Spec{Bin: "git", Args: args, Dir: repoDir, Timeout: 15 * time.Second})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("git %v failed: %v %s", args, err, res.Stderr)
+		}
+		return strings.TrimSpace(res.Stdout)
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+	_ = os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/skipdemo\n\ngo 1.24\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "demo.go"), []byte("package skipdemo\n\nfunc Val() int { return 1 }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "demo_test.go"), []byte(`package skipdemo
+
+import (
+	"os"
+	"testing"
+)
+
+func TestVal(t *testing.T) {
+	if Val() != 1 {
+		t.Fatal("bad")
+	}
+}
+
+func TestOptionalOracle(t *testing.T) {
+	if os.Getenv("RUN_OPTIONAL") != "1" {
+		t.Skip("optional oracle disabled")
+	}
+}
+`), 0o644)
+	runGit("add", ".")
+	runGit("commit", "-m", "initial")
+	baseSHA := runGit("rev-parse", "HEAD")
+
+	runGit("checkout", "-b", "docs/readme")
+	_ = os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# skipdemo\n"), 0o644)
+	runGit("add", "README.md")
+	runGit("commit", "-m", "docs: add readme")
+	patchOut := runGit("format-patch", "--stdout", baseSHA+"..HEAD")
+	runGit("checkout", "main")
+
+	outDir := filepath.Join(tmp, "out")
+	_ = os.MkdirAll(outDir, 0o755)
+	stem := fmt.Sprintf("skipdemo__20261226-120000Z__%s__docs-readme", baseSHA[:7])
+	_ = os.WriteFile(filepath.Join(outDir, stem+".patch"), []byte(patchOut+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(outDir, stem+".meta.json"), []byte(`{"version":1,"repo":"skipdemo","branch":"docs/readme","base_sha":"`+baseSHA[:7]+`","ci_passed":true}`), 0o644)
+
+	st, err := store.Open(filepath.Join(tmp, "charness.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	raceFalse := false
+	covFalse := false
+	items, err := IngestVMOutputs(ctx, st, IngestVMOptions{
+		OutDir:    outDir,
+		ReposRoot: reposRoot,
+		Verify: VerifySpec{
+			Race:            &raceFalse,
+			RunVet:          true,
+			RunCIScript:     false,
+			CollectCoverage: &covFalse,
+		},
+		GoProxyOff: true,
+	})
+	if err != nil {
+		t.Fatalf("IngestVMOutputs: %v", err)
+	}
+	if len(items) != 1 || items[0].Status != "verified" {
+		t.Fatalf("expected verified status with env-gated skip, got %+v", items)
+	}
+	if gotSkip, _ := items[0].VerifyScore["test_skipped"].(int); gotSkip != 1 {
+		t.Fatalf("expected test_skipped=1, got %+v", items[0].VerifyScore)
+	}
+}
+
+func TestSummarizeFailureOutputPreservesEarlyFailures(t *testing.T) {
+	t.Parallel()
+
+	var b strings.Builder
+	b.WriteString("=== RUN TestFlaky\n--- FAIL: TestFlaky (0.01s)\n    flaky_test.go:42: got 0, want 180\nFAIL\texample.com/pkg/foo\t0.15s\n")
+	for i := range 200 {
+		fmt.Fprintf(&b, "=== PASS: TestOther%03d (0.00s) padding padding padding padding padding\n", i)
+	}
+	b.WriteString("ok\texample.com/pkg/last\t1.20s\nFAIL\n")
+
+	got := summarizeFailureOutput(b.String(), 4000)
+	if len(got) > 4000+len("...(truncated)...\n") {
+		t.Fatalf("expected bounded output, got %d bytes", len(got))
+	}
+	if !strings.Contains(got, "--- FAIL: TestFlaky (0.01s)") || !strings.Contains(got, "flaky_test.go:42: got 0, want 180") {
+		t.Fatalf("early failure lines were lost:\n%s", got)
+	}
+	if !strings.Contains(got, "example.com/pkg/last") {
+		t.Fatalf("expected tail to be preserved too:\n%s", got)
+	}
+}
