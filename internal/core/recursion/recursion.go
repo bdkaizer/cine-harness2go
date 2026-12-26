@@ -1,7 +1,7 @@
 // Package recursion implements parallel (`agg`) and sequential (`seq`)
 // task-level harness refinement, enforcing the `R = 4k` rollout and `P = 3k`
 // session budget identity, single-retry repair with edit carry-over, and
-// deterministic caller-order ledger recording (`recursion.py`).
+// deterministic caller-order ledger recording.
 package recursion
 
 import (
@@ -28,7 +28,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
-// Core retry and concurrency bounds matching `recursion.py`.
+// Core retry and concurrency bounds.
 const (
 	// StageAttempts is the maximum number of proposal validation tries per stage (1 initial + 1 retry).
 	StageAttempts = 2
@@ -647,7 +647,7 @@ func runStage(ctx context.Context, req stageReq) (Stage, error) {
 				shown = shown[:6]
 			}
 			errMsg = fmt.Sprintf(
-				"these files are off the editable surface and were not applied: %s. Component names must be lowercase letters, digits, `_` or `-` (e.g. `%s/doc_review/SKILL.md`, `scripts/check_totals.py`).",
+				"these files are off the editable surface and were not applied: %s. Component names must be lowercase letters, digits, `_` or `-` (e.g. `%s/doc_review/SKILL.md`, `scripts/check_totals.sh`).",
 				strings.Join(shown, ", "),
 				surface.SkillDir,
 			)

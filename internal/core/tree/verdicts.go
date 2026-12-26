@@ -10,7 +10,7 @@ import (
 )
 
 // GraderVerdictMarkers lists evaluation output substrings that must never enter
-// model-visible evidence or an adopted harness tree (context.py:419-427).
+// model-visible evidence or an adopted harness tree.
 var GraderVerdictMarkers = []string{
 	"deterministic_eval_summary",
 	"deterministic_eval_result",

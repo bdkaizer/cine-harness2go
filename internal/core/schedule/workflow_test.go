@@ -468,7 +468,7 @@ func TestStrictResumeStubsAndContextCancelPropagation(t *testing.T) {
 		t.Fatalf("initial RunDomain failed: (%+v, %v)", rep, err)
 	}
 
-	// H3: recursion harness directories must include surface README stubs (matching recursion.py default stubs=True).
+	// H3: recursion harness directories must include surface README stubs.
 	stubPath := filepath.Join(ad.Spec().RunsRoot, "demo-agy-agg1", "ledger-1", "harnesses", "agg1", "scripts", "README.md")
 	if _, stErr := os.Stat(stubPath); stErr != nil {
 		t.Fatalf("expected surface README stub at %s (H3): %v", stubPath, stErr)

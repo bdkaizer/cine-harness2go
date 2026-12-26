@@ -1,172 +1,72 @@
-# Setup guide
+# Setup Guide
 
-Start with the [quick start](../README.md#install). This guide covers benchmark
-dependencies, model credentials, and the optional Codex executor. For individual
-benchmarks, see the [benchmark guides](BENCHMARKS.md).
+This guide covers building, installing, configuring, and verifying `cine-harness2go` (`charness2go`) on Linux.
 
-## Requirements
+## Prerequisites
 
-Use Linux and Python 3.12 for benchmark runs; the Python package also supports
-3.13. On Debian/Ubuntu:
+### Required
+- **Go 1.27+** (`go.mod` targets `go 1.27`; `modernc.org/sqlite` is pure Go, so no C SQLite library is required)
+- **Git** (for bundle creation, isolated worktrees, and `gemvm` patch application)
+- **Antigravity CLI (`agy`)** on `PATH` for model-backed `run`, `work`, `judge` (LLM judge), and `promote` sessions (see [`spec/agy-cli.lock.md`](../spec/agy-cli.lock.md) for the locked CLI contract)
+- **Python 3** (used solely for the Quint answer-free structural linter `spec/quint/check_answer_free_lint.py` and the Lean/Dafny escape-hatch scanners in `scripts/ci.sh`)
 
-```bash
-sudo apt-get update
-sudo apt-get install -y git curl unzip ca-certificates pandoc poppler-utils
-```
+### Optional Toolchains
+- **`golangci-lint` v2** — enforces `.golangci.yml` (`depguard`, `errcheck`, `govet`, `ineffassign`, `misspell`, `revive`, `staticcheck`, `unused`, `gofmt -s`)
+- **Lean 4 (`lake` / `elan`)** — builds unbounded algebraic proofs in `spec/lean/`
+- **Dafny** — verifies `spec/dafny/*.dfy` kernels and regenerates `internal/oracle/` via `tools/gen_dafny_oracle.sh`
+- **Quint** — runs `quint typecheck` and `quint test` over `spec/quint/harness2_test.qnt`
+- **SpannerCG / `gem-pack` / `cine-graph-sync`** — optional cross-repo code-graph indexing and workspace bundle packing configured under `charness.json`
 
-Pandoc and Poppler are needed by LAB. Also install:
+## Build & Install
 
-- [Node.js](https://nodejs.org/en/download) 20 or newer.
-- [uv](https://docs.astral.sh/uv/getting-started/installation/).
-- [Google Cloud CLI](https://cloud.google.com/sdk/docs/install).
-- [Docker Engine](https://docs.docker.com/engine/install/) for WorkBuddy-Bench,
-  with permission to run `docker info`.
-
-Benchmark setup installs its own pinned Bun runtime under `dependencies/`.
-Keep the main Harness² environment active when running the commands below.
-
-## Models and credentials
-
-Copy `.env.example` to `.env` if you have not already done so. Set your Vertex AI
-project and model IDs, then authenticate:
+To build `./charness2go` locally without installing globally:
 
 ```bash
-gcloud auth application-default login
+GOWORK=off go build -o ./charness2go ./cmd/charness2go
 ```
 
-Shell environment variables take precedence over `.env`.
-`GOOGLE_CLOUD_PROJECT` identifies your project; `GOOGLE_CLOUD_LOCATION` defaults
-to `global`. Your account must have access to each configured model.
-
-The agents and judges Harness² starts do not inherit the judge, bridge,
-provider, cloud and host tokens listed in `SCRUB_ENV` (`harness2/config.py`).
-Each keeps only the key its own model call needs, so a harness tool that needs
-another listed token, such as `GITHUB_TOKEN`, does not receive it. Variables not
-on that list are passed through unchanged. Local helpers, such as the render
-bridge, still receive the full environment.
-
-| Setting | Meaning |
-|---|---|
-| `HARNESS2_SOLVER_MODEL` | Executor model in OpenCode's `provider/model` format |
-| `HARNESS2_IMPROVER_MODEL` | Improver model in the same format; defaults to the executor |
-| `HARNESS2_JUDGE_MODEL` | Bare judge model ID; the adapter supplies the Vertex prefix |
-| `HARNESS2_RUNS_DIR` | Output root; defaults to `runs/` |
-
-The provided configuration uses Vertex Gemini executors and judges, and supports
-either Vertex Claude or Gemini as the improver. LAB also supports the upstream
-judge's direct providers when their credentials are configured. For WorkBuddy,
-setup generates the Gemini solver and judge routes from these settings; rerun
-setup after changing either model.
-
-### Authentication alternatives
-
-On a machine with a configured attached service account, Application Default
-Credentials can use that account. Other options include:
-
-- `gcloud auth application-default login --no-browser`, which prints a command
-  to run on another machine that has a browser.
-- `GOOGLE_APPLICATION_CREDENTIALS` pointing at a service account key file.
-- `gcloud auth application-default login --impersonate-service-account=<account>`.
-
-Keep `gcloud` on `PATH` for these Vertex configurations, including the key-file
-route: the installation check runs
-`gcloud auth application-default print-access-token`.
-
-## Benchmark installation
-
-Install only the benchmark you intend to run:
+To build and install both the binary (`~/cine/.bin/charness2go`) and central config (`~/cine/.config/charness.json`) so `charness2go` can be invoked from any repository:
 
 ```bash
-harness2-setup lab
-harness2-check --bench lab
+bash tools/install.sh
+# Optional flags: --copy --bin-dir DIR --config-dir DIR
 ```
 
-Use `jb` for JobBench or `wb` for WorkBuddy-Bench. See the
-[benchmark guides](BENCHMARKS.md) for subset selection and licensing.
+## Configuration (`charness.json`)
 
-The runner overlays and compatibility patches are included in
-[`third_party/`](../third_party/README.md). Setup clones supported upstream
-revisions under `dependencies/`, applies the patches, creates the benchmark
-environments, and downloads task data.
-
-Each benchmark environment lives inside its upstream checkout:
-
-- `dependencies/harvey-labs/.venv`
-- `dependencies/job-bench-eval/.venv`
-- `dependencies/workbuddy-bench/.venv`
-
-Harness² selects these interpreters automatically; do not activate them for the
-main commands.
-
-### Installation checks
-
-`harness2-setup <bench> --dry-run` previews setup without making changes.
-`harness2-check` checks installed dependencies, credentials, and configuration
-without calling a model. Refinement runs perform the same checks, including
-judge configuration, before starting.
-
-These checks do not test model availability. Access to an executor, improver, or
-judge model is tested when that model is first called. Refinement and judging
-return a nonzero exit status when incomplete.
-
-## Codex executor
-
-The Codex executor connects to a Responses API endpoint. For Gemini on Vertex
-AI, the included `harness2-bridge` provides this interface through a local
-LiteLLM server, using the same Application Default Credentials and
-`GOOGLE_CLOUD_PROJECT`.
-
-Install the optional dependencies and start the bridge in a separate session:
+All runtime paths, models, suites, verification gates, promotion thresholds, `gemvm` directories, and web UI settings live in `charness.json` (repo root or `~/cine/.config/charness.json`):
 
 ```bash
-uv pip install -e '.[render,bridge]'
-harness2-bridge                 # for WorkBuddy: harness2-bridge --host 0.0.0.0
+charness2go config validate
+charness2go config show
 ```
 
-The bridge prints the `HARNESS2_CODEX_*` settings to add to `.env`. Its port and
-generated access key are stored under `dependencies/codex/` and reused on
-restart. Pass `--substrate cx` to setup, checks, refinement, judging, and
-reporting:
+Key sections in `charness.json`:
+- **`runtime`**: `runs_dir`, SQLite `db_path` (`~/.local/share/cine-harness2go/charness.db`), `db_backup_dir`, `max_concurrency`, `go_proxy_off`, `base_harness`, `models` (`solver`, `proposer`, `selector`, `judge`), and optional `spannercg` / `gopls` settings.
+- **`suites`**: Named replay and greenfield Go task suites (see [`docs/WORKLOADS.md`](WORKLOADS.md)).
+- **`verify`**: Post-hoc judging gates (`race`, `vet`, `lint`, `ci_script`, `collect_coverage`, `static_audit`, `llm_judge`, `fail_first_judge`, `llm_judge_gate`, `llm_judge_timeout_sec`).
+- **`work` & `gemvm`**: Daily-driver worker defaults, `gem-pack` paths, and Google Drive `in_dir`/`out_dir` handoff directories.
+- **`eval` & `promote`**: Coverage/regression thresholds and automated lesson-promotion guardrails (`always_on_budget_bytes: 22000`).
+
+> **Environment scrubbing:** Subprocess rollouts and judges strip sensitive host/provider tokens before spawning `agy`, and `charness2go _fence` enforces the pure-Go `PreToolUse` tool fence with zero external interpreter dependencies.
+
+## Verification & Local CI
+
+Run the full CI gate before opening a PR:
 
 ```bash
-harness2-setup lab --substrate cx
-harness2-check --bench lab --substrate cx
-harness2 --bench lab --substrate cx --k 1 --mode parallel \
-  --only-domains antitrust-competition --max-tasks 1
+BASH_ENV= GOWORK=off bash scripts/ci.sh
 ```
 
-WorkBuddy executes Codex inside Docker containers, so the bridge must listen on
-`--host 0.0.0.0`; it also prints `HARNESS2_CODEX_CONTAINER_URL`. This binds the
-bridge to all network interfaces; restrict access to the intended clients.
+Individual optional stages can be toggled via environment variables:
+- `SKIP_ORACLE=1` — skip `go test -tags oracle ./...`
+- `SKIP_QUINT=1` — skip Quint answer-free lint and `quint` CLI checks
+- `SKIP_LEAN=1` — skip Lean 4 escape-hatch audit and `lake build`
+- `SKIP_DAFNY=1` — skip Dafny escape-hatch audit and `dafny verify`/`test`
+- `SKIP_LINT=1` — skip `golangci-lint`
 
-To use another Responses API endpoint, set `HARNESS2_CODEX_BASE_URL`,
-`HARNESS2_CODEX_API_KEY`, and `HARNESS2_CODEX_MODEL` directly. Setup records the
-endpoint and model in `dependencies/codex/home/config.toml`; rerun setup after
-changing either. `harness2-check` reports stale configuration until then.
+To check readiness for a specific suite before spending model calls:
 
-Codex runs with its sandbox disabled. Review the
-[executor network restrictions](EXPERIMENTS.md#web-access) before evaluation.
-
-## Network access during setup
-
-Setup downloads dependencies from the following hosts:
-
-| Host | Used for |
-|---|---|
-| `github.com` | Pinned upstream checkouts |
-| `registry.npmjs.org` | Pinned Bun runtime and Codex CLI, plus dependencies resolved by `bun install` |
-| `huggingface.co` and its CDN | JobBench data and WorkBuddy subset archives |
-| A Docker registry | WorkBuddy container image |
-| `astral.sh` | CPython 3.12 when the host has no system Python 3.12 |
-
-Use `harness2-setup <bench> --dry-run` to review setup commands when configuring
-network access. Experiments also access the model endpoints configured in
-`.env`. Setup downloads and executor web access have different requirements;
-see [web access during evaluation](EXPERIMENTS.md#web-access).
-
-## Wheel installations
-
-A wheel ships the `harness2` package only. The task partitioner,
-`python scripts/split_tasks.py`, requires this source tree. For a wheel
-installation, work from a dedicated directory: `.env`, `dependencies/`, and
-`runs/` are resolved there.
+```bash
+charness2go check --suite cine-replay
+```

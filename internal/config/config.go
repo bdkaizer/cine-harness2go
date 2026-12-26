@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// Core method and concurrency constants matching the Python reference.
+// Core method and concurrency constants.
 const (
 	// MethodVersion identifies the Harness² on-disk run config format.
 	MethodVersion = 2

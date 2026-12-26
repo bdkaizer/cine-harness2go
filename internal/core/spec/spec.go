@@ -210,7 +210,7 @@ func (bs BenchSpec) WithDefaults() BenchSpec {
 	return out
 }
 
-// Validate checks every BenchSpec invariant matching spec.py:133-173.
+// Validate checks every BenchSpec invariant.
 func (bs BenchSpec) Validate() error {
 	norm := bs.WithDefaults()
 	if strings.TrimSpace(norm.Name) == "" {

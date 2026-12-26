@@ -1,6 +1,6 @@
 // Package evidence builds the on-disk `context/` evidence directory served to
 // agentic proposer, selector, and reflection sessions, enforcing answer-key
-// path filtering (`LeakGlobs`) and grader-verdict tripwires (`context.py`).
+// path filtering (`LeakGlobs`) and grader-verdict tripwires.
 package evidence
 
 import (
@@ -313,7 +313,7 @@ func CopySource(adapter bench.BenchmarkAdapter, taskID, root string) (int, error
 }
 
 // Mission composes the short pointer prompt directing the model to inspect
-// `context/` on disk (`context.py:mission`).
+// `context/` on disk.
 func Mission(ct ContextTree, job string) string {
 	parts := []string{
 		strings.TrimSpace(job),
@@ -691,7 +691,7 @@ func lexicalRelWithin(target, base string) (string, bool) {
 
 // MatchesLeakGlob reports whether slash-separated relative path rel matches any
 // benchmark answer-key pattern in patterns (either from the root or at any
-// subdirectory boundary `*/<pat>`, matching Python `context.py` semantics while
+// subdirectory boundary `*/<pat>`, preserving case-sensitive glob semantics while
 // using `TrimPrefix("./")` per M3).
 func MatchesLeakGlob(rel string, patterns []string) bool {
 	return matchesAnyLeakGlob(rel, patterns)
@@ -707,8 +707,7 @@ func matchesAnyLeakGlob(rel string, patterns []string) bool {
 		if Fnmatch(pat, rel) {
 			return true
 		}
-		// Match `*/pat` at any directory depth, mirroring Python fnmatchcase(rel, f"*/{pat}")
-		// where `*` crosses `/` in Python's fnmatch.
+		// Match `*/pat` at any directory depth where `*` crosses `/`.
 		for idx := 0; idx < len(rel); idx++ {
 			if rel[idx] == '/' && Fnmatch(pat, rel[idx+1:]) {
 				return true
@@ -718,10 +717,10 @@ func matchesAnyLeakGlob(rel string, patterns []string) bool {
 	return false
 }
 
-// Fnmatch implements case-sensitive Python `fnmatch.fnmatchcase(name, pattern)`
+// Fnmatch implements case-sensitive `fnmatchcase(name, pattern)` glob matching
 // semantics: `*` and `?` match any Unicode codepoint including `/`, `[seq]` and
 // `[!seq]` match character classes and ranges, reversed ranges like `[z-a]` are
-// eliminated per CPython `fnmatch.translate`, and unclosed `[` matches literally.
+// eliminated, and unclosed `[` matches literally.
 func Fnmatch(pattern, name string) bool {
 	cf := compileFnmatch(pattern)
 	if cf.never {
@@ -810,7 +809,7 @@ func translateCharClass(stuff []rune) (frag string, never bool) {
 		return "[" + escapeCharClassChunk(sub) + "]", false
 	}
 
-	// CPython fnmatch.translate range chunking (`k` starts at index 1 of `sub`).
+	// Character-class range chunking (`k` starts at index 1 of `sub`).
 	var chunks [][]rune
 	cur := 0
 	k := 1
@@ -830,7 +829,7 @@ func translateCharClass(stuff []rune) (frag string, never bool) {
 		chunks[len(chunks)-1] = append(chunks[len(chunks)-1], '-')
 	}
 
-	// Eliminate reversed ranges (`[z-a]`) per CPython fnmatch.translate.
+	// Eliminate reversed character ranges (`[z-a]`).
 	for idx := len(chunks) - 1; idx > 0; idx-- {
 		prev := chunks[idx-1]
 		curr := chunks[idx]

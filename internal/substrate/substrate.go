@@ -10,7 +10,7 @@ import (
 )
 
 // Install represents a staged, substrate-native harness directory ready to be
-// overlaid onto a rollout workspace (`substrate/base.py:Install`).
+// overlaid onto a rollout workspace.
 type Install struct {
 	StagingDir  string
 	Fingerprint string
@@ -18,7 +18,7 @@ type Install struct {
 }
 
 // RunRequest describes one batch or single solver execution request handed to a
-// benchmark launcher (`substrate/base.py:RunRequest`).
+// benchmark launcher.
 type RunRequest struct {
 	TaskRef    string
 	RunIDs     []string

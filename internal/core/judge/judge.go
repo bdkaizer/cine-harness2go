@@ -1,7 +1,7 @@
 // Package judge evaluates ONLY the single rollout chosen by blind terminal
 // selection (`selection.json` / `summary.json`), strictly post-hoc. Nothing in
 // the refinement or selection loop imports this package, and judge unavailability
-// is recorded as ungraded (`nil`), never as a zero score (`judge.py` & `cli/judge.py`).
+// is recorded as ungraded (`nil`), never as a zero score.
 package judge
 
 import (
@@ -140,7 +140,7 @@ func PopulateLayeredSummary(s *Scored, raw map[string]any) {
 
 // Selections scores every completed selection concurrently up to `parallel`
 // workers. Failed or incomplete selections are recorded as ungraded without
-// calling `adapter.Score` (`judge.py:judge_selections`).
+// calling `adapter.Score`.
 func Selections(
 	ctx context.Context,
 	adapter bench.BenchmarkAdapter,
@@ -219,7 +219,7 @@ func Write(rows []Scored, path string) error {
 }
 
 // LoadRows reads a `judged.json` cache file, returning `(nil, nil)` when absent
-// and supporting legacy `"arm"` keys (`cli/judge.py:_load_rows`).
+// and supporting legacy `"arm"` keys.
 func LoadRows(path string) ([]Scored, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -267,7 +267,7 @@ type rowKey struct {
 // Merge merges newly judged rows over cached rows per `(taskID, mode, k)`.
 // A failed re-judge of the exact same selection (`RunID` and `SelectedAt`
 // identical) preserves the prior graded row, whereas a re-selected task (new
-// `SelectedAt`) or failed selection replaces it (`cli/judge.py:_merge` #45).
+// `SelectedAt`) or failed selection replaces it (#45).
 func Merge(oldRows, newRows []Scored) []Scored {
 	byKey := make(map[rowKey]Scored, len(oldRows)+len(newRows))
 	for _, r := range oldRows {
@@ -365,7 +365,7 @@ type BaseJudgedRow struct {
 }
 
 // Bases scores every reference base execution recorded across
-// `<nsDir>/*/summary.json` and writes `<nsDir>/base_judged.json` (`cli/judge.py:judge_bases`).
+// `<nsDir>/*/summary.json` and writes `<nsDir>/base_judged.json`.
 func Bases(ctx context.Context, adapter bench.BenchmarkAdapter, nsDir string, out io.Writer) (int, error) {
 	matches, err := filepath.Glob(filepath.Join(nsDir, "*", "summary.json"))
 	if err != nil {

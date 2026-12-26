@@ -301,7 +301,7 @@ func Fallback(poolLabels []string, poolKind string) (string, bool) {
 }
 
 // Persist writes `<root>/selection.json` atomically; on disk error it marks
-// `sel.OK = false` and appends the failure reason to `sel.Error` (matching `selection.py:_persist`).
+// `sel.OK = false` and appends the failure reason to `sel.Error`.
 func Persist(sel *Selection, root, chosenRunDir string) {
 	sel.ChosenRunDir = chosenRunDir
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -364,7 +364,7 @@ func TrivialSelection(
 
 // ParseExperience extracts `<edits>` and `<experience>` blocks from a reflection
 // reply, enforcing non-empty `cue`/`lesson`/`evidence` and running the grader-verdict
-// tripwire (`selection.py:_distil`).
+// tripwire.
 func ParseExperience(replyText string) (editsBody string, exp *library.Experience, err error) {
 	if em := rxEdits.FindStringSubmatch(replyText); len(em) == 2 {
 		editsBody = strings.TrimSpace(em[1])
