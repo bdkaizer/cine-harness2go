@@ -649,6 +649,13 @@ func (s *Substrate) runRolloutAttempt(
 			trajPath = fullDest
 		}
 	}
+	if acts, uErr := ExtractComponentUsageFromIsolatedHome(isolatedHome, trajPath); uErr == nil {
+		_ = WriteRolloutComponentUsage(rs.RunDir, RolloutComponentUsage{
+			HarnessFP:   rs.Install.Fingerprint,
+			Source:      "isolated_transcripts",
+			Activations: acts,
+		})
+	}
 
 	var failReason string
 	switch {

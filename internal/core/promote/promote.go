@@ -17,6 +17,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/eval"
 	"github.com/bdkaizer/cine-harness2go/internal/core/library"
 	"github.com/bdkaizer/cine-harness2go/internal/core/proposer"
+	"github.com/bdkaizer/cine-harness2go/internal/core/runmark"
 	"github.com/bdkaizer/cine-harness2go/internal/core/tree"
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 )
@@ -79,6 +80,7 @@ type Proposal struct {
 	SelectedFiles    []string               `json:"selected_files,omitempty"`
 	Rationale        string                 `json:"rationale,omitempty"`
 	StagedHarnessDir string                 `json:"staged_harness_dir"`
+	AfterHarnessFP   string                 `json:"after_harness_fp,omitempty"`
 	BackupHarnessDir string                 `json:"backup_harness_dir,omitempty"`
 	DiffPath         string                 `json:"diff_path"`
 	Diffs            []eval.FileDiff        `json:"diffs"`
@@ -238,6 +240,7 @@ func StagePruneProposal(ctx context.Context, opts StagePruneOptions) (Proposal, 
 	if err := tree.WriteTree(surf, stagedTree, stagedDir, false); err != nil {
 		return Proposal{}, fmt.Errorf("promote prune: write staged harness: %w", err)
 	}
+	afterFP, _ := runmark.Fingerprint(stagedDir)
 
 	var combinedDiff strings.Builder
 	for _, d := range diffs {
@@ -267,6 +270,7 @@ func StagePruneProposal(ctx context.Context, opts StagePruneOptions) (Proposal, 
 		LessonIDs:        []string{},
 		Rationale:        rationale,
 		StagedHarnessDir: stagedDir,
+		AfterHarnessFP:   afterFP,
 		DiffPath:         diffPath,
 		Diffs:            diffs,
 		Validation:       valSummary,
@@ -535,6 +539,7 @@ func StageProposal(ctx context.Context, opts StageOptions) (Proposal, error) {
 	if err := tree.WriteTree(surf, stagedTree, stagedDir, false); err != nil {
 		return Proposal{}, fmt.Errorf("promote: write staged harness: %w", err)
 	}
+	afterFP, _ := runmark.Fingerprint(stagedDir)
 
 	var combinedDiff strings.Builder
 	for _, d := range diffs {
@@ -566,6 +571,7 @@ func StageProposal(ctx context.Context, opts StageOptions) (Proposal, error) {
 		SelectedFiles:    opts.Policy.SelectedFiles,
 		Rationale:        rationale,
 		StagedHarnessDir: stagedDir,
+		AfterHarnessFP:   afterFP,
 		DiffPath:         diffPath,
 		Diffs:            diffs,
 		Validation:       valSummary,

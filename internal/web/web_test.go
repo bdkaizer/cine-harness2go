@@ -240,3 +240,66 @@ func TestWebAPIConfigHarnessJobsAndUI(t *testing.T) {
 	}
 	_ = pruneResp.Body.Close()
 }
+
+func TestWebAPIEvalUtility(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	surf := tree.AgySurface()
+
+	hDir := filepath.Join(tmp, "harnesses", "demo-base")
+	baseTree := tree.Tree{
+		"system.md":                    "# System\nBe concise.\n",
+		"guardrails.md":                "# Guardrails\n- Trigger `unused-skill` when needed.\n",
+		"memory.md":                    "# Memory\n",
+		"tool_guidance.md":             "# Tools\n",
+		"skills/unused-skill/SKILL.md": "---\nname: unused-skill\ndescription: Unused skill\n---\n\nBody.\n",
+	}
+	if err := tree.WriteTree(surf, baseTree, hDir, false); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultProjectConfig()
+	cfg.Runtime.BaseHarness = "./harnesses/demo-base"
+	cfg.Promote.TargetHarness = "./harnesses/demo-base"
+	cfgPath := filepath.Join(tmp, "charness.json")
+	if err := config.SaveProjectConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := web.NewServer(web.Options{
+		ConfigPath: cfgPath,
+		BaseDir:    tmp,
+		DBPath:     filepath.Join(tmp, "charness.db"),
+		Addr:       "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/eval/utility?min_eligible=1")
+	if err != nil {
+		t.Fatalf("GET /api/eval/utility: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 200, got %d: %s", resp.StatusCode, string(b))
+	}
+	var doc struct {
+		Report struct {
+			Components []struct {
+				ComponentPath  string `json:"component_path"`
+				TriggerLineNum int    `json:"trigger_line_num"`
+			} `json:"components"`
+		} `json:"report"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(doc.Report.Components) != 1 || doc.Report.Components[0].ComponentPath != "skills/unused-skill/SKILL.md" || doc.Report.Components[0].TriggerLineNum != 2 {
+		t.Fatalf("unexpected components in utility response: %+v", doc.Report.Components)
+	}
+}

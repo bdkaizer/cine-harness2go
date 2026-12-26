@@ -39,7 +39,7 @@ func (m *multiStringFlag) Set(val string) error {
 
 func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: charness2go eval <inspect|compare|lessons|diagnose|list> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: charness2go eval <inspect|compare|lessons|diagnose|utility|list> [flags]")
 		return 0
 	}
 	sub := args[0]
@@ -307,8 +307,57 @@ func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 		return 0
 
+	case "utility":
+		fs := flag.NewFlagSet("charness2go eval utility", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		cfgPath := fs.String("config", "", "Path to charness.json")
+		dbFlag := fs.String("db", "", "SQLite database path override")
+		targetHarness := fs.String("target-harness", "", "Target harness directory for inventory & trigger-line bytes (defaults to config promote.target_harness)")
+		domain := fs.String("domain", "", "Optional domain filter")
+		kind := fs.String("kind", "", "Optional kind filter: skill | script | subagent | hook | lesson | promo")
+		since := fs.String("since", "", "Optional ISO date/RFC3339 lower bound")
+		minEligible := fs.Int("min-eligible", 10, "Minimum eligible post-promotion tasks to flag 0-activation prune candidates")
+		pruneOnly := fs.Bool("prune-candidates", false, "Show only unused_prune_candidate components")
+		asJSON := fs.Bool("json", false, "Emit JSON output")
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 2
+		}
+		st, projCfg, baseDir, err := openCLIStore(*cfgPath, *dbFlag, "")
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer func() { _ = st.Close() }()
+
+		th := strings.TrimSpace(*targetHarness)
+		if th == "" {
+			th = config.ResolveConfigPath(baseDir, projCfg.Promote.TargetHarness)
+		}
+		rep, err := eval.ComputeUtilityReport(ctx, st, eval.UtilityOptions{
+			TargetHarness:       th,
+			Domain:              *domain,
+			Kind:                *kind,
+			Since:               *since,
+			MinEligibleTasks:    *minEligible,
+			PruneCandidatesOnly: *pruneOnly,
+		})
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			enc, _ := json.MarshalIndent(rep, "", "  ")
+			_, _ = fmt.Fprintln(stdout, string(enc))
+			return 0
+		}
+		_, _ = fmt.Fprint(stdout, eval.RenderUtilityMarkdown(rep))
+		return 0
+
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go eval: unknown action %q (expected list|inspect|compare|lessons|diagnose)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "charness2go eval: unknown action %q (expected list|inspect|compare|lessons|diagnose|utility)\n", sub)
 		return 2
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bdkaizer/cine-harness2go/internal/bench/godev"
@@ -294,6 +295,38 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleEvalUtility(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeError(w, http.StatusServiceUnavailable, "sqlite store not initialized")
+		return
+	}
+	cfg, baseDir := s.currentConfig()
+	q := r.URL.Query()
+	minElig := 10
+	if raw := strings.TrimSpace(q.Get("min_eligible")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			minElig = n
+		}
+	}
+	pruneOnly := q.Get("prune_candidates") == "1" || strings.EqualFold(q.Get("prune_candidates"), "true")
+	rep, err := eval.ComputeUtilityReport(r.Context(), s.db, eval.UtilityOptions{
+		TargetHarness:       config.ResolveConfigPath(baseDir, cfg.Promote.TargetHarness),
+		Domain:              strings.TrimSpace(q.Get("domain")),
+		Kind:                strings.TrimSpace(q.Get("kind")),
+		Since:               strings.TrimSpace(q.Get("since")),
+		MinEligibleTasks:    minElig,
+		PruneCandidatesOnly: pruneOnly,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"report":   rep,
+		"markdown": eval.RenderUtilityMarkdown(rep),
+	})
 }
 
 func (s *Server) handleGetRunFindings(w http.ResponseWriter, r *http.Request) {

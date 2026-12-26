@@ -19,6 +19,7 @@ type PromotionRecord struct {
 	DiffPath         string `json:"diff_path,omitempty"`
 	AlwaysOnBefore   int    `json:"always_on_before"`
 	AlwaysOnAfter    int    `json:"always_on_after"`
+	AfterHarnessFP   string `json:"after_harness_fp,omitempty"`
 	Valid            bool   `json:"valid"`
 	ProposalJSON     string `json:"proposal_json"`
 	CreatedAt        string `json:"created_at"`
@@ -57,9 +58,9 @@ func (s *Store) UpsertPromotion(ctx context.Context, p PromotionRecord) error {
 		INSERT INTO promotions(
 			proposal_id, status, mode, target_harness, promotions_root,
 			staged_harness_dir, backup_harness_dir, diff_path,
-			always_on_before, always_on_after, valid, proposal_json,
+			always_on_before, always_on_after, after_harness_fp, valid, proposal_json,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(proposal_id) DO UPDATE SET
 			status=excluded.status,
 			mode=excluded.mode,
@@ -70,12 +71,13 @@ func (s *Store) UpsertPromotion(ctx context.Context, p PromotionRecord) error {
 			diff_path=excluded.diff_path,
 			always_on_before=excluded.always_on_before,
 			always_on_after=excluded.always_on_after,
+			after_harness_fp=CASE WHEN excluded.after_harness_fp != '' THEN excluded.after_harness_fp ELSE promotions.after_harness_fp END,
 			valid=excluded.valid,
 			proposal_json=excluded.proposal_json,
 			updated_at=excluded.updated_at`,
 		p.ProposalID, p.Status, p.Mode, p.TargetHarness, p.PromotionsRoot,
 		p.StagedHarnessDir, p.BackupHarnessDir, p.DiffPath,
-		p.AlwaysOnBefore, p.AlwaysOnAfter, boolToInt(p.Valid), p.ProposalJSON,
+		p.AlwaysOnBefore, p.AlwaysOnAfter, p.AfterHarnessFP, boolToInt(p.Valid), p.ProposalJSON,
 		p.CreatedAt, p.UpdatedAt,
 	)
 	return err
@@ -86,7 +88,7 @@ func (s *Store) ListPromotions(ctx context.Context) ([]PromotionRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT proposal_id, status, mode, target_harness, promotions_root,
 		       staged_harness_dir, backup_harness_dir, diff_path,
-		       always_on_before, always_on_after, valid, proposal_json,
+		       always_on_before, always_on_after, after_harness_fp, valid, proposal_json,
 		       created_at, updated_at
 		FROM promotions
 		ORDER BY created_at DESC, proposal_id DESC`)
@@ -101,7 +103,7 @@ func (s *Store) ListPromotions(ctx context.Context) ([]PromotionRecord, error) {
 		if err := rows.Scan(
 			&p.ProposalID, &p.Status, &p.Mode, &p.TargetHarness, &p.PromotionsRoot,
 			&p.StagedHarnessDir, &p.BackupHarnessDir, &p.DiffPath,
-			&p.AlwaysOnBefore, &p.AlwaysOnAfter, &validInt, &p.ProposalJSON,
+			&p.AlwaysOnBefore, &p.AlwaysOnAfter, &p.AfterHarnessFP, &validInt, &p.ProposalJSON,
 			&p.CreatedAt, &p.UpdatedAt,
 		); err != nil {
 			return nil, err

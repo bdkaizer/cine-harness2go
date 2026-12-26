@@ -1171,6 +1171,31 @@ func persistVMRunToStore(ctx context.Context, st *store.Store, rec store.VMDispa
 	if len(findings) > 0 {
 		_ = st.ReplaceTaskFindings(ctx, rec.RunID, rec.DispatchID, "gemvm", findings)
 	}
+	if rec.LessonsJSON != "" && rec.LessonsJSON != "[]" {
+		var embedded []struct {
+			LessonID string `json:"lesson_id"`
+		}
+		if json.Unmarshal([]byte(rec.LessonsJSON), &embedded) == nil && len(embedded) > 0 {
+			luRecs := make([]store.LessonUsageRecord, 0, len(embedded))
+			for _, e := range embedded {
+				if strings.TrimSpace(e.LessonID) == "" {
+					continue
+				}
+				luRecs = append(luRecs, store.LessonUsageRecord{
+					RunID:      rec.RunID,
+					TaskID:     rec.DispatchID,
+					Label:      "gemvm",
+					LessonID:   strings.TrimSpace(e.LessonID),
+					UsageKind:  "gemvm_brief",
+					CallCount:  1,
+					RecordedAt: rec.UpdatedAt,
+				})
+			}
+			if len(luRecs) > 0 {
+				_ = st.ReplaceTaskLessonUsage(ctx, rec.RunID, rec.DispatchID, "gemvm", "gemvm_brief", luRecs)
+			}
+		}
+	}
 }
 
 func extractStoreFindingsFromScore(runID, taskID, label string, scoreMap map[string]any, createdAt string) []store.JudgeFindingRecord {

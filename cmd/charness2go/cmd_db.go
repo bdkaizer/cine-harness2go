@@ -160,8 +160,8 @@ func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		}
 		_, _ = fmt.Fprintf(stdout, "SQLite DB: %s (schema v%d, %.1f KB + %.1f KB WAL)\n",
 			stats.Path, stats.SchemaVersion, float64(stats.FileBytes)/1024.0, float64(stats.WALBytes)/1024.0)
-		_, _ = fmt.Fprintf(stdout, "  runs=%d  tasks=%d  lessons=%d  vm_dispatches=%d  promotions=%d  ledger=%d  web_jobs=%d\n",
-			stats.Runs, stats.TaskResults, stats.Lessons, stats.VMDispatches, stats.Promotions, stats.PromotionLedger, stats.WebJobs)
+		_, _ = fmt.Fprintf(stdout, "  runs=%d  tasks=%d  lessons=%d  vm_dispatches=%d  promotions=%d  ledger=%d  web_jobs=%d  findings=%d  comp_usage=%d  lesson_usage=%d\n",
+			stats.Runs, stats.TaskResults, stats.Lessons, stats.VMDispatches, stats.Promotions, stats.PromotionLedger, stats.WebJobs, stats.JudgeFindings, stats.ComponentUsage, stats.LessonUsage)
 		if stats.LastBackfillAt != "" {
 			_, _ = fmt.Fprintf(stdout, "  last_backfill: %s\n", stats.LastBackfillAt)
 		}

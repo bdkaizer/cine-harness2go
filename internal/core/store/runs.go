@@ -87,6 +87,7 @@ type TaskResultRecord struct {
 	CacheReadTokens  int      `json:"cache_read_tokens,omitempty"`
 	TranscriptPath   string   `json:"transcript_path,omitempty"`
 	TranscriptSHA256 string   `json:"transcript_sha256,omitempty"`
+	HarnessFP        string   `json:"harness_fp,omitempty"`
 	StaticBlocking   int      `json:"static_blocking,omitempty"`
 	StaticAdvisory   int      `json:"static_advisory,omitempty"`
 	LLMJudgeModel    string   `json:"llm_judge_model,omitempty"`
@@ -212,7 +213,7 @@ func (s *Store) UpsertTaskResult(ctx context.Context, t TaskResultRecord) error 
 			n_passed, n_criteria, score_pct, test_passed, test_total,
 			vet_ok, lint_ok, ci_ok, coverage_pct, prod_loc, test_loc, changed_files_json,
 			duration_sec, input_tokens, output_tokens, thinking_tokens, cache_read_tokens,
-			transcript_path, transcript_sha256,
+			transcript_path, transcript_sha256, harness_fp,
 			static_blocking, static_advisory, llm_judge_model, llm_judge_verdict,
 			llm_blocking, llm_minor, fail_first_repros, judge_json,
 			error, updated_at
@@ -222,7 +223,7 @@ func (s *Store) UpsertTaskResult(ctx context.Context, t TaskResultRecord) error 
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?,
+			?, ?, ?,
 			?, ?, ?, ?,
 			?, ?, ?, ?,
 			?, ?
@@ -258,8 +259,9 @@ func (s *Store) UpsertTaskResult(ctx context.Context, t TaskResultRecord) error 
 			output_tokens=excluded.output_tokens,
 			thinking_tokens=excluded.thinking_tokens,
 			cache_read_tokens=excluded.cache_read_tokens,
-			transcript_path=excluded.transcript_path,
-			transcript_sha256=excluded.transcript_sha256,
+			transcript_path=CASE WHEN excluded.transcript_path != '' THEN excluded.transcript_path ELSE task_results.transcript_path END,
+			transcript_sha256=CASE WHEN excluded.transcript_sha256 != '' THEN excluded.transcript_sha256 ELSE task_results.transcript_sha256 END,
+			harness_fp=CASE WHEN excluded.harness_fp != '' THEN excluded.harness_fp ELSE task_results.harness_fp END,
 			static_blocking=excluded.static_blocking,
 			static_advisory=excluded.static_advisory,
 			llm_judge_model=CASE WHEN excluded.llm_judge_model != '' THEN excluded.llm_judge_model ELSE task_results.llm_judge_model END,
@@ -277,7 +279,7 @@ func (s *Store) UpsertTaskResult(ctx context.Context, t TaskResultRecord) error 
 		nullBoolToSQL(t.VetOK), nullBoolToSQL(t.LintOK), nullBoolToSQL(t.CIOK), nullFloatToSQL(t.CoveragePct),
 		t.ProdLOC, t.TestLOC, filesJSON,
 		t.DurationSec, t.InputTokens, t.OutputTokens, t.ThinkingTokens, t.CacheReadTokens,
-		t.TranscriptPath, t.TranscriptSHA256,
+		t.TranscriptPath, t.TranscriptSHA256, t.HarnessFP,
 		t.StaticBlocking, t.StaticAdvisory, t.LLMJudgeModel, t.LLMJudgeVerdict,
 		t.LLMBlocking, t.LLMMinor, t.FailFirstRepros, t.JudgeJSON,
 		t.Error, t.UpdatedAt,
@@ -348,7 +350,7 @@ func (s *Store) ListTaskResults(ctx context.Context, runID string) ([]TaskResult
 		       n_passed, n_criteria, score_pct, test_passed, test_total,
 		       vet_ok, lint_ok, ci_ok, coverage_pct, prod_loc, test_loc, changed_files_json,
 		       duration_sec, input_tokens, output_tokens, thinking_tokens, cache_read_tokens,
-		       transcript_path, transcript_sha256,
+		       transcript_path, transcript_sha256, harness_fp,
 		       static_blocking, static_advisory, llm_judge_model, llm_judge_verdict,
 		       llm_blocking, llm_minor, fail_first_repros, judge_json,
 		       error, updated_at
@@ -359,6 +361,10 @@ func (s *Store) ListTaskResults(ctx context.Context, runID string) ([]TaskResult
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	return scanTaskResults(rows)
+}
+
+func scanTaskResults(rows *sql.Rows) ([]TaskResultRecord, error) {
 	var out []TaskResultRecord
 	for rows.Next() {
 		var t TaskResultRecord
@@ -372,7 +378,7 @@ func (s *Store) ListTaskResults(ctx context.Context, runID string) ([]TaskResult
 			&t.NPassed, &t.NCriteria, &scorePct, &t.TestPassed, &t.TestTotal,
 			&vetOK, &lintOK, &ciOK, &covPct, &t.ProdLOC, &t.TestLOC, &filesJSON,
 			&t.DurationSec, &t.InputTokens, &t.OutputTokens, &t.ThinkingTokens, &t.CacheReadTokens,
-			&t.TranscriptPath, &t.TranscriptSHA256,
+			&t.TranscriptPath, &t.TranscriptSHA256, &t.HarnessFP,
 			&t.StaticBlocking, &t.StaticAdvisory, &t.LLMJudgeModel, &t.LLMJudgeVerdict,
 			&t.LLMBlocking, &t.LLMMinor, &t.FailFirstRepros, &t.JudgeJSON,
 			&t.Error, &t.UpdatedAt,

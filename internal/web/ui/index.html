@@ -359,6 +359,45 @@
         <div class="card" style="margin-top:16px">
           <div class="card-header">
             <div>
+              <h2>Component &amp; Promoted Lesson Utility</h2>
+              <div class="muted small">Post-promotion activation frequency, pass/defect deltas, cohort impact, and unused prune candidates</div>
+            </div>
+            <div class="btn-row" style="margin:0;align-items:center">
+              <select id="utility-kind-filter" style="width:auto">
+                <option value="">all components</option>
+                <option value="skill">skills</option>
+                <option value="script">scripts</option>
+                <option value="subagent">subagents</option>
+                <option value="hook">hooks</option>
+              </select>
+              <button id="btn-reload-utility" class="btn btn-ghost btn-sm">Reload Utility</button>
+            </div>
+          </div>
+          <div id="utility-summary" class="muted small" style="margin-bottom:10px"></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Component</th>
+                  <th>Kind</th>
+                  <th>Status</th>
+                  <th>Activated / Eligible</th>
+                  <th>Calls</th>
+                  <th>Pass % (Delta)</th>
+                  <th>Defect %</th>
+                  <th>Bytes</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="utility-components-tbody"></tbody>
+            </table>
+          </div>
+          <div id="utility-promotions-wrap" style="margin-top:12px"></div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-header">
+            <div>
               <h2>Prune / Remove Unwanted Rules</h2>
               <div class="muted small">Remove obsolete rule lines or whole skills/scripts via a validated, reversible removal proposal</div>
             </div>

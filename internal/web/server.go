@@ -217,6 +217,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/evals", s.handleListEvals)
 	s.mux.HandleFunc("POST /api/evals/compare", s.handleCompareEvals)
 	s.mux.HandleFunc("GET /api/evals/{id}", s.handleGetEval)
+	s.mux.HandleFunc("GET /api/eval/utility", s.handleEvalUtility)
 
 	// Libraries & Promotions
 	s.mux.HandleFunc("GET /api/libraries", s.handleListLibraries)
