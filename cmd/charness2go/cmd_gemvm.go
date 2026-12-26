@@ -665,4 +665,65 @@ func printVerifyFailures(w io.Writer, score map[string]any) {
 			_, _ = fmt.Fprintf(w, "             failed_tests: %s\n", strings.Join(parts, ", "))
 		}
 	}
+	for _, check := range []struct {
+		okKey  string
+		outKey string
+		label  string
+	}{
+		{"vet_ok", "vet_output", "vet_failed"},
+		{"lint_ok", "lint_output", "lint_failed"},
+		{"ci_ok", "ci_output", "ci_failed"},
+	} {
+		if okVal, exists := score[check.okKey].(bool); exists && !okVal {
+			excerpt := extractFailureExcerpt(score[check.outKey])
+			if excerpt != "" {
+				_, _ = fmt.Fprintf(w, "             %s: %s\n", check.label, excerpt)
+			} else {
+				_, _ = fmt.Fprintf(w, "             %s: true\n", check.label)
+			}
+		}
+	}
+}
+
+func extractFailureExcerpt(raw any) string {
+	s, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	var picked []string
+	lines := strings.Split(s, "\n")
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if t == "" || t == "Key failure lines:" || t == "Tail:" || t == "...(truncated)..." {
+			continue
+		}
+		if strings.HasPrefix(t, "--- FAIL:") ||
+			strings.HasPrefix(t, "FAIL\t") ||
+			strings.HasPrefix(t, "ERROR:") ||
+			strings.Contains(t, "Error:") ||
+			strings.HasPrefix(t, "panic:") ||
+			strings.Contains(t, "WARNING: DATA RACE") {
+			picked = append(picked, t)
+			if len(picked) >= 4 {
+				break
+			}
+		}
+	}
+	if len(picked) == 0 {
+		for i := len(lines) - 1; i >= 0 && len(picked) < 3; i-- {
+			t := strings.TrimSpace(lines[i])
+			if t != "" {
+				picked = append([]string{t}, picked...)
+			}
+		}
+	}
+	out := strings.Join(picked, " | ")
+	if len(out) > 400 {
+		return out[:400] + "..."
+	}
+	return out
 }

@@ -588,7 +588,8 @@ func VerifyPatch(ctx context.Context, task ResolvedTask, patchBytes []byte, goPr
 		return nil, tErr
 	}
 
-	passedTests, totalTests, failedNames, buildFailures := parseGoTestJSON(testRes.Stdout)
+	allowSkipped := task.Verify.AllowSkippedTests && task.AbsTestPatch == "" && len(task.AbsTestFiles) == 0
+	passedTests, totalTests, skippedNames, failedNames, buildFailures := parseGoTestJSONWithOptions(testRes.Stdout, allowSkipped)
 	if len(buildFailures) > 0 {
 		for _, bf := range buildFailures {
 			failedNames = append(failedNames, "build_fail:"+bf)
@@ -620,6 +621,10 @@ func VerifyPatch(ctx context.Context, task ResolvedTask, patchBytes []byte, goPr
 		"test_loc_added":   pStats.TestLOCAdded,
 		"test_loc_deleted": pStats.TestLOCDeleted,
 		"changed_files":    pStats.ChangedFiles,
+	}
+	if len(skippedNames) > 0 {
+		out["test_skipped"] = len(skippedNames)
+		out["skipped_tests"] = skippedNames
 	}
 	if coverPath != "" && len(buildFailures) == 0 {
 		if st, stErr := os.Stat(coverPath); stErr == nil && st.Size() > 0 {
@@ -699,7 +704,7 @@ func VerifyPatch(ctx context.Context, task ResolvedTask, patchBytes []byte, goPr
 			if ciOK {
 				passedCriteria++
 			} else {
-				out["ci_output"] = tailText(strings.TrimSpace(ciRes.Stdout+"\n"+ciRes.Stderr), 4000)
+				out["ci_output"] = summarizeFailureOutput(strings.TrimSpace(ciRes.Stdout+"\n"+ciRes.Stderr), 4000)
 			}
 		}
 	}
@@ -853,18 +858,32 @@ func verifyEnv(goProxyOff bool, workDir string) []string {
 			extraPaths = append(extraPaths, gb)
 		}
 	}
+	var dotnetRoot string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		lb := filepath.Join(home, ".local", "bin")
-		if st, err := os.Stat(lb); err == nil && st.IsDir() {
-			extraPaths = append(extraPaths, lb)
+		for _, sub := range []string{
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".dotnet"),
+			filepath.Join(home, ".dotnet", "tools"),
+			filepath.Join(home, ".elan", "bin"),
+		} {
+			if st, err := os.Stat(sub); err == nil && st.IsDir() {
+				extraPaths = append(extraPaths, sub)
+				if sub == filepath.Join(home, ".dotnet") {
+					dotnetRoot = sub
+				}
+			}
 		}
 	}
 
-	env := make([]string, 0, len(rawEnv)+3)
+	env := make([]string, 0, len(rawEnv)+4)
 	sawPath := false
+	sawDotnetRoot := false
 	for _, kv := range rawEnv {
 		if strings.HasPrefix(kv, "GOLANGCI_LINT_CACHE=") || strings.HasPrefix(kv, "TMPDIR=") {
 			continue
+		}
+		if strings.HasPrefix(kv, "DOTNET_ROOT=") {
+			sawDotnetRoot = true
 		}
 		if strings.HasPrefix(kv, "PATH=") {
 			sawPath = true
@@ -882,6 +901,9 @@ func verifyEnv(goProxyOff bool, workDir string) []string {
 	}
 	if !sawPath && len(extraPaths) > 0 {
 		env = append(env, "PATH="+strings.Join(extraPaths, string(os.PathListSeparator)))
+	}
+	if !sawDotnetRoot && dotnetRoot != "" {
+		env = append(env, "DOTNET_ROOT="+dotnetRoot)
 	}
 	if workDir != "" {
 		tmpSub := filepath.Join(workDir, ".tmp")
@@ -958,6 +980,49 @@ func tailText(s string, maxBytes int) string {
 	return "...(truncated)...\n" + s[len(s)-maxBytes:]
 }
 
+// summarizeFailureOutput bounds failure logs to maxBytes while preserving
+// salient failure lines (`--- FAIL:`, `FAIL\t`, `ERROR:`, `Error:`, `panic:`,
+// `WARNING: DATA RACE`) that occurred earlier in verbose output (e.g. `go test -v`).
+func summarizeFailureOutput(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	var highlights []string
+	const maxHighlightBytes = 1800
+	highlightBytes := 0
+	keepContext := 0
+	for _, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		isKey := strings.HasPrefix(trimmed, "--- FAIL:") ||
+			strings.HasPrefix(trimmed, "FAIL\t") ||
+			strings.HasPrefix(trimmed, "ERROR:") ||
+			strings.Contains(trimmed, "Error:") ||
+			strings.HasPrefix(trimmed, "panic:") ||
+			strings.Contains(trimmed, "WARNING: DATA RACE")
+		if isKey {
+			keepContext = 3
+		}
+		if keepContext > 0 && trimmed != "" {
+			if highlightBytes+len(ln)+1 > maxHighlightBytes {
+				break
+			}
+			highlights = append(highlights, ln)
+			highlightBytes += len(ln) + 1
+			keepContext--
+		}
+	}
+	if len(highlights) == 0 {
+		return tailText(s, maxBytes)
+	}
+	header := "Key failure lines:\n" + strings.Join(highlights, "\n") + "\n\nTail:\n"
+	rem := maxBytes - len(header)
+	if rem < 400 {
+		return header[:min(len(header), maxBytes)]
+	}
+	return header + tailText(s, rem)
+}
+
 type goTestEvent struct {
 	Action      string `json:"Action"`
 	Package     string `json:"Package"`
@@ -967,6 +1032,11 @@ type goTestEvent struct {
 }
 
 func parseGoTestJSON(stdout string) (passed, total int, failed, buildFailures []string) {
+	passed, total, _, failed, buildFailures = parseGoTestJSONWithOptions(stdout, false)
+	return passed, total, failed, buildFailures
+}
+
+func parseGoTestJSONWithOptions(stdout string, allowSkipped bool) (passed, total int, skipped, failed, buildFailures []string) {
 	seen := make(map[string]string) // pkg::test -> final action
 	pkgHasFailedTest := make(map[string]bool)
 	pkgFailed := make(map[string]bool)
@@ -1006,7 +1076,7 @@ func parseGoTestJSON(stdout string) (passed, total int, failed, buildFailures []
 		if ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip" {
 			key := ev.Package + "::" + ev.Test
 			seen[key] = ev.Action
-			if ev.Action == "fail" || ev.Action == "skip" {
+			if ev.Action == "fail" || (ev.Action == "skip" && !allowSkipped) {
 				pkgHasFailedTest[ev.Package] = true
 			}
 		}
@@ -1017,15 +1087,21 @@ func parseGoTestJSON(stdout string) (passed, total int, failed, buildFailures []
 	}
 	slices.Sort(keys)
 	for _, k := range keys {
-		total++
 		switch seen[k] {
 		case "pass":
+			total++
 			passed++
 		case "fail":
+			total++
 			failed = append(failed, k)
 		case "skip":
-			// Skipped tests intentionally do NOT count as passed to prevent t.Skip gaming.
-			failed = append(failed, k+" (skipped)")
+			if allowSkipped {
+				skipped = append(skipped, k)
+			} else {
+				// Skipped tests intentionally do NOT count as passed to prevent t.Skip gaming.
+				total++
+				failed = append(failed, k+" (skipped)")
+			}
 		}
 	}
 	// Any package-level failure without a recorded failing test (e.g., compile failure,
@@ -1045,5 +1121,5 @@ func parseGoTestJSON(stdout string) (passed, total int, failed, buildFailures []
 		buildFailures = append(buildFailures, bf)
 	}
 	slices.Sort(buildFailures)
-	return passed, total, failed, buildFailures
+	return passed, total, skipped, failed, buildFailures
 }

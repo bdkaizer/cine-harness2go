@@ -203,3 +203,23 @@ echo '{"event":"result","conversation_id":"w1","result":{"conversation_id":"w1",
 		t.Fatalf("config validate installed failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
+
+func TestPrintVerifyFailuresSurfacesCIFailures(t *testing.T) {
+	t.Parallel()
+
+	var buf strings.Builder
+	printVerifyFailures(&buf, map[string]any{
+		"n_passed":   1015,
+		"n_criteria": 1016,
+		"vet_ok":     true,
+		"ci_ok":      false,
+		"ci_output":  "Key failure lines:\n--- FAIL: TestCompanionSave (0.01s)\n    s9_test.go:83: mismatch\nFAIL\texample.com/companion\t0.15s\n\nTail:\nPASS\nFAIL",
+	})
+	got := buf.String()
+	if !strings.Contains(got, "score: 1015/1016") {
+		t.Fatalf("missing score in output:\n%s", got)
+	}
+	if !strings.Contains(got, "ci_failed:") || !strings.Contains(got, "--- FAIL: TestCompanionSave") {
+		t.Fatalf("expected ci_failed summary with failing test name, got:\n%s", got)
+	}
+}

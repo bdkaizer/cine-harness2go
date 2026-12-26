@@ -711,13 +711,20 @@ func IngestVMOutputs(ctx context.Context, st *store.Store, opts IngestVMOptions)
 				if effStaticMode == "" {
 					effStaticMode = StaticAuditModeAdvisory
 				}
+				effVerify := verifySpec
+				if strings.TrimSpace(effVerify.TestPatch) == "" && len(effVerify.TestFiles) == 0 {
+					// Full-repo VM verification runs `go test ./...` across clean bundle
+					// checkouts where env-gated or gitignored-fixture tests legitimately
+					// call t.Skip(); allow skips when no hidden benchmark test suite is overlaid.
+					effVerify.AllowSkippedTests = true
+				}
 				rtTask := ResolvedTask{
 					TaskSpec: TaskSpec{
 						ID:        rec.DispatchID,
 						Domain:    rec.Domain,
 						BundleRef: bundleRef,
 						Prompt:    rec.PromptText,
-						Verify:    verifySpec,
+						Verify:    effVerify,
 					},
 					AbsBundle:       bundlePath,
 					ResolvedText:    rec.PromptText,

@@ -40,19 +40,20 @@ type TaskSpec struct {
 // VerifySpec defines post-hoc judge verification applied to a clean bundle
 // checkout plus the rollout's harvested `patch.diff`.
 type VerifySpec struct {
-	TestPatch       string   `json:"test_patch,omitempty"`
-	TestFiles       []string `json:"test_files,omitempty"`
-	GoTestPackages  []string `json:"go_test_packages,omitempty"`
-	TestSkip        string   `json:"test_skip,omitempty"`
-	Race            *bool    `json:"race,omitempty"`
-	CollectCoverage *bool    `json:"collect_coverage,omitempty"`
-	RunVet          bool     `json:"run_vet,omitempty"`
-	RunLint         bool     `json:"run_lint,omitempty"`
-	RunCIScript     bool     `json:"run_ci_script,omitempty"`
-	StaticAudit     *bool    `json:"static_audit,omitempty"`
-	StaticAuditMode string   `json:"static_audit_mode,omitempty"` // "advisory" (default) | "blocking"
-	Cmd             []string `json:"cmd,omitempty"`
-	TimeoutSec      int      `json:"timeout_sec,omitempty"`
+	TestPatch         string   `json:"test_patch,omitempty"`
+	TestFiles         []string `json:"test_files,omitempty"`
+	GoTestPackages    []string `json:"go_test_packages,omitempty"`
+	TestSkip          string   `json:"test_skip,omitempty"`
+	AllowSkippedTests bool     `json:"allow_skipped_tests,omitempty"`
+	Race              *bool    `json:"race,omitempty"`
+	CollectCoverage   *bool    `json:"collect_coverage,omitempty"`
+	RunVet            bool     `json:"run_vet,omitempty"`
+	RunLint           bool     `json:"run_lint,omitempty"`
+	RunCIScript       bool     `json:"run_ci_script,omitempty"`
+	StaticAudit       *bool    `json:"static_audit,omitempty"`
+	StaticAuditMode   string   `json:"static_audit_mode,omitempty"` // "advisory" (default) | "blocking"
+	Cmd               []string `json:"cmd,omitempty"`
+	TimeoutSec        int      `json:"timeout_sec,omitempty"`
 }
 
 // ResolvedTask holds a validated TaskSpec with absolute paths and loaded prompt text.
