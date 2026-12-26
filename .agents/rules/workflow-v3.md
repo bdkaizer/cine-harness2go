@@ -46,3 +46,11 @@ Both Gram and GemVM query the unified 7-repo SCIP-overlaid SQLite SpannerCG inde
   fi
   ```
 - Remove temporary `.convergence-queue.json*` checkpoint files before exporting patches.
+
+## 4. Shared Project Ledgers & Mutual Exclusion (`charness2go` vs. `convergence-queue`)
+
+`charness2go` (`work` / `pipeline` / `gemvm`) and `convergence-queue` / `fast-flow-token-saver` are orthogonal workflows that share each repository's `PLAN.md` (or `docs/PLAN.md`) and `docs/REVIEW_BACKLOG.md`:
+
+- **Never run concurrently on the same repository:** Finish and land one tool's run before starting the other so branches, `PLAN.md`, and `docs/REVIEW_BACKLOG.md` updates never collide.
+- **Orchestrator owns ledgers for `charness2go`:** When populating a `charness2go` greenfield/work batch, the interactive orchestrating session reads the target repo's `PLAN.md` and `docs/REVIEW_BACKLOG.md` (`## Deferred`) to select items, keeps parallel worker prompts strictly code/test-scoped (never have parallel workers edit `PLAN.md`, `docs/REVIEW_BACKLOG.md`, or `docs/REVIEW_LEDGER.md` so `integrate` cherry-picks and benchmarks stay conflict-free), and updates `PLAN.md` / `docs/REVIEW_BACKLOG.md` (`## Deferred` → `## Resolved`, citing PR/commit) once the work lands. *(A single-task, non-batched `gemvm pack` dispatch may explicitly include the ledger update in its prompt when desired.)*
+- **Review sessions own `docs/REVIEW_LEDGER.md`:** `convergence-queue` / `fast-flow-token-saver` reads `PLAN.md` & `docs/REVIEW_BACKLOG.md` up front and updates `docs/REVIEW_LEDGER.md` & `docs/REVIEW_BACKLOG.md` atomically in its review PR.

@@ -61,3 +61,12 @@ Post-hoc evaluation (`charness2go judge`) is strictly isolated from refinement a
 - **SQLite (`charness2go db`):** Manages `~/.local/share/cine-harness2go/charness.db` (`migrate`, `status`, `backup`, `restore`, `lessons`), with rolling backups to `db_backup_dir`.
 - **Gemini VM handoff (`charness2go gemvm`):** Packs workspace bundles (`pack-workspace`), ingests/verifies `.patch` + `.meta.json` packages from `gemvm.out_dir`, and lands verified branches (`charness2go gemvm land`).
 - **Web UI (`charness2go web`):** Launches a local browser UI for inspecting `charness.json`, launching jobs, comparing evals, reviewing `gemvm` runs, and managing promotions.
+
+## Shared Project Ledgers & Mutual Exclusion (`convergence-queue`)
+
+`charness2go` (`work` / `pipeline` / `gemvm`) and `convergence-queue` / `fast-flow-token-saver` are strictly orthogonal and are expected to **never run concurrently on the same repository** — complete and land one before starting the other so branches and project ledgers never collide:
+
+- **Populate (orchestrator):** When preparing a `charness2go` greenfield/work batch, the interactive session reads the target repo's `PLAN.md` (or `docs/PLAN.md`) and `docs/REVIEW_BACKLOG.md` (`## Deferred`) to select work items and verify constraints.
+- **Execute (parallel workers):** Keep parallel worker prompts strictly code/test-scoped. Do not instruct parallel `charness2go` workers to edit `PLAN.md`, `docs/REVIEW_BACKLOG.md`, or `docs/REVIEW_LEDGER.md`, avoiding merge conflicts during `charness2go integrate` and keeping replay/eval benchmark diffs clean.
+- **Close out (orchestrator):** After `integrate` or `gemvm land`, update the target repo's `PLAN.md` and move resolved backlog items in `docs/REVIEW_BACKLOG.md` to `## Resolved` (citing PR/commit), appending any newly deferred forks to `## Deferred`. *(Single-task, non-batched `gemvm pack` dispatches may explicitly include the ledger update in their prompt when desired.)*
+- **Review sessions:** `docs/REVIEW_LEDGER.md` stays dedicated to code-review sessions (`convergence-queue` / `fast-flow-token-saver`), which read the same `PLAN.md` and `docs/REVIEW_BACKLOG.md` files and update `docs/REVIEW_LEDGER.md` & `docs/REVIEW_BACKLOG.md` atomically in their review PRs.
