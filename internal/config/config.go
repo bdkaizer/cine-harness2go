@@ -29,7 +29,7 @@ const (
 	// DefaultSolverModel is the default agy model ID for benchmark rollouts.
 	DefaultSolverModel = "gemini-4-neon-low"
 	// DefaultJudgeModel is the default agy model ID for opt-in adversarial LLM judging.
-	DefaultJudgeModel = "gemini-4-neon-medium"
+	DefaultJudgeModel = "gemini-4-neon-high"
 )
 
 // Error represents a missing or malformed deployment setting with remediation guidance.

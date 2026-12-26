@@ -1,0 +1,151 @@
+diff --git a/pkg/lenscal/lenscal_audit_test.go b/pkg/lenscal/lenscal_audit_test.go
+new file mode 100644
+index 0000000..69deba3
+--- /dev/null
++++ b/pkg/lenscal/lenscal_audit_test.go
+@@ -0,0 +1,63 @@
++package lenscal_test
++
++import (
++	"errors"
++	"math"
++	"testing"
++
++	"github.com/bdkaizer/cine-fx/pkg/lenscal"
++)
++
++func TestAudit_ToOpenCVParams_OverflowReturnsError(t *testing.T) {
++	// Case 1: Intermediate effFocalMM*ImageWidthPx would overflow, but effFocalMM*(ImageWidthPx/WidthMM) is finite.
++	p1 := sampleProfile()
++	p1.Samples = []lenscal.CalibrationSample{
++		{
++			FocalMM:          50,
++			FocusDistMM:      5000,
++			EffectiveFocalMM: 1e306,
++		},
++	}
++	cam1, _, err := lenscal.ToOpenCVParams(p1, 50, 5000)
++	if err != nil {
++		t.Fatalf("ToOpenCVParams on 1e306 (true fx ~1.07e308) returned error: %v", err)
++	}
++	if math.IsInf(cam1[0], 0) || math.IsNaN(cam1[0]) {
++		t.Fatalf("returned non-finite camera matrix fx=%v", cam1[0])
++	}
++
++	// Case 2: True fx (~1.07e309) overflows float64 -> must return ErrNonFiniteInput, never +Inf with nil error.
++	p2 := sampleProfile()
++	p2.Samples = []lenscal.CalibrationSample{
++		{
++			FocalMM:          50,
++			FocusDistMM:      5000,
++			EffectiveFocalMM: 1e307,
++		},
++	}
++	cam2, _, err := lenscal.ToOpenCVParams(p2, 50, 5000)
++	if !errors.Is(err, lenscal.ErrNonFiniteInput) {
++		t.Fatalf("ToOpenCVParams on truly overflowing EffectiveFocalMM = (fx=%v, err=%v), want ErrNonFiniteInput", cam2[0], err)
++	}
++}
++
++func TestAudit_ProfileValidate_RejectsDuplicateKnots(t *testing.T) {
++	p := sampleProfile()
++	p.Samples = []lenscal.CalibrationSample{
++		{
++			FocalMM:          50,
++			FocusDistMM:      1000,
++			EffectiveFocalMM: 50,
++			Coeffs:           lenscal.Coefficients{K1: -0.05},
++		},
++		{
++			FocalMM:          50,
++			FocusDistMM:      1000,
++			EffectiveFocalMM: 50,
++			Coeffs:           lenscal.Coefficients{K1: -0.10},
++		},
++	}
++	if err := p.Validate(); !errors.Is(err, lenscal.ErrInvalidProfile) {
++		t.Fatalf("Profile.Validate() with duplicate (FocalMM, FocusDistMM) knots = %v, want ErrInvalidProfile", err)
++	}
++}
+diff --git a/pkg/optics/optics_audit_test.go b/pkg/optics/optics_audit_test.go
+new file mode 100644
+index 0000000..ed0a860
+--- /dev/null
++++ b/pkg/optics/optics_audit_test.go
+@@ -0,0 +1,76 @@
++package optics_test
++
++import (
++	"errors"
++	"math"
++	"testing"
++
++	"github.com/bdkaizer/cine-fx/pkg/optics"
++)
++
++func TestAudit_TwinApertureForDOF_TinySensorOverflow(t *testing.T) {
++	tiny := optics.SensorFormat{
++		Name:     "tiny",
++		WidthMM:  1e-310,
++		HeightMM: 1e-310,
++		CoCMM:    1e-312,
++	}
++	got, err := optics.TwinApertureForDOF(tiny, 2.8, tiny)
++	if err != nil {
++		t.Fatalf("TwinApertureForDOF on identical tiny sensors returned error: %v", err)
++	}
++	if math.Abs(got-2.8) > 1e-12 {
++		t.Fatalf("TwinApertureForDOF = %v, want 2.8", got)
++	}
++}
++
++func TestAudit_EquivalentFocalLength_HugeSensorDiagonalOverflow(t *testing.T) {
++	huge := optics.SensorFormat{
++		Name:     "huge",
++		WidthMM:  1.5e308,
++		HeightMM: 1.5e308,
++		CoCMM:    0.03,
++	}
++	got, err := optics.EquivalentFocalLength(huge, 50)
++	if !errors.Is(err, optics.ErrNonFinite) {
++		t.Fatalf("EquivalentFocalLength on huge sensor = (%v, %v), want ErrNonFinite", got, err)
++	}
++}
++
++func TestAudit_ComputeDOF_IntermediateOverflowAndCancellation(t *testing.T) {
++	// Case 1: Intermediate focalMM*focalMM overflow when true hyperfocal is finite (2e200).
++	s := optics.SensorFormat{
++		Name:     "large",
++		WidthMM:  36,
++		HeightMM: 24,
++		CoCMM:    1e100,
++	}
++	dof, err := optics.ComputeDOF(s, 1e200, 1e100, 1.5e200)
++	if err != nil {
++		t.Fatalf("ComputeDOF overflow case returned error: %v", err)
++	}
++	if math.IsNaN(dof.HyperfocalMM) || math.IsInf(dof.HyperfocalMM, 0) {
++		t.Fatalf("HyperfocalMM = %v, want finite 2e200", dof.HyperfocalMM)
++	}
++	if math.Abs(dof.HyperfocalMM-2e200)/2e200 > 1e-12 {
++		t.Fatalf("HyperfocalMM = %v, want 2e200", dof.HyperfocalMM)
++	}
++
++	// Case 2: Catastrophic cancellation when hMinusF << focalMM (fStop = 1e20 -> hMinusF ~ 8.33e-16).
++	ff := optics.SensorFormat{
++		Name:     "ff",
++		WidthMM:  36,
++		HeightMM: 24,
++		CoCMM:    0.03,
++	}
++	dof2, err := optics.ComputeDOF(ff, 50, 1e20, 100)
++	if err != nil {
++		t.Fatalf("ComputeDOF cancellation case returned error: %v", err)
++	}
++	// True hMinusF = (50/1e20)*(50/0.03) = 8.333333333333334e-16.
++	// ratio = (100 - 50) / hMinusF = 6e16 -> near = 100 / (1 + 6e16) ~ 1.6666666666666667e-15.
++	// With cancellation, hMinusF becomes 0.0 -> ratio = +Inf -> near = 0.0!
++	if dof2.NearLimitMM == 0 {
++		t.Fatalf("ComputeDOF suffered catastrophic cancellation: NearLimitMM = 0, want > 0")
++	}
++}

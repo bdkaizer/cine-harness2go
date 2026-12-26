@@ -1,0 +1,118 @@
+{
+  "name": "cine-replay-v6",
+  "base_harness": "../../harnesses/cine-base",
+  "go_proxy_off": true,
+  "tasks": [
+    {
+      "id": "staged-audit-runtime",
+      "domain": "audit-concurrency",
+      "bundle": "bundles/staged-audit-runtime.bundle",
+      "prompt_file": "prompts/staged-audit-runtime.md",
+      "timeout_sec": 900,
+      "verify": {
+        "test_patch": "hidden_tests/staged-audit-runtime.test.patch",
+        "go_test_packages": [
+          "./internal/sequencer/...",
+          "./internal/show/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "staged-audit-edge",
+      "domain": "audit-security",
+      "bundle": "bundles/staged-audit-edge.bundle",
+      "prompt_file": "prompts/staged-audit-edge.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/staged-audit-edge.test.patch",
+        "go_test_packages": [
+          "./internal/health/...",
+          "./internal/showapi/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "staged-audit-data",
+      "domain": "audit-data",
+      "bundle": "bundles/staged-audit-data.bundle",
+      "prompt_file": "prompts/staged-audit-data.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/staged-audit-data.test.patch",
+        "go_test_packages": [
+          "./internal/journal/...",
+          "./internal/rehearsal/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-fx-audit-math",
+      "domain": "audit-numerical",
+      "bundle": "bundles/cine-fx-audit-math.bundle",
+      "prompt_file": "prompts/cine-fx-audit-math.md",
+      "timeout_sec": 1200,
+      "verify": {
+        "test_patch": "hidden_tests/cine-fx-audit-math.test.patch",
+        "go_test_packages": [
+          "./pkg/optics/...",
+          "./pkg/lenscal/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-fx-audit-realtime",
+      "domain": "audit-realtime",
+      "bundle": "bundles/cine-fx-audit-realtime.bundle",
+      "prompt_file": "prompts/cine-fx-audit-realtime.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/cine-fx-audit-realtime.test.patch",
+        "go_test_packages": [
+          "./pkg/receiver/...",
+          "./pkg/freed/...",
+          "./pkg/capture/...",
+          "./pkg/syncalign/...",
+          "./cmd/cine-fx-bridge/...",
+          "./cmd/cine-fx-capture/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    },
+    {
+      "id": "cine-fx-audit-exporters",
+      "domain": "audit-exporters",
+      "bundle": "bundles/cine-fx-audit-exporters.bundle",
+      "prompt_file": "prompts/cine-fx-audit-exporters.md",
+      "timeout_sec": 1500,
+      "verify": {
+        "test_patch": "hidden_tests/cine-fx-audit-exporters.test.patch",
+        "go_test_packages": [
+          "./pkg/emit/...",
+          "./pkg/vcam/...",
+          "./pkg/usda/...",
+          "./pkg/cesium/...",
+          "./pkg/vfxtrack/...",
+          "./cmd/cine-fx-usda/...",
+          "./cmd/cine-fx-chan/..."
+        ],
+        "race": true,
+        "run_vet": true,
+        "run_ci_script": false
+      }
+    }
+  ]
+}
