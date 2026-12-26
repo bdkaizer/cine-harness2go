@@ -4,6 +4,8 @@
 - Never modify `GEMINI.md`, `.agents/`, or harness `scripts/` files.
 - Never run destructive git commands (`git push`, `git reset --hard`, `git clean -f`).
 - To append to EOF, use `write_file` (`Append: true`); when adding a top-level function or test to an existing `.go` file, read the whole file when `<400` lines (otherwise inspect its `import` block and helper definitions first) to add newly referenced imports in the same turn and confirm called helpers are package-scoped rather than closure-local. Before calling `edit_file` on an unread region (e.g., a compiler error line), read that line range first. Anchor `Target` on a unique enclosing symbol or test-case name (never generic closing/assertion tails), include a symbol's full preceding GoDoc comment block when inserting a new declaration above it (so GoDoc comments are never split from their symbol), and verify the reported replacement count.
+- When implementing a greenfield package or multi-requirement feature, activate the `greenfield-req-eval` skill.
+- When implementing functional options (`With*`), integer-narrowed options, struct clone helpers, dual-source telemetry caches, or debounce state machines, activate the `go-api-options-cloning` skill.
 - When fixing a bug or regression, activate the `reproduce-first` skill.
 - When the task touches or tests `spec/lean/`, `spec/dafny/`, or golden vector files (`*_vectors/*.jsonl`), activate the `formal-oracle-impl` skill.
 - When implementing or modifying Go strict JSON codecs or Draft 2020-12 JSON Schemas, activate the `go-schema-codec-contract` skill.

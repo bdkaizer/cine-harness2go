@@ -105,6 +105,7 @@ type PackVMOptions struct {
 	Repo         string
 	Domain       string
 	Branch       string
+	Workflow     string // "greenfield" | "standard" (empty auto-selects greenfield for feat/*)
 	BaseSHA      string // optional override; resolved from workspace manifest or local repo
 	PRTitle      string
 	Prompt       string
@@ -130,15 +131,17 @@ type PackVMResult struct {
 
 // IngestVMOptions configures `charness2go gemvm ingest`.
 type IngestVMOptions struct {
-	OutDir       string
-	WorkspaceTar string
-	ReposRoot    string
-	RepoFilter   string
-	Verify       VerifySpec
-	GoProxyOff   bool
-	SkipVerify   bool
-	Reverify     bool
-	KeepBrief    bool
+	OutDir          string
+	WorkspaceTar    string
+	ReposRoot       string
+	RepoFilter      string
+	Verify          VerifySpec
+	StaticAuditMode string
+	LLMJudge        *LLMJudgeOptions
+	GoProxyOff      bool
+	SkipVerify      bool
+	Reverify        bool
+	KeepBrief       bool
 }
 
 // IngestVMItem reports the outcome for one patch file found in `out/`.
@@ -345,7 +348,15 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 		briefPath = filepath.Join(opts.InDir, dispatchID+".md")
 	}
 
-	briefMD := renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, opts.UseSpannerCG, prompt, lessons, guardrailsExcerpt)
+	workflow := strings.ToLower(strings.TrimSpace(opts.Workflow))
+	if workflow == "" {
+		if strings.HasPrefix(strings.ToLower(branch), "feat/") {
+			workflow = "greenfield"
+		} else {
+			workflow = "standard"
+		}
+	}
+	briefMD := renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, workflow, opts.UseSpannerCG, prompt, lessons, guardrailsExcerpt)
 
 	lessonsSummary := make([]map[string]string, 0, len(lessons))
 	for _, l := range lessons {
@@ -409,7 +420,7 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 	}, nil
 }
 
-func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle string, useSpannerCG bool, prompt string, lessons []store.LessonRecord, guardrails string) string {
+func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, workflow string, useSpannerCG bool, prompt string, lessons []store.LessonRecord, guardrails string) string {
 	slug := formatGemBranchSlug(branch)
 	short := shortSHA(baseSHA)
 	var b strings.Builder
@@ -420,6 +431,7 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle st
 	fmt.Fprintf(&b, "branch: %s\n", branch)
 	fmt.Fprintf(&b, "base_sha: %s\n", baseSHA)
 	fmt.Fprintf(&b, "pr_title: %q\n", prTitle)
+	fmt.Fprintf(&b, "workflow: %s\n", workflow)
 	fmt.Fprintf(&b, "spannercg: %v\n", useSpannerCG)
 	fmt.Fprintf(&b, "verify_cmd: \"GOWORK=off BASH_ENV= bash scripts/ci.sh\"\n")
 	fmt.Fprintf(&b, "---\n\n")
@@ -427,11 +439,20 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle st
 	fmt.Fprintf(&b, "# Gemini VM Run Brief: `%s`\n\n", dispatchID)
 	fmt.Fprintf(&b, "- **Repository:** `%s` (pinned base SHA `%s`)\n", repo, short)
 	fmt.Fprintf(&b, "- **Target branch:** `%s`\n", branch)
-	fmt.Fprintf(&b, "- **Domain:** `%s`\n", domain)
+	fmt.Fprintf(&b, "- **Domain:** `%s` | **Workflow:** `%s`\n", domain, workflow)
 	if useSpannerCG {
 		fmt.Fprintf(&b, "- **Code graph:** Use `connect %s+` (`spannercg-omni-boot-gemvm.sh` → `/tmp/spannercg-runtime/bin/cg-explore /tmp/cine-graph-all \"<query>\"`) before broad file reads.\n", repo)
 	}
 	fmt.Fprintf(&b, "\n## Task Specification\n\n%s\n", prompt)
+
+	if workflow == "greenfield" {
+		b.WriteString("\n## Required 4-Phase Greenfield Execution Workflow\n\n")
+		b.WriteString("Follow these 4 explicit phases before exporting your patch:\n\n")
+		b.WriteString("1. **Requirements & Design:** Before coding, write down a numbered `REQ-1..N` checklist covering every exported API signature, error sentinel, concurrency/shutdown invariant (lock order, channel close via `sync.Once`, asymmetric debounce/recovery, dual-source `UpdatedAt` freshness), security/bounds invariant (upper+lower bounds on `int -> int32/uint*` options, C0+DEL+C1 `U+0080..U+009F` sanitization), deep-clone mutation isolation, and cross-package seams (checked via SpannerCG / `go doc`).\n")
+		b.WriteString("2. **Build:** Implement cleanly against `REQ-1..N`; chain functional option callbacks (`WithOn*`) in registration order rather than overwriting.\n")
+		b.WriteString("3. **Test:** Write table-driven, negative, 64-bit boundary, mutation-isolation, and `-race` tests explicitly mapped to `REQ-1..N`, asserting exact computed outputs and error sentinels.\n")
+		b.WriteString("4. **Eval w.r.t. Requirements:** Before committing, verify a traceability matrix (`REQ-i -> file:line -> Test*`), check for static anti-patterns (`AP-01` TOCTOU `select/default/close`, `AP-02` ASCII-only control checks, `AP-03` unchecked narrowing, `AP-04` shallow clones, `AP-05` callback overwrites), and pass `GOWORK=off BASH_ENV= bash scripts/ci.sh`.\n")
+	}
 
 	if len(lessons) > 0 {
 		fmt.Fprintf(&b, "\n## Curated Domain Lessons (from SQLite Experience Library)\n\n")
@@ -456,7 +477,7 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle st
 	fmt.Fprintf(&b, "   - Sidecar: `<same-stem>.meta.json` (`created_at_utc` MUST be strict RFC3339 UTC from `date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ`, NOT the compact filename timestamp):\n")
 	fmt.Fprintf(&b, "     ```json\n     {\n       \"version\": 1,\n       \"repo\": %q,\n       \"branch\": %q,\n       \"base_sha\": %q,\n       \"pr_title\": %q,\n       \"ci_passed\": true,\n       \"created_at_utc\": \"2026-12-25T16:55:46Z\",\n       \"dispatch_id\": %q,\n       \"origin\": \"gemvm\"\n     }\n     ```\n", repo, branch, short, prTitle, dispatchID)
 	fmt.Fprintf(&b, "   - Optional metrics/lessons sidecar `<same-stem>.result.json`:\n")
-	fmt.Fprintf(&b, "     ```json\n     {\n       \"dispatch_id\": %q,\n       \"ci_passed\": true,\n       \"test_passed\": 0,\n       \"test_total\": 0,\n       \"coverage_pct\": 0.0,\n       \"notes\": \"\",\n       \"lessons\": [\n         {\"cue\": \"when ...\", \"lesson\": \"...\", \"evidence\": \"...\"}\n       ]\n     }\n     ```\n", dispatchID)
+	fmt.Fprintf(&b, "     ```json\n     {\n       \"dispatch_id\": %q,\n       \"ci_passed\": true,\n       \"test_passed\": 0,\n       \"test_total\": 0,\n       \"coverage_pct\": 0.0,\n       \"req_summary\": {\"total\": 0, \"verified\": 0},\n       \"notes\": \"\",\n       \"lessons\": [\n         {\"cue\": \"when ...\", \"lesson\": \"...\", \"evidence\": \"...\"}\n       ]\n     }\n     ```\n", dispatchID)
 	return b.String()
 }
 
@@ -683,20 +704,46 @@ func IngestVMOutputs(ctx context.Context, st *store.Store, opts IngestVMOptions)
 				rec.Status = "failed"
 				rec.Error = bErr.Error()
 			} else {
-				var vErr error
-				scoreMap, vErr = VerifyPatch(ctx, ResolvedTask{
+				effStaticMode := strings.ToLower(strings.TrimSpace(opts.StaticAuditMode))
+				if effStaticMode == "" {
+					effStaticMode = strings.ToLower(strings.TrimSpace(verifySpec.StaticAuditMode))
+				}
+				if effStaticMode == "" {
+					effStaticMode = StaticAuditModeAdvisory
+				}
+				rtTask := ResolvedTask{
 					TaskSpec: TaskSpec{
 						ID:        rec.DispatchID,
 						Domain:    rec.Domain,
 						BundleRef: bundleRef,
+						Prompt:    rec.PromptText,
 						Verify:    verifySpec,
 					},
 					AbsBundle:       bundlePath,
+					ResolvedText:    rec.PromptText,
 					RaceEnabled:     raceEnabled,
 					CollectCoverage: collectCov,
+					StaticAudit:     verifySpec.StaticAudit == nil || *verifySpec.StaticAudit,
+					StaticAuditMode: effStaticMode,
 					TestPackages:    testPkgs,
 					VerifyTimeout:   verifyTimeout,
-				}, patchBytes, opts.GoProxyOff)
+				}
+				var vErr error
+				scoreMap, vErr = VerifyPatch(ctx, rtTask, patchBytes, opts.GoProxyOff)
+				if vErr == nil && opts.LLMJudge != nil && opts.LLMJudge.Channel != nil && isVerifyScorePassing(scoreMap) {
+					var staticRep *StaticAuditReport
+					if sr, ok := scoreMap["static_audit"].(StaticAuditReport); ok {
+						staticRep = &sr
+					}
+					jOpts := *opts.LLMJudge
+					jOpts.GoProxyOff = opts.GoProxyOff
+					rep, jErr := JudgePatchWithLLM(ctx, rtTask, patchBytes, staticRep, jOpts)
+					if jErr != nil && rep.Error == "" {
+						rep.Error = jErr.Error()
+						rep.Verdict = "error"
+					}
+					AttachLLMJudgeToScore(scoreMap, rep, jOpts.Gate)
+				}
 				cleanup()
 				if vErr != nil {
 					rec.Status = "failed"
@@ -705,13 +752,23 @@ func IngestVMOutputs(ctx context.Context, st *store.Store, opts IngestVMOptions)
 					if sb, mErr := json.Marshal(scoreMap); mErr == nil {
 						rec.VerifyScoreJSON = string(sb)
 					}
-					verifyOK = isVerifyScorePassing(scoreMap)
+					effLLMGate := LLMJudgeGateFailFirstBlocking
+					if opts.LLMJudge != nil && strings.TrimSpace(opts.LLMJudge.Gate) != "" {
+						effLLMGate = opts.LLMJudge.Gate
+					}
+					verifyOK = IsVerifyGatePassing(scoreMap, effStaticMode, effLLMGate)
 					if verifyOK {
 						rec.Status = "verified"
 					} else {
 						rec.Status = "failed"
 						if em, ok := scoreMap["error"].(string); ok && em != "" {
 							rec.Error = em
+						} else if ff, ok := intFromScoreAny(scoreMap["fail_first_repros"]); ok && ff > 0 {
+							rec.Error = fmt.Sprintf("layer 3 fail-first judge reproduced %d defect(s)", ff)
+						} else if lb, ok := intFromScoreAny(scoreMap["llm_blocking"]); ok && lb > 0 && effLLMGate == LLMJudgeGateAllBlocking {
+							rec.Error = fmt.Sprintf("layer 3 rubric reported %d blocking finding(s)", lb)
+						} else if sb, ok := intFromScoreAny(scoreMap["static_blocking"]); ok && sb > 0 && effStaticMode == StaticAuditModeBlocking {
+							rec.Error = fmt.Sprintf("layer 2 static audit reported %d blocking finding(s)", sb)
 						}
 					}
 				}
@@ -940,7 +997,10 @@ func persistVMRunToStore(ctx context.Context, st *store.Store, rec store.VMDispa
 	var scorePct, covPct *float64
 	var vetOK, lintOK, ciOK *bool
 	nPassed, nCriteria, testPassed, testTotal, prodLOC, testLOC := 0, 0, 0, 0, 0, 0
+	staticBlocking, staticAdvisory, llmBlocking, llmMinor, failFirstRepros := 0, 0, 0, 0, 0
+	llmJudgeModel, llmJudgeVerdict, llmJudgeMode, judgeJSON := "", "", "", ""
 	var changedFiles []string
+	var findings []store.JudgeFindingRecord
 	graded := false
 
 	if scoreMap != nil {
@@ -982,6 +1042,36 @@ func persistVMRunToStore(ctx context.Context, st *store.Store, rec store.VMDispa
 		if cf, ok := scoreMap["changed_files"].([]string); ok {
 			changedFiles = cf
 		}
+		if sb, ok := intFromScoreAny(scoreMap["static_blocking"]); ok {
+			staticBlocking = sb
+		}
+		if sa, ok := intFromScoreAny(scoreMap["static_advisory"]); ok {
+			staticAdvisory = sa
+		}
+		if m, ok := scoreMap["llm_judge_model"].(string); ok {
+			llmJudgeModel = m
+		}
+		if md, ok := scoreMap["llm_judge_mode"].(string); ok {
+			llmJudgeMode = md
+		}
+		if v, ok := scoreMap["llm_judge_verdict"].(string); ok {
+			llmJudgeVerdict = v
+		}
+		if lb, ok := intFromScoreAny(scoreMap["llm_blocking"]); ok {
+			llmBlocking = lb
+		}
+		if lm, ok := intFromScoreAny(scoreMap["llm_minor"]); ok {
+			llmMinor = lm
+		}
+		if ff, ok := intFromScoreAny(scoreMap["fail_first_repros"]); ok {
+			failFirstRepros = ff
+		}
+		findings = extractStoreFindingsFromScore(rec.RunID, rec.DispatchID, "gemvm", scoreMap, rec.UpdatedAt)
+		if lj, ok := scoreMap["llm_judge"]; ok && lj != nil {
+			if jb, mErr := json.Marshal(lj); mErr == nil {
+				judgeJSON = string(jb)
+			}
+		}
 	}
 	allPass := graded && nPassed == nCriteria && verifyOK
 	var allPassPct *float64
@@ -1005,60 +1095,144 @@ func persistVMRunToStore(ctx context.Context, st *store.Store, rec store.VMDispa
 	}
 
 	_ = st.UpsertRun(ctx, store.RunRecord{
-		RunID:        rec.RunID,
-		Kind:         "gemvm",
-		Origin:       "gemvm",
-		Label:        rec.DispatchID,
-		Path:         rec.IngestedPatchPath,
-		Suite:        rec.Repo,
-		Mode:         "gemvm",
-		Status:       rec.Status,
-		TasksTotal:   1,
-		TasksGraded:  boolToIntOne(graded),
-		MeanScorePct: scorePct,
-		AllPassPct:   allPassPct,
-		MeanCovPct:   covPct,
-		CIPassCount:  ciPassCount,
-		CITotalCount: ciTotalCount,
-		TotalTests:   testTotal,
-		TotalProdLOC: prodLOC,
-		TotalTestLOC: testLOC,
-		DurationSec:  vmRes.DurationSec,
-		StartedAt:    rec.CreatedAt,
-		FinishedAt:   rec.UpdatedAt,
-		UpdatedAt:    rec.UpdatedAt,
+		RunID:                rec.RunID,
+		Kind:                 "gemvm",
+		Origin:               "gemvm",
+		Label:                rec.DispatchID,
+		Path:                 rec.IngestedPatchPath,
+		Suite:                rec.Repo,
+		Mode:                 "gemvm",
+		JudgeModel:           llmJudgeModel,
+		LLMJudgeMode:         llmJudgeMode,
+		Status:               rec.Status,
+		TasksTotal:           1,
+		TasksGraded:          boolToIntOne(graded),
+		MeanScorePct:         scorePct,
+		AllPassPct:           allPassPct,
+		MeanCovPct:           covPct,
+		CIPassCount:          ciPassCount,
+		CITotalCount:         ciTotalCount,
+		TotalTests:           testTotal,
+		TotalProdLOC:         prodLOC,
+		TotalTestLOC:         testLOC,
+		TotalStaticBlocking:  staticBlocking,
+		TotalLLMBlocking:     llmBlocking,
+		TotalFailFirstRepros: failFirstRepros,
+		DurationSec:          vmRes.DurationSec,
+		StartedAt:            rec.CreatedAt,
+		FinishedAt:           rec.UpdatedAt,
+		UpdatedAt:            rec.UpdatedAt,
 	})
 	_ = st.UpsertTaskResult(ctx, store.TaskResultRecord{
-		RunID:        rec.RunID,
-		TaskID:       rec.DispatchID,
-		Label:        "gemvm",
-		Domain:       rec.Domain,
-		Repo:         rec.Repo,
-		Branch:       rec.Branch,
-		BaseSHA:      rec.BaseSHA,
-		PatchPath:    rec.IngestedPatchPath,
-		PatchSHA256:  rec.IngestedPatchSHA256,
-		PatchText:    patchText,
-		Chosen:       true,
-		OK:           rec.Error == "" && (rec.Status == "verified" || rec.Status == "ingested" || rec.Status == "integrated"),
-		Graded:       graded,
-		AllPass:      allPass,
-		NPassed:      nPassed,
-		NCriteria:    nCriteria,
-		ScorePct:     scorePct,
-		TestPassed:   testPassed,
-		TestTotal:    testTotal,
-		VetOK:        vetOK,
-		LintOK:       lintOK,
-		CIOK:         ciOK,
-		CoveragePct:  covPct,
-		ProdLOC:      prodLOC,
-		TestLOC:      testLOC,
-		ChangedFiles: changedFiles,
-		DurationSec:  vmRes.DurationSec,
-		Error:        rec.Error,
-		UpdatedAt:    rec.UpdatedAt,
+		RunID:           rec.RunID,
+		TaskID:          rec.DispatchID,
+		Label:           "gemvm",
+		Domain:          rec.Domain,
+		Repo:            rec.Repo,
+		Branch:          rec.Branch,
+		BaseSHA:         rec.BaseSHA,
+		PatchPath:       rec.IngestedPatchPath,
+		PatchSHA256:     rec.IngestedPatchSHA256,
+		PatchText:       patchText,
+		Chosen:          true,
+		OK:              rec.Error == "" && (rec.Status == "verified" || rec.Status == "ingested" || rec.Status == "integrated"),
+		Graded:          graded,
+		AllPass:         allPass,
+		NPassed:         nPassed,
+		NCriteria:       nCriteria,
+		ScorePct:        scorePct,
+		TestPassed:      testPassed,
+		TestTotal:       testTotal,
+		VetOK:           vetOK,
+		LintOK:          lintOK,
+		CIOK:            ciOK,
+		CoveragePct:     covPct,
+		ProdLOC:         prodLOC,
+		TestLOC:         testLOC,
+		ChangedFiles:    changedFiles,
+		DurationSec:     vmRes.DurationSec,
+		StaticBlocking:  staticBlocking,
+		StaticAdvisory:  staticAdvisory,
+		LLMJudgeModel:   llmJudgeModel,
+		LLMJudgeVerdict: llmJudgeVerdict,
+		LLMBlocking:     llmBlocking,
+		LLMMinor:        llmMinor,
+		FailFirstRepros: failFirstRepros,
+		JudgeJSON:       judgeJSON,
+		Error:           rec.Error,
+		UpdatedAt:       rec.UpdatedAt,
 	})
+	if len(findings) > 0 {
+		_ = st.ReplaceTaskFindings(ctx, rec.RunID, rec.DispatchID, "gemvm", findings)
+	}
+}
+
+func extractStoreFindingsFromScore(runID, taskID, label string, scoreMap map[string]any, createdAt string) []store.JudgeFindingRecord {
+	var out []store.JudgeFindingRecord
+	if sa, ok := scoreMap["static_audit"].(StaticAuditReport); ok {
+		for _, f := range sa.Findings {
+			out = append(out, store.JudgeFindingRecord{
+				RunID:        runID,
+				TaskID:       taskID,
+				Label:        label,
+				Layer:        "static",
+				Axis:         "static",
+				RuleID:       f.RuleID,
+				Severity:     f.Severity,
+				FilePath:     f.File,
+				LineNum:      f.Line,
+				Title:        f.Title,
+				Detail:       f.Detail,
+				SuggestedFix: f.SuggestedFix,
+				TestStatus:   "not_run",
+				CreatedAt:    createdAt,
+			})
+		}
+	}
+	if lj, ok := scoreMap["llm_judge"].(LLMJudgeReport); ok {
+		for _, f := range lj.Findings {
+			out = append(out, store.JudgeFindingRecord{
+				RunID:        runID,
+				TaskID:       taskID,
+				Label:        label,
+				Layer:        "llm_rubric",
+				Axis:         f.Axis,
+				RuleID:       f.ID,
+				Severity:     f.Severity,
+				FilePath:     f.File,
+				LineNum:      f.Line,
+				ReqRef:       f.ReqRef,
+				Title:        f.Title,
+				Detail:       f.Detail,
+				SuggestedFix: f.SuggestedFix,
+				TestStatus:   "not_run",
+				CreatedAt:    createdAt,
+			})
+		}
+		for _, ff := range lj.FailFirst {
+			sev := "advisory"
+			if ff.Status == "failed_repro" {
+				sev = "blocking"
+			}
+			out = append(out, store.JudgeFindingRecord{
+				RunID:      runID,
+				TaskID:     taskID,
+				Label:      label,
+				Layer:      "fail_first",
+				Axis:       "fail_first",
+				RuleID:     ff.FindingID,
+				Severity:   sev,
+				FilePath:   filepath.ToSlash(filepath.Join(ff.PackageDir, ff.Filename)),
+				Title:      fmt.Sprintf("%s (%s)", ff.TestName, ff.Status),
+				TestName:   ff.TestName,
+				TestStatus: ff.Status,
+				TestCode:   ff.Code,
+				TestOutput: ff.Output,
+				CreatedAt:  createdAt,
+			})
+		}
+	}
+	return out
 }
 
 func isVerifyScorePassing(score map[string]any) bool {

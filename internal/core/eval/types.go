@@ -44,49 +44,78 @@ type RunSnapshot struct {
 
 // TaskMetric captures normalized per-task verification, coverage, LOC, and timing metrics.
 type TaskMetric struct {
-	TaskID       string   `json:"task_id"`
-	Domain       string   `json:"domain,omitempty"`
-	Label        string   `json:"label,omitempty"`
-	RunDir       string   `json:"run_dir,omitempty"`
-	PatchPath    string   `json:"patch_path,omitempty"`
-	Branch       string   `json:"branch,omitempty"`
-	Graded       bool     `json:"graded"`
-	NPassed      int      `json:"n_passed"`
-	NCriteria    int      `json:"n_criteria"`
-	ScorePct     *float64 `json:"score_pct,omitempty"`
-	AllPass      bool     `json:"all_pass"`
-	ChosenIsBase bool     `json:"chosen_is_base,omitempty"`
-	TestPassed   int      `json:"test_passed,omitempty"`
-	TestTotal    int      `json:"test_total,omitempty"`
-	VetOK        *bool    `json:"vet_ok,omitempty"`
-	LintOK       *bool    `json:"lint_ok,omitempty"`
-	CIOK         *bool    `json:"ci_ok,omitempty"`
-	CoveragePct  *float64 `json:"coverage_pct,omitempty"`
-	ProdLOC      int      `json:"prod_loc,omitempty"`
-	TestLOC      int      `json:"test_loc,omitempty"`
-	ChangedFiles []string `json:"changed_files,omitempty"`
-	DurationSec  float64  `json:"duration_sec,omitempty"`
-	Error        string   `json:"error,omitempty"`
+	TaskID          string             `json:"task_id"`
+	Domain          string             `json:"domain,omitempty"`
+	Label           string             `json:"label,omitempty"`
+	RunDir          string             `json:"run_dir,omitempty"`
+	PatchPath       string             `json:"patch_path,omitempty"`
+	Branch          string             `json:"branch,omitempty"`
+	Graded          bool               `json:"graded"`
+	NPassed         int                `json:"n_passed"`
+	NCriteria       int                `json:"n_criteria"`
+	ScorePct        *float64           `json:"score_pct,omitempty"`
+	AllPass         bool               `json:"all_pass"`
+	ChosenIsBase    bool               `json:"chosen_is_base,omitempty"`
+	TestPassed      int                `json:"test_passed,omitempty"`
+	TestTotal       int                `json:"test_total,omitempty"`
+	VetOK           *bool              `json:"vet_ok,omitempty"`
+	LintOK          *bool              `json:"lint_ok,omitempty"`
+	CIOK            *bool              `json:"ci_ok,omitempty"`
+	CoveragePct     *float64           `json:"coverage_pct,omitempty"`
+	ProdLOC         int                `json:"prod_loc,omitempty"`
+	TestLOC         int                `json:"test_loc,omitempty"`
+	ChangedFiles    []string           `json:"changed_files,omitempty"`
+	DurationSec     float64            `json:"duration_sec,omitempty"`
+	StaticBlocking  int                `json:"static_blocking,omitempty"`
+	StaticAdvisory  int                `json:"static_advisory,omitempty"`
+	LLMJudgeModel   string             `json:"llm_judge_model,omitempty"`
+	LLMJudgeVerdict string             `json:"llm_judge_verdict,omitempty"`
+	LLMBlocking     int                `json:"llm_blocking,omitempty"`
+	LLMMinor        int                `json:"llm_minor,omitempty"`
+	FailFirstRepros int                `json:"fail_first_repros,omitempty"`
+	Findings        []TaskJudgeFinding `json:"findings,omitempty"`
+	Error           string             `json:"error,omitempty"`
+}
+
+// TaskJudgeFinding is the normalized view of one Layer 2 static or Layer 3 LLM/fail-first finding.
+type TaskJudgeFinding struct {
+	Layer        string `json:"layer"`             // "static" | "llm_rubric" | "fail_first"
+	Axis         string `json:"axis,omitempty"`    // rubric axis or "static"
+	RuleID       string `json:"rule_id,omitempty"` // "AP-01".."AP-05" or "JF-01"
+	Severity     string `json:"severity"`          // "blocking" | "minor" | "advisory"
+	File         string `json:"file,omitempty"`
+	Line         int    `json:"line,omitempty"`
+	ReqRef       string `json:"req_ref,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Detail       string `json:"detail,omitempty"`
+	SuggestedFix string `json:"suggested_fix,omitempty"`
+	TestName     string `json:"test_name,omitempty"`
+	TestStatus   string `json:"test_status,omitempty"`
+	TestCode     string `json:"test_code,omitempty"`
+	TestOutput   string `json:"test_output,omitempty"`
 }
 
 // AggregateMetric summarizes a RunSnapshot across all tasks.
 type AggregateMetric struct {
-	NTasks          int      `json:"n_tasks"`
-	NGraded         int      `json:"n_graded"`
-	NUngraded       int      `json:"n_ungraded"`
-	NAllPass        int      `json:"n_all_pass"`
-	MeanScorePct    *float64 `json:"mean_score_pct,omitempty"`
-	AllPassPct      *float64 `json:"all_pass_pct,omitempty"`
-	CIPassCount     int      `json:"ci_pass_count"`
-	CITotalCount    int      `json:"ci_total_count"`
-	MeanCoveragePct *float64 `json:"mean_coverage_pct,omitempty"`
-	TotalTests      int      `json:"total_tests"`
-	TotalProdLOC    int      `json:"total_prod_loc"`
-	TotalTestLOC    int      `json:"total_test_loc"`
-	ChoseFinal      int      `json:"chose_final,omitempty"`
-	ChoseCandidate  int      `json:"chose_candidate,omitempty"`
-	KeptBase        int      `json:"kept_base,omitempty"`
-	FellBack        int      `json:"fell_back,omitempty"`
+	NTasks               int      `json:"n_tasks"`
+	NGraded              int      `json:"n_graded"`
+	NUngraded            int      `json:"n_ungraded"`
+	NAllPass             int      `json:"n_all_pass"`
+	MeanScorePct         *float64 `json:"mean_score_pct,omitempty"`
+	AllPassPct           *float64 `json:"all_pass_pct,omitempty"`
+	CIPassCount          int      `json:"ci_pass_count"`
+	CITotalCount         int      `json:"ci_total_count"`
+	MeanCoveragePct      *float64 `json:"mean_coverage_pct,omitempty"`
+	TotalTests           int      `json:"total_tests"`
+	TotalProdLOC         int      `json:"total_prod_loc"`
+	TotalTestLOC         int      `json:"total_test_loc"`
+	TotalStaticBlocking  int      `json:"total_static_blocking,omitempty"`
+	TotalLLMBlocking     int      `json:"total_llm_blocking,omitempty"`
+	TotalFailFirstRepros int      `json:"total_fail_first_repros,omitempty"`
+	ChoseFinal           int      `json:"chose_final,omitempty"`
+	ChoseCandidate       int      `json:"chose_candidate,omitempty"`
+	KeptBase             int      `json:"kept_base,omitempty"`
+	FellBack             int      `json:"fell_back,omitempty"`
 }
 
 // CompareOptions configures regression detection during run comparison.
@@ -154,12 +183,16 @@ type ComponentEdit struct {
 
 // LessonJudgeScore joins post-hoc judge metrics onto a LessonCandidate.
 type LessonJudgeScore struct {
-	NPassed     int      `json:"n_passed"`
-	NCriteria   int      `json:"n_criteria"`
-	Frac        float64  `json:"frac"`
-	AllPass     bool     `json:"all_pass"`
-	CIOK        *bool    `json:"ci_ok,omitempty"`
-	CoveragePct *float64 `json:"coverage_pct,omitempty"`
+	NPassed         int      `json:"n_passed"`
+	NCriteria       int      `json:"n_criteria"`
+	Frac            float64  `json:"frac"`
+	AllPass         bool     `json:"all_pass"`
+	CIOK            *bool    `json:"ci_ok,omitempty"`
+	CoveragePct     *float64 `json:"coverage_pct,omitempty"`
+	StaticBlocking  int      `json:"static_blocking,omitempty"`
+	LLMJudgeVerdict string   `json:"llm_judge_verdict,omitempty"`
+	LLMBlocking     int      `json:"llm_blocking,omitempty"`
+	FailFirstRepros int      `json:"fail_first_repros,omitempty"`
 }
 
 // FileDiff records a single harness file delta between baseHarness and a library harness.

@@ -19,6 +19,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/spec"
 	"github.com/bdkaizer/cine-harness2go/internal/core/tree"
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
+	"github.com/bdkaizer/cine-harness2go/internal/procx"
 	"github.com/bdkaizer/cine-harness2go/internal/substrate/agy"
 	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
@@ -67,6 +68,9 @@ type WorkOptions struct {
 	AgySubstrate    *agy.Substrate
 	Proposer        proposer.Channel
 	Selector        proposer.Channel
+	LLMJudge        *LLMJudgeOptions // Optional Layer 3 adversarial rubric / fail-first judge
+	StaticAuditMode string           // Layer 2 mode: "advisory" (default) | "blocking"
+	MaxFixPasses    int              // Bounded fix passes triggered on confirmed Layer 3 defects (0..2)
 	GoProxyOff      bool
 	RequireVerified bool // Gate library promotion, branch fetch, and gem-apply export on verification passing
 	UseJSONSchema   bool
@@ -93,6 +97,7 @@ type WorkResult struct {
 	HasChanges        bool           `json:"has_changes"`
 	Verified          *bool          `json:"verified,omitempty"`
 	VerifyScore       map[string]any `json:"verify_score,omitempty"`
+	FixPasses         int            `json:"fix_passes,omitempty"`
 	PromotedToLib     bool           `json:"promoted_to_library"`
 	StartedAt         string         `json:"started_at,omitempty"`
 	FinishedAt        string         `json:"finished_at,omitempty"`
@@ -623,29 +628,159 @@ func runOneWorkIssue(
 		}
 	}
 
-	// 2. Optional local verification (against clean bundle + harvested patch.diff).
+	// 2. Optional local verification (Layer 1 + Layer 2 + optional Layer 3 + bounded fix loop).
 	verifiedOK := true
-	if issue.RunVerify || len(issue.Verify.Cmd) > 0 || issue.Verify.TestPatch != "" || len(issue.Verify.TestFiles) > 0 || issue.Verify.RunVet || issue.Verify.RunLint || issue.Verify.RunCIScript {
-		patchBytes, rErr := os.ReadFile(patchPath)
-		if rErr != nil {
-			vFalse := false
-			res.Verified = &vFalse
-			res.Error = fmt.Sprintf("read patch.diff for verify: %v", rErr)
-			return res
+	effStaticMode := strings.ToLower(strings.TrimSpace(opts.StaticAuditMode))
+	if effStaticMode == "" {
+		effStaticMode = strings.ToLower(strings.TrimSpace(issue.Verify.StaticAuditMode))
+	}
+	if effStaticMode == "" {
+		effStaticMode = StaticAuditModeAdvisory
+	}
+	wantVerify := issue.RunVerify || len(issue.Verify.Cmd) > 0 || issue.Verify.TestPatch != "" ||
+		len(issue.Verify.TestFiles) > 0 || issue.Verify.RunVet || issue.Verify.RunLint ||
+		issue.Verify.RunCIScript || (opts.LLMJudge != nil && opts.LLMJudge.Channel != nil)
+	if wantVerify {
+		effLLMGate := LLMJudgeGateFailFirstBlocking
+		if opts.LLMJudge != nil && strings.TrimSpace(opts.LLMJudge.Gate) != "" {
+			effLLMGate = opts.LLMJudge.Gate
 		}
-		rt := buildResolvedTaskForWork(issue, bundlePath)
-		score, vErr := VerifyPatch(ctx, rt, patchBytes, opts.GoProxyOff)
-		if vErr != nil {
-			vFalse := false
-			res.Verified = &vFalse
-			res.Error = fmt.Sprintf("verify patch: %v", vErr)
-			return res
+		maxFix := opts.MaxFixPasses
+		if maxFix < 0 {
+			maxFix = 0
 		}
-		res.VerifyScore = score
-		nPass, _ := score["n_passed"].(int)
-		nCrit, _ := score["n_criteria"].(int)
-		verifiedOK = nCrit > 0 && nPass == nCrit
-		res.Verified = &verifiedOK
+		if maxFix > 2 {
+			maxFix = 2
+		}
+
+		for fixAttempt := 0; ; fixAttempt++ {
+			patchBytes, rErr := os.ReadFile(patchPath)
+			if rErr != nil {
+				vFalse := false
+				res.Verified = &vFalse
+				res.Error = fmt.Sprintf("read patch.diff for verify: %v", rErr)
+				return res
+			}
+			rt := buildResolvedTaskForWork(issue, bundlePath)
+			rt.StaticAuditMode = effStaticMode
+			rt.Verify.StaticAuditMode = effStaticMode
+			score, vErr := VerifyPatch(ctx, rt, patchBytes, opts.GoProxyOff)
+			if vErr != nil {
+				vFalse := false
+				res.Verified = &vFalse
+				res.Error = fmt.Sprintf("verify patch: %v", vErr)
+				return res
+			}
+
+			var llmRep *LLMJudgeReport
+			if opts.LLMJudge != nil && opts.LLMJudge.Channel != nil && isVerifyScorePassing(score) {
+				var staticRep *StaticAuditReport
+				if sr, ok := score["static_audit"].(StaticAuditReport); ok {
+					staticRep = &sr
+				}
+				jOpts := *opts.LLMJudge
+				jOpts.GoProxyOff = opts.GoProxyOff
+				rep, jErr := JudgePatchWithLLM(ctx, rt, patchBytes, staticRep, jOpts)
+				if jErr != nil && rep.Error == "" {
+					rep.Error = jErr.Error()
+					rep.Verdict = "error"
+				}
+				AttachLLMJudgeToScore(score, rep, effLLMGate)
+				llmRep = &rep
+			}
+
+			res.VerifyScore = score
+			verifiedOK = IsVerifyGatePassing(score, effStaticMode, effLLMGate)
+			res.Verified = &verifiedOK
+
+			// Bounded fix pass: only when Layer 3 found a confirmed defect and budget remains.
+			canFix := !verifiedOK && fixAttempt < maxFix && llmRep != nil &&
+				(llmRep.FailFirstRepros > 0 || (effLLMGate == LLMJudgeGateAllBlocking && llmRep.BlockingCount > 0))
+			if !canFix {
+				break
+			}
+
+			fixNum := fixAttempt + 1
+			emitProgress("[work] FIX %s pass %d/%d (repros=%d, blocking=%d)",
+				issue.ID, fixNum, maxFix, llmRep.FailFirstRepros, llmRep.BlockingCount)
+
+			fixHarness := absBase
+			if strings.TrimSpace(opts.HarnessOverride) != "" {
+				fixHarness = opts.HarnessOverride
+			}
+			stagedBundle, sErr := buildFixSeedBundle(ctx, bundlePath, patchBytes, filepath.Join(issueWorkRoot, fmt.Sprintf("fix%d_seed.bundle", fixNum)))
+			if sErr != nil {
+				emitProgress("[work] FIX %s pass %d aborted: %v", issue.ID, fixNum, sErr)
+				break
+			}
+			fixIssue := issue
+			fixIssue.Prompt = buildBoundedFixPrompt(issue.Prompt, *llmRep)
+			fixRunDir := filepath.Join(issueWorkRoot, fmt.Sprintf("fix_%d", fixNum))
+
+			var rr agy.RolloutResult
+			var fErr error
+			if opts.RolloutHook != nil {
+				rr, fErr = opts.RolloutHook(ctx, fixIssue, stagedBundle, fixHarness, fixRunDir)
+			} else {
+				bs := spec.BenchSpec{
+					Name:            "work",
+					RunsRoot:        issueWorkRoot,
+					InstallMode:     spec.InstallAgyWorkspace,
+					Prompts:         DefaultBenchPrompts(),
+					AllowSubagents:  true,
+					ReservedScripts: []string{"ci.sh"},
+				}.WithDefaults()
+				inst, mErr := sub.Materialise(fixHarness, bs, nil)
+				if mErr != nil {
+					fErr = mErr
+				} else {
+					tSec := issue.TimeoutSec
+					if tSec <= 0 {
+						tSec = 900
+					}
+					rr, fErr = sub.RunRollout(ctx, agy.RolloutSpec{
+						RunID:          fmt.Sprintf("work/%s/fix-%d", issue.ID, fixNum),
+						Prompt:         fixIssue.Prompt,
+						BundlePath:     stagedBundle,
+						Install:        inst,
+						RunDir:         fixRunDir,
+						TimeoutSec:     tSec,
+						AllowSubagents: true,
+						HarvestGit:     true,
+						GoProxyOff:     opts.GoProxyOff,
+						MarkOnSuccess:  true,
+					})
+					_ = os.RemoveAll(inst.StagingDir)
+				}
+			}
+			if fErr != nil || !rr.OK {
+				emitProgress("[work] FIX %s pass %d failed: %v %s", issue.ID, fixNum, fErr, rr.Error)
+				break
+			}
+
+			// Combine base.bundle + fix rollout result into a single clean diff against original base.bundle.
+			nextPatch := rr.PatchPath
+			if nextPatch == "" {
+				nextPatch = filepath.Join(fixRunDir, "patch.diff")
+			}
+			if rr.ResultBundlePath != "" {
+				if combPatch, cErr := diffBundleAgainstBase(ctx, bundlePath, rr.ResultBundlePath); cErr == nil && len(strings.TrimSpace(string(combPatch))) > 0 {
+					combPath := filepath.Join(fixRunDir, "combined.patch")
+					if wErr := os.WriteFile(combPath, combPatch, 0o644); wErr == nil {
+						nextPatch = combPath
+					}
+				}
+				resultBundle = rr.ResultBundlePath
+			}
+			chosenRunDir = fixRunDir
+			patchPath = nextPatch
+			res.RunDir = chosenRunDir
+			res.PatchPath = patchPath
+			res.FixPasses = fixNum
+			if st, stErr := os.Stat(filepath.Join(fixRunDir, "format.patch")); stErr == nil && st.Mode().IsRegular() {
+				res.FormatPatchPath = filepath.Join(fixRunDir, "format.patch")
+			}
+		}
 	}
 
 	// 3. In refine mode, promote adopted harness + experience back to the shared domain library (flock-protected).
@@ -778,9 +913,115 @@ func buildResolvedTaskForWork(issue WorkIssue, bundlePath string) ResolvedTask {
 		AbsTestFiles:    issue.Verify.TestFiles,
 		RaceEnabled:     raceOn,
 		CollectCoverage: collectCov,
+		StaticAudit:     issue.Verify.StaticAudit == nil || *issue.Verify.StaticAudit,
+		StaticAuditMode: issue.Verify.StaticAuditMode,
 		TestPackages:    pkgs,
 		VerifyTimeout:   vTimeout,
 	}
+}
+
+func buildFixSeedBundle(ctx context.Context, baseBundle string, patchBytes []byte, outBundle string) (string, error) {
+	workDir, err := os.MkdirTemp("", "harness2-fix-seed-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(workDir) }()
+
+	if _, err := agy.UnpackBundle(ctx, baseBundle, "", workDir); err != nil {
+		return "", err
+	}
+	if len(strings.TrimSpace(string(patchBytes))) > 0 {
+		pFile := filepath.Join(workDir, ".candidate.patch")
+		if err := os.WriteFile(pFile, patchBytes, 0o600); err != nil {
+			return "", err
+		}
+		res, err := procx.Run(ctx, procx.Spec{
+			Bin:     "git",
+			Args:    []string{"apply", "--whitespace=nowarn", pFile},
+			Dir:     workDir,
+			Timeout: 30 * time.Second,
+		})
+		_ = os.Remove(pFile)
+		if err != nil || res.ExitCode != 0 {
+			return "", fmt.Errorf("apply candidate patch to fix seed: %s", strings.TrimSpace(res.Stderr))
+		}
+		for _, args := range [][]string{
+			{"add", "-A"},
+			{"-c", "user.name=charness2go", "-c", "user.email=charness2go@local", "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", "candidate checkpoint before bounded fix"},
+		} {
+			cRes, cErr := procx.Run(ctx, procx.Spec{Bin: "git", Args: args, Dir: workDir, Timeout: 30 * time.Second})
+			if cErr != nil || cRes.ExitCode != 0 {
+				return "", fmt.Errorf("git %v: %s", args, strings.TrimSpace(cRes.Stderr))
+			}
+		}
+	}
+	if _, err := agy.PackBundle(ctx, agy.PackBundleOptions{RepoDir: workDir, BaseRef: "HEAD"}, outBundle); err != nil {
+		return "", err
+	}
+	return outBundle, nil
+}
+
+func diffBundleAgainstBase(ctx context.Context, baseBundle, resultBundle string) ([]byte, error) {
+	workDir, err := os.MkdirTemp("", "harness2-fix-diff-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(workDir) }()
+
+	baseSHA, err := agy.UnpackBundle(ctx, baseBundle, "", workDir)
+	if err != nil {
+		return nil, err
+	}
+	fRes, fErr := procx.Run(ctx, procx.Spec{
+		Bin:     "git",
+		Args:    []string{"fetch", resultBundle, "HEAD:refs/heads/fixed"},
+		Dir:     workDir,
+		Timeout: 30 * time.Second,
+	})
+	if fErr != nil || fRes.ExitCode != 0 {
+		return nil, fmt.Errorf("fetch result bundle: %s", strings.TrimSpace(fRes.Stderr))
+	}
+	dRes, dErr := procx.Run(ctx, procx.Spec{
+		Bin:     "git",
+		Args:    []string{"-c", "diff.noprefix=false", "diff", baseSHA, "refs/heads/fixed"},
+		Dir:     workDir,
+		Timeout: 30 * time.Second,
+	})
+	if dErr != nil || dRes.ExitCode != 0 {
+		return nil, fmt.Errorf("git diff fixed: %s", strings.TrimSpace(dRes.Stderr))
+	}
+	return []byte(dRes.Stdout), nil
+}
+
+func buildBoundedFixPrompt(origPrompt string, rep LLMJudgeReport) string {
+	var b strings.Builder
+	b.WriteString("A candidate implementation has already been applied to this repository, but an independent adversarial audit found confirmed defects against the original requirements.\n\n")
+	b.WriteString("## Original Requirements\n\n")
+	b.WriteString(strings.TrimSpace(origPrompt))
+	b.WriteString("\n\n## Confirmed Adversarial Findings to Fix\n\n")
+	for _, f := range rep.Findings {
+		if f.Severity != "blocking" {
+			continue
+		}
+		fmt.Fprintf(&b, "- **[%s | %s]** `%s:%d` — %s\n  - Detail: %s\n", f.ID, f.Axis, f.File, f.Line, f.Title, f.Detail)
+		if f.SuggestedFix != "" {
+			fmt.Fprintf(&b, "  - Suggested fix: %s\n", f.SuggestedFix)
+		}
+	}
+	for _, ff := range rep.FailFirst {
+		if ff.Status != "failed_repro" {
+			continue
+		}
+		fmt.Fprintf(&b, "\n### Failing Adversarial Test (`%s` in `%s`)\n", ff.TestName, ff.PackageDir)
+		if ff.Output != "" {
+			fmt.Fprintf(&b, "Failure output:\n```text\n%s\n```\n", tailText(ff.Output, 1200))
+		}
+		if ff.Code != "" {
+			fmt.Fprintf(&b, "Reproducer test:\n```go\n%s\n```\n", tailText(ff.Code, 2000))
+		}
+	}
+	b.WriteString("\nFix every confirmed defect cleanly, add permanent regression tests in canonical `*_test.go` files, and verify full `go test -race` + `go vet` + `scripts/ci.sh` pass.\n")
+	return b.String()
 }
 
 func parseExperienceSummary(md string) *library.Experience {

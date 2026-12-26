@@ -38,6 +38,7 @@ type Stats struct {
 	Promotions      int    `json:"promotions"`
 	PromotionLedger int    `json:"promotion_ledger"`
 	WebJobs         int    `json:"web_jobs"`
+	JudgeFindings   int    `json:"judge_findings"`
 	LastBackfillAt  string `json:"last_backfill_at,omitempty"`
 }
 
@@ -127,14 +128,91 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, schemaV1SQL); err != nil {
 		return fmt.Errorf("store: apply schema v1: %w", err)
 	}
+	var existingVer int
+	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&existingVer)
+
 	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := s.db.ExecContext(ctx,
+	if existingVer == 0 {
+		if _, err := s.db.ExecContext(ctx,
+			`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)`, now,
+		); err != nil {
+			return fmt.Errorf("store: record schema v1 migration: %w", err)
+		}
+	}
+
+	if existingVer < 2 {
+		// Decision 5A: write a one-time local .v1.bak safety copy when upgrading an existing v1 database.
+		if existingVer == 1 && s.path != "" {
+			if fi, stErr := os.Stat(s.path); stErr == nil && fi.Size() > 0 {
+				bakPath := s.path + ".v1.bak"
+				if _, bErr := os.Stat(bakPath); errors.Is(bErr, os.ErrNotExist) {
+					if raw, rErr := os.ReadFile(s.path); rErr == nil {
+						_ = os.WriteFile(bakPath, raw, 0o600)
+					}
+				}
+			}
+		}
+		if err := s.applyV2Migration(ctx, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) applyV2Migration(ctx context.Context, now string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin v2 migration: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx, schemaV2SQL); err != nil {
+		return fmt.Errorf("store: apply schema v2 tables: %w", err)
+	}
+	for _, col := range schemaV2AlterColumns {
+		exists, cErr := tableHasColumnTx(ctx, tx, col.table, col.column)
+		if cErr != nil {
+			return fmt.Errorf("store: check %s.%s: %w", col.table, col.column, cErr)
+		}
+		if !exists {
+			if _, aErr := tx.ExecContext(ctx, col.ddl); aErr != nil {
+				return fmt.Errorf("store: alter %s.%s: %w", col.table, col.column, aErr)
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
 		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)`,
 		currentSchemaVersion, now,
 	); err != nil {
-		return fmt.Errorf("store: record schema migration: %w", err)
+		return fmt.Errorf("store: record schema v2 migration: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit v2 migration: %w", err)
 	}
 	return nil
+}
+
+func tableHasColumnTx(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // RecordBackfill logs an audit row in backfill_log after a migration pass.
@@ -175,6 +253,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		{`SELECT COUNT(*) FROM promotions`, &st.Promotions},
 		{`SELECT COUNT(*) FROM promotion_ledger`, &st.PromotionLedger},
 		{`SELECT COUNT(*) FROM web_jobs`, &st.WebJobs},
+		{`SELECT COUNT(*) FROM judge_findings`, &st.JudgeFindings},
 	}
 	for _, c := range counts {
 		if err := s.db.QueryRowContext(ctx, c.query).Scan(c.dst); err != nil {

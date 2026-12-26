@@ -68,6 +68,8 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	autoApply := fs.Bool("auto-apply", false, "Automatically apply a valid staged promotion proposal (default: stage only)")
 	offline := fs.Bool("offline", false, "Pass --offline where supported (dry/local tests)")
 	spannerCG := fs.Bool("spannercg", false, "Inject warm SpannerCG MCP server into run/work/verify-fast rollouts")
+	llmJudge := fs.Bool("llm-judge", false, "Enable Layer 3 adversarial LLM judge during work/judge stages")
+	failFirstJudge := fs.Bool("fail-first-judge", false, "Enable Layer 3 fail-first adversarial -race judge during work/judge stages")
 	tag := fs.String("tag", "", "Optional tag override for run/judge")
 
 	if err := fs.Parse(args); err != nil {
@@ -232,6 +234,12 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			if *spannerCG {
 				wArgs = append(wArgs, "--spannercg")
 			}
+			if *llmJudge {
+				wArgs = append(wArgs, "--llm-judge")
+			}
+			if *failFirstJudge {
+				wArgs = append(wArgs, "--fail-first-judge")
+			}
 			if code := runWorkCmd(ctx, wArgs, stdout, stderr); code != 0 {
 				stageErr = fmt.Errorf("work exited with code %d", code)
 			} else {
@@ -245,6 +253,15 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			jArgs := slices.Clone(runTagArgs)
 			if primaryRunRef == workDir {
 				jArgs = append(jArgs, "--work-dir", workDir)
+			}
+			if *llmJudge {
+				jArgs = append(jArgs, "--llm-judge")
+			}
+			if *failFirstJudge {
+				jArgs = append(jArgs, "--fail-first-judge")
+			}
+			if *offline {
+				jArgs = append(jArgs, "--offline")
 			}
 			if code := runJudgeCmd(ctx, jArgs, stdout, stderr); code != 0 {
 				stageErr = fmt.Errorf("judge exited with code %d", code)
@@ -493,6 +510,12 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 			}
 			if *spannerCG {
 				wArgs = append(wArgs, "--spannercg")
+			}
+			if *llmJudge {
+				wArgs = append(wArgs, "--llm-judge")
+			}
+			if *failFirstJudge {
+				wArgs = append(wArgs, "--fail-first-judge")
 			}
 			if code := runWorkCmd(ctx, wArgs, stdout, stderr); code != 0 {
 				stageErr = fmt.Errorf("verify-fast work exited with code %d", code)

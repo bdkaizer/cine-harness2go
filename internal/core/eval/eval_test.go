@@ -180,3 +180,66 @@ func TestEvalAgainstExistingRepoRunsIfPresent(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareRunsLayeredJudgeRegressionsAndTieBreak(t *testing.T) {
+	t.Parallel()
+	score100 := 100.0
+	cov90 := 90.0
+	ciOK := true
+
+	runA := eval.RunSnapshot{
+		ID:        "run-a",
+		Label:     "with-defect",
+		Kind:      "work",
+		TaskOrder: []string{"t1"},
+		Tasks: map[string]eval.TaskMetric{
+			"t1": {
+				TaskID:          "t1",
+				Domain:          "runtime",
+				Graded:          true,
+				NPassed:         10,
+				NCriteria:       10,
+				ScorePct:        &score100,
+				AllPass:         true,
+				CIOK:            &ciOK,
+				CoveragePct:     &cov90,
+				StaticBlocking:  1,
+				LLMJudgeVerdict: "fail",
+				LLMBlocking:     1,
+				FailFirstRepros: 1,
+			},
+		},
+	}
+	runB := eval.RunSnapshot{
+		ID:        "run-b",
+		Label:     "clean",
+		Kind:      "work",
+		TaskOrder: []string{"t1"},
+		Tasks: map[string]eval.TaskMetric{
+			"t1": {
+				TaskID:          "t1",
+				Domain:          "runtime",
+				Graded:          true,
+				NPassed:         10,
+				NCriteria:       10,
+				ScorePct:        &score100,
+				AllPass:         true,
+				CIOK:            &ciOK,
+				CoveragePct:     &cov90,
+				LLMJudgeVerdict: "pass",
+			},
+		},
+	}
+
+	rep := eval.CompareRuns([]eval.RunSnapshot{runA, runB}, eval.CompareOptions{})
+	if len(rep.Rows) != 1 || rep.Rows[0].BestLabel != "clean" {
+		t.Fatalf("expected clean run to win tiebreak over run with fail-first defect, got %+v", rep.Rows)
+	}
+	kinds := make(map[string]bool)
+	for _, r := range rep.Regressions {
+		kinds[r.Kind] = true
+	}
+	if !kinds["static_antipattern"] || !kinds["fail_first_defect"] {
+		t.Fatalf("expected static_antipattern and fail_first_defect regressions, got %+v", rep.Regressions)
+	}
+}

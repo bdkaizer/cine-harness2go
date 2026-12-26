@@ -32,18 +32,25 @@ func HasGrade(nPassed, nCriteria *int) bool {
 
 // Scored records the post-hoc evaluation of one selected rollout (`judged.json`).
 type Scored struct {
-	TaskID       string         `json:"task_id"`
-	Mode         string         `json:"mode"`
-	K            int            `json:"k"`
-	Label        string         `json:"label"`
-	RunID        string         `json:"run_id"`
-	ChosenIsBase bool           `json:"chosen_is_base"`
-	SelectedAt   string         `json:"selected_at"`
-	NPassed      *int           `json:"n_passed"`
-	NCriteria    *int           `json:"n_criteria"`
-	AllPass      bool           `json:"all_pass"`
-	Raw          map[string]any `json:"raw"`
-	Error        string         `json:"error"`
+	TaskID          string         `json:"task_id"`
+	Mode            string         `json:"mode"`
+	K               int            `json:"k"`
+	Label           string         `json:"label"`
+	RunID           string         `json:"run_id"`
+	ChosenIsBase    bool           `json:"chosen_is_base"`
+	SelectedAt      string         `json:"selected_at"`
+	NPassed         *int           `json:"n_passed"`
+	NCriteria       *int           `json:"n_criteria"`
+	AllPass         bool           `json:"all_pass"`
+	StaticBlocking  int            `json:"static_blocking,omitempty"`
+	StaticAdvisory  int            `json:"static_advisory,omitempty"`
+	LLMJudgeModel   string         `json:"llm_judge_model,omitempty"`
+	LLMJudgeVerdict string         `json:"llm_judge_verdict,omitempty"`
+	LLMBlocking     int            `json:"llm_blocking,omitempty"`
+	LLMMinor        int            `json:"llm_minor,omitempty"`
+	FailFirstRepros int            `json:"fail_first_repros,omitempty"`
+	Raw             map[string]any `json:"raw"`
+	Error           string         `json:"error"`
 }
 
 // Graded reports whether the judge produced a valid grade (not whether the run passed).
@@ -93,12 +100,42 @@ func One(
 	s.Raw = got
 	s.NPassed = intPtrFromAny(got["n_passed"])
 	s.NCriteria = intPtrFromAny(got["n_criteria"])
+	PopulateLayeredSummary(&s, got)
 	if ap, ok := got["all_pass"].(bool); ok {
 		s.AllPass = ap
 	} else {
 		s.AllPass = s.Graded() && *s.NPassed == *s.NCriteria
 	}
 	return s
+}
+
+// PopulateLayeredSummary copies Layer 2 (static anti-pattern) and Layer 3 (LLM judge /
+// fail-first) summary fields from a VerifyPatch/LLMJudge score map onto s.
+func PopulateLayeredSummary(s *Scored, raw map[string]any) {
+	if s == nil || len(raw) == 0 {
+		return
+	}
+	if v := intPtrFromAny(raw["static_blocking"]); v != nil {
+		s.StaticBlocking = *v
+	}
+	if v := intPtrFromAny(raw["static_advisory"]); v != nil {
+		s.StaticAdvisory = *v
+	}
+	if m, ok := raw["llm_judge_model"].(string); ok {
+		s.LLMJudgeModel = m
+	}
+	if v, ok := raw["llm_judge_verdict"].(string); ok {
+		s.LLMJudgeVerdict = v
+	}
+	if v := intPtrFromAny(raw["llm_blocking"]); v != nil {
+		s.LLMBlocking = *v
+	}
+	if v := intPtrFromAny(raw["llm_minor"]); v != nil {
+		s.LLMMinor = *v
+	}
+	if v := intPtrFromAny(raw["fail_first_repros"]); v != nil {
+		s.FailFirstRepros = *v
+	}
 }
 
 // Selections scores every completed selection concurrently up to `parallel`

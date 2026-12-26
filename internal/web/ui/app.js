@@ -251,6 +251,8 @@
           dry_run: $("job-dryrun").checked,
           bases: $("job-bases").checked,
           auto_apply: $("job-autoapply").checked,
+          llm_judge: $("job-llm-judge").checked,
+          fail_first_judge: $("job-fail-first").checked,
         }),
       });
       toast(`Started ${job.kind} (${job.id})`);
@@ -346,6 +348,7 @@
     $("cfg-model-solver").value = c.runtime?.models?.solver || "";
     $("cfg-model-proposer").value = c.runtime?.models?.proposer || "";
     $("cfg-model-selector").value = c.runtime?.models?.selector || "";
+    $("cfg-model-judge").value = c.runtime?.models?.judge || "";
     $("cfg-goproxy-off").checked = !!c.runtime?.go_proxy_off;
     $("cfg-agy-sandbox").checked = !!c.runtime?.agy_sandbox;
 
@@ -355,6 +358,12 @@
     $("cfg-verify-lint").checked = !!c.verify?.lint;
     $("cfg-verify-ci").checked = !!c.verify?.ci_script;
     $("cfg-verify-cov").checked = !!c.verify?.collect_coverage;
+    $("cfg-verify-static").checked = c.verify?.static_audit !== false;
+    $("cfg-verify-static-mode").value = c.verify?.static_audit_mode || "advisory";
+    $("cfg-verify-llm").checked = !!c.verify?.llm_judge;
+    $("cfg-verify-ff").checked = !!c.verify?.fail_first_judge;
+    $("cfg-verify-llm-gate").value = c.verify?.llm_judge_gate || "fail_first_blocking";
+    $("cfg-work-maxfix").value = c.work?.max_fix_passes || 0;
 
     $("cfg-eval-mincov").value = c.eval?.min_coverage_pct ?? 85;
     $("cfg-eval-maxreg").value = c.eval?.max_score_regression_pct ?? 0.5;
@@ -390,6 +399,7 @@
     c.runtime.models.solver = $("cfg-model-solver").value.trim();
     c.runtime.models.proposer = $("cfg-model-proposer").value.trim();
     c.runtime.models.selector = $("cfg-model-selector").value.trim();
+    c.runtime.models.judge = $("cfg-model-judge").value.trim();
     c.runtime.go_proxy_off = $("cfg-goproxy-off").checked;
     c.runtime.agy_sandbox = $("cfg-agy-sandbox").checked;
 
@@ -400,6 +410,11 @@
     c.verify.lint = $("cfg-verify-lint").checked;
     c.verify.ci_script = $("cfg-verify-ci").checked;
     c.verify.collect_coverage = $("cfg-verify-cov").checked;
+    c.verify.static_audit = $("cfg-verify-static").checked;
+    c.verify.static_audit_mode = $("cfg-verify-static-mode").value;
+    c.verify.llm_judge = $("cfg-verify-llm").checked;
+    c.verify.fail_first_judge = $("cfg-verify-ff").checked;
+    c.verify.llm_judge_gate = $("cfg-verify-llm-gate").value;
 
     c.eval = c.eval || {};
     c.eval.min_coverage_pct = Number($("cfg-eval-mincov").value) || 0;
@@ -409,6 +424,7 @@
     c.work.delivery = c.work.delivery || {};
     c.work.mode = $("cfg-work-mode").value;
     c.work.workers = Number($("cfg-work-workers").value) || 1;
+    c.work.max_fix_passes = Number($("cfg-work-maxfix").value) || 0;
     c.work.require_verified = $("cfg-work-reqver").checked;
     c.work.delivery.export_gem_out = $("cfg-deliv-out").value.trim();
     c.work.delivery.gem_apply = $("cfg-deliv-apply").checked;
@@ -633,13 +649,18 @@
         const score = c.graded && c.score_pct != null ? `<strong>${c.score_pct.toFixed(1)}%</strong> (${c.n_passed}/${c.n_criteria})` : (c.error ? "ERR" : "ungraded");
         const ci = c.ci_ok === true ? `<span class="pill pill-ok">CI ok</span>` : c.ci_ok === false ? `<span class="pill pill-err">CI fail</span>` : "";
         const cov = c.coverage_pct != null ? `<span class="pill">cov ${c.coverage_pct.toFixed(1)}%</span>` : "";
+        const l2 = c.static_blocking > 0 ? `<span class="pill pill-err">L2:${c.static_blocking}!</span>` : (c.static_advisory > 0 ? `<span class="pill pill-warn">L2:${c.static_advisory}</span>` : "");
+        const l3 = c.fail_first_repros > 0 ? `<span class="pill pill-err">FF:${c.fail_first_repros}!</span>`
+          : (c.llm_judge_verdict ? `<span class="pill ${c.llm_judge_verdict === "pass" ? "pill-ok" : "pill-warn"}">L3:${esc(c.llm_judge_verdict)}</span>` : "");
+        const hasFindings = (c.findings && c.findings.length > 0) || c.static_blocking > 0 || c.static_advisory > 0 || c.llm_blocking > 0 || c.llm_minor > 0 || c.fail_first_repros > 0;
         const loc = c.prod_loc ? `<span class="muted small">${c.prod_loc} LOC</span>` : "";
         const dur = c.duration_sec ? `<span class="muted small">${fmtDur(c.duration_sec)}</span>` : "";
         html += `<td>
-          <div>${score} ${ci} ${cov}</div>
+          <div>${score} ${ci} ${cov} ${l2} ${l3}</div>
           <div style="margin-top:4px;display:flex;gap:8px;align-items:center">
             ${loc} ${dur}
             ${c.patch_path ? `<button class="btn btn-ghost btn-sm" data-patch-kind="${esc(r.kind)}" data-patch-run="${esc(r.id)}" data-patch-task="${esc(row.task_id)}">Patch</button>` : ""}
+            ${hasFindings ? `<button class="btn btn-ghost btn-sm" data-findings-kind="${esc(r.kind)}" data-findings-run="${esc(r.id)}" data-findings-task="${esc(row.task_id)}">Findings</button>` : ""}
           </div>
         </td>`;
       }
@@ -655,6 +676,25 @@
           openModal(`Patch — ${b.dataset.patchRun} / ${b.dataset.patchTask}`, p.patch || "(empty patch)", true);
         } catch (err) {
           toast("Patch unavailable: " + err.message);
+        }
+      });
+    });
+    $("eval-matrix-wrap").querySelectorAll("[data-findings-task]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          const res = await api(`/api/runs/${encodeURIComponent(b.dataset.findingsKind)}/${encodeURIComponent(b.dataset.findingsRun)}/findings?task_id=${encodeURIComponent(b.dataset.findingsTask)}`);
+          const list = res.findings || [];
+          const text = list.length ? list.map((f) => [
+            `[${(f.severity || "").toUpperCase()} | ${f.layer} | ${f.rule_id || f.axis}] ${f.file_path || ""}${f.line_num ? ":" + f.line_num : ""} — ${f.title || ""}`,
+            f.req_ref ? `  Req: ${f.req_ref}` : "",
+            f.detail ? `  Detail: ${f.detail}` : "",
+            f.suggested_fix ? `  Fix: ${f.suggested_fix}` : "",
+            f.test_name ? `  Test: ${f.test_name} (${f.test_status})` : "",
+            f.test_output ? `  Output:\n${f.test_output}` : "",
+          ].filter(Boolean).join("\n")).join("\n\n---\n\n") : "No layered judge findings recorded.";
+          openModal(`Judge Findings — ${b.dataset.findingsRun} / ${b.dataset.findingsTask}`, text, false);
+        } catch (err) {
+          toast("Findings unavailable: " + err.message);
         }
       });
     });
@@ -1306,7 +1346,13 @@
 
   $("btn-gemvm-ingest").addEventListener("click", async () => {
     try {
-      const job = await api("/api/gemvm/ingest", { method: "POST", body: JSON.stringify({}) });
+      const job = await api("/api/gemvm/ingest", {
+        method: "POST",
+        body: JSON.stringify({
+          llm_judge: $("gemvm-ingest-llm").checked,
+          fail_first_judge: $("gemvm-ingest-ff").checked,
+        }),
+      });
       toast(`Started gemvm ingest (${job.id})`);
       switchView("pipeline");
       attachJobStream(job.id);

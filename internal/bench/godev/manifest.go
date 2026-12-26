@@ -49,6 +49,8 @@ type VerifySpec struct {
 	RunVet          bool     `json:"run_vet,omitempty"`
 	RunLint         bool     `json:"run_lint,omitempty"`
 	RunCIScript     bool     `json:"run_ci_script,omitempty"`
+	StaticAudit     *bool    `json:"static_audit,omitempty"`
+	StaticAuditMode string   `json:"static_audit_mode,omitempty"` // "advisory" (default) | "blocking"
 	Cmd             []string `json:"cmd,omitempty"`
 	TimeoutSec      int      `json:"timeout_sec,omitempty"`
 }
@@ -62,6 +64,8 @@ type ResolvedTask struct {
 	AbsTestFiles    []string
 	RaceEnabled     bool
 	CollectCoverage bool
+	StaticAudit     bool
+	StaticAuditMode string
 	TestPackages    []string
 	VerifyTimeout   int
 }
@@ -149,6 +153,14 @@ func LoadManifest(manifestPath string) (Manifest, []ResolvedTask, string, error)
 		if ts.Verify.CollectCoverage != nil {
 			collectCov = *ts.Verify.CollectCoverage
 		}
+		staticAudit := true
+		if ts.Verify.StaticAudit != nil {
+			staticAudit = *ts.Verify.StaticAudit
+		}
+		staticMode := strings.ToLower(strings.TrimSpace(ts.Verify.StaticAuditMode))
+		if staticMode == "" {
+			staticMode = StaticAuditModeAdvisory
+		}
 		pkgs := ts.Verify.GoTestPackages
 		if len(pkgs) == 0 {
 			pkgs = []string{"./..."}
@@ -166,6 +178,8 @@ func LoadManifest(manifestPath string) (Manifest, []ResolvedTask, string, error)
 			AbsTestFiles:    absTestFiles,
 			RaceEnabled:     raceOn,
 			CollectCoverage: collectCov,
+			StaticAudit:     staticAudit,
+			StaticAuditMode: staticMode,
 			TestPackages:    pkgs,
 			VerifyTimeout:   vTimeout,
 		})

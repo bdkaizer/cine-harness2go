@@ -125,14 +125,19 @@ func (s *Server) handleGetVMDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	patchText := ""
+	var findings []store.JudgeFindingRecord
 	if rec.RunID != "" {
 		if rows, rErr := s.db.ListTaskResults(r.Context(), rec.RunID); rErr == nil && len(rows) > 0 {
 			patchText = rows[0].PatchText
+		}
+		if flist, fErr := s.db.ListFindings(r.Context(), store.FindingFilter{RunID: rec.RunID}); fErr == nil {
+			findings = flist
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dispatch":   rec,
 		"patch_text": patchText,
+		"findings":   findings,
 	})
 }
 
@@ -145,6 +150,7 @@ func (s *Server) handleGemVMPack(w http.ResponseWriter, r *http.Request) {
 		Repo         string `json:"repo"`
 		Domain       string `json:"domain"`
 		Branch       string `json:"branch"`
+		Workflow     string `json:"workflow"`
 		PRTitle      string `json:"pr_title"`
 		Prompt       string `json:"prompt"`
 		UseSpannerCG *bool  `json:"use_spannercg"`
@@ -169,6 +175,7 @@ func (s *Server) handleGemVMPack(w http.ResponseWriter, r *http.Request) {
 		Repo:         req.Repo,
 		Domain:       req.Domain,
 		Branch:       req.Branch,
+		Workflow:     req.Workflow,
 		PRTitle:      req.PRTitle,
 		Prompt:       req.Prompt,
 		WorkspaceTar: config.ResolveHomeOrConfigPath(baseDir, cfg.Work.Delivery.GemPackOut),
@@ -192,10 +199,12 @@ func (s *Server) handleGemVMPack(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGemVMIngest(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Repo       string `json:"repo"`
-		SkipVerify bool   `json:"skip_verify"`
-		Reverify   bool   `json:"reverify"`
-		KeepBrief  bool   `json:"keep_brief"`
+		Repo           string `json:"repo"`
+		SkipVerify     bool   `json:"skip_verify"`
+		Reverify       bool   `json:"reverify"`
+		KeepBrief      bool   `json:"keep_brief"`
+		LLMJudge       bool   `json:"llm_judge"`
+		FailFirstJudge bool   `json:"fail_first_judge"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
@@ -218,6 +227,12 @@ func (s *Server) handleGemVMIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.KeepBrief {
 		args = append(args, "--keep-brief")
+	}
+	if req.LLMJudge {
+		args = append(args, "--llm-judge")
+	}
+	if req.FailFirstJudge {
+		args = append(args, "--fail-first-judge")
 	}
 	job, err := s.jobs.Start("gemvm-ingest", args)
 	if err != nil {

@@ -205,10 +205,14 @@ func ExtractLessons(opts ExtractLessonsOptions) ([]LessonCandidate, error) {
 				f = *fp
 			}
 			js := &LessonJudgeScore{
-				NPassed:   *jr.NPassed,
-				NCriteria: *jr.NCriteria,
-				Frac:      round2(f*10000) / 10000,
-				AllPass:   jr.AllPass,
+				NPassed:         *jr.NPassed,
+				NCriteria:       *jr.NCriteria,
+				Frac:            round2(f*10000) / 10000,
+				AllPass:         jr.AllPass,
+				StaticBlocking:  jr.StaticBlocking,
+				LLMJudgeVerdict: jr.LLMJudgeVerdict,
+				LLMBlocking:     jr.LLMBlocking,
+				FailFirstRepros: jr.FailFirstRepros,
 			}
 			if ci, okCI := jr.Raw["ci_ok"].(bool); okCI {
 				js.CIOK = &ci

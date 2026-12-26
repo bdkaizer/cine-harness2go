@@ -58,6 +58,7 @@ type AdapterOptions struct {
 	GoProxyOff    bool
 	GoCacheDir    string
 	GoModCacheDir string
+	LLMJudge      *LLMJudgeOptions
 	// ExecuteHook optionally overrides rollout execution in unit tests.
 	ExecuteHook func(ctx context.Context, taskID, harnessDir, runID string, timeoutSec int) (string, error)
 }
@@ -73,6 +74,7 @@ type Adapter struct {
 	goProxyOff    bool
 	goCacheDir    string
 	goModCacheDir string
+	llmJudge      *LLMJudgeOptions
 	executeHook   func(ctx context.Context, taskID, harnessDir, runID string, timeoutSec int) (string, error)
 }
 
@@ -147,8 +149,30 @@ func NewAdapter(opts AdapterOptions) (*Adapter, error) {
 		goProxyOff:    opts.GoProxyOff,
 		goCacheDir:    opts.GoCacheDir,
 		goModCacheDir: opts.GoModCacheDir,
+		llmJudge:      opts.LLMJudge,
 		executeHook:   opts.ExecuteHook,
 	}, nil
+}
+
+// SetLLMJudge attaches or clears optional Layer 3 adversarial LLM judging on this adapter.
+func (a *Adapter) SetLLMJudge(opts *LLMJudgeOptions) {
+	a.llmJudge = opts
+}
+
+// SetStaticAuditPolicy updates Layer 2 static anti-pattern scanning settings across all tasks in a.
+func (a *Adapter) SetStaticAuditPolicy(enabled bool, mode string) {
+	normMode := strings.ToLower(strings.TrimSpace(mode))
+	if normMode == "" {
+		normMode = StaticAuditModeAdvisory
+	}
+	for id, t := range a.tasksByID {
+		e := enabled
+		t.StaticAudit = e
+		t.StaticAuditMode = normMode
+		t.Verify.StaticAudit = &e
+		t.Verify.StaticAuditMode = normMode
+		a.tasksByID[id] = t
+	}
 }
 
 // NewAdapterFromManifest loads manifestPath and builds a ready `Adapter`.
@@ -406,7 +430,26 @@ func (a *Adapter) Score(ctx context.Context, runDir, taskID string) (map[string]
 			"error":      "missing patch.diff",
 		}, nil
 	}
-	return VerifyPatch(ctx, task, patchBytes, a.goProxyOff)
+	score, err := VerifyPatch(ctx, task, patchBytes, a.goProxyOff)
+	if err != nil {
+		return nil, err
+	}
+	// Short-circuit Layer 3 if Layer 1 failed compilation or tests.
+	if a.llmJudge != nil && a.llmJudge.Channel != nil && isVerifyScorePassing(score) {
+		var staticRep *StaticAuditReport
+		if sr, ok := score["static_audit"].(StaticAuditReport); ok {
+			staticRep = &sr
+		}
+		jOpts := *a.llmJudge
+		jOpts.GoProxyOff = a.goProxyOff
+		rep, jErr := JudgePatchWithLLM(ctx, task, patchBytes, staticRep, jOpts)
+		if jErr != nil && rep.Error == "" {
+			rep.Error = jErr.Error()
+			rep.Verdict = "error"
+		}
+		AttachLLMJudgeToScore(score, rep, jOpts.Gate)
+	}
+	return score, nil
 }
 
 // VerifyPatch applies patchBytes to a fresh checkout of task.AbsBundle, overlays
@@ -657,6 +700,34 @@ func VerifyPatch(ctx context.Context, task ResolvedTask, patchBytes []byte, goPr
 				passedCriteria++
 			} else {
 				out["ci_output"] = tailText(strings.TrimSpace(ciRes.Stdout+"\n"+ciRes.Stderr), 4000)
+			}
+		}
+	}
+
+	// Layer 2: fast deterministic Go AST static anti-pattern scan over diff-touched files.
+	runStaticAudit := task.StaticAudit || task.Verify.StaticAudit == nil
+	if task.Verify.StaticAudit != nil {
+		runStaticAudit = *task.Verify.StaticAudit
+	}
+	if runStaticAudit && len(buildFailures) == 0 {
+		staticMode := strings.ToLower(strings.TrimSpace(task.StaticAuditMode))
+		if staticMode == "" {
+			staticMode = strings.ToLower(strings.TrimSpace(task.Verify.StaticAuditMode))
+		}
+		if staticMode == "" {
+			staticMode = StaticAuditModeAdvisory
+		}
+		if sRep, sErr := AnalyzeStaticAntiPatterns(workDir, patchBytes, staticMode); sErr == nil {
+			out["static_audit"] = sRep
+			out["static_blocking"] = sRep.BlockingCount
+			out["static_advisory"] = sRep.AdvisoryCount
+			staticOK := sRep.BlockingCount == 0
+			out["static_audit_ok"] = staticOK
+			if staticMode == StaticAuditModeBlocking {
+				totalCriteria++
+				if staticOK {
+					passedCriteria++
+				}
 			}
 		}
 	}

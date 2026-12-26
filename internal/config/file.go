@@ -111,33 +111,52 @@ type ModelConfig struct {
 // It can point to `manifest` (`tasks.json`), `issues` (`issues.json`), or both,
 // plus optional `repo` / `branch_prefix` so a single suite drives both `run` and `work`.
 type SuiteConfig struct {
-	Description  string   `json:"description,omitempty"`
-	Manifest     string   `json:"manifest,omitempty"`
-	Issues       string   `json:"issues,omitempty"`
-	Repo         string   `json:"repo,omitempty"`
-	BranchPrefix string   `json:"branch_prefix,omitempty"`
-	BaseHarness  string   `json:"base_harness,omitempty"`
-	K            int      `json:"k,omitempty"`
-	Modes        []string `json:"modes,omitempty"`
-	Workers      int      `json:"workers,omitempty"`
-	Tag          string   `json:"tag,omitempty"`
-	Split        string   `json:"split,omitempty"`
-	OnlyDomains  []string `json:"only_domains,omitempty"`
-	OnlyTasks    []string `json:"only_tasks,omitempty"`
-	MaxTasks     int      `json:"max_tasks,omitempty"`
-	GoProxyOff   *bool    `json:"go_proxy_off,omitempty"`
-	SpannerCG    *bool    `json:"spannercg,omitempty"`
-	Gopls        *bool    `json:"gopls,omitempty"`
+	Description    string   `json:"description,omitempty"`
+	Manifest       string   `json:"manifest,omitempty"`
+	Issues         string   `json:"issues,omitempty"`
+	Repo           string   `json:"repo,omitempty"`
+	BranchPrefix   string   `json:"branch_prefix,omitempty"`
+	BaseHarness    string   `json:"base_harness,omitempty"`
+	Workflow       string   `json:"workflow,omitempty"` // "standard" | "greenfield"
+	K              int      `json:"k,omitempty"`
+	Modes          []string `json:"modes,omitempty"`
+	Workers        int      `json:"workers,omitempty"`
+	Tag            string   `json:"tag,omitempty"`
+	Split          string   `json:"split,omitempty"`
+	OnlyDomains    []string `json:"only_domains,omitempty"`
+	OnlyTasks      []string `json:"only_tasks,omitempty"`
+	MaxTasks       int      `json:"max_tasks,omitempty"`
+	GoProxyOff     *bool    `json:"go_proxy_off,omitempty"`
+	SpannerCG      *bool    `json:"spannercg,omitempty"`
+	Gopls          *bool    `json:"gopls,omitempty"`
+	LLMJudge       *bool    `json:"llm_judge,omitempty"`
+	FailFirstJudge *bool    `json:"fail_first_judge,omitempty"`
 }
 
-// VerifyConfig configures default post-hoc Go verification and coverage telemetry.
+// VerifyConfig configures default post-hoc Go verification, Layer 2 static audit,
+// and opt-in Layer 3 adversarial LLM judging.
 type VerifyConfig struct {
-	Race            bool `json:"race"`
-	Vet             bool `json:"vet"`
-	Lint            bool `json:"lint"`
-	CIScript        bool `json:"ci_script"`
-	CollectCoverage bool `json:"collect_coverage"`
-	TimeoutSec      int  `json:"timeout_sec"`
+	Race               bool   `json:"race"`
+	Vet                bool   `json:"vet"`
+	Lint               bool   `json:"lint"`
+	CIScript           bool   `json:"ci_script"`
+	CollectCoverage    bool   `json:"collect_coverage"`
+	TimeoutSec         int    `json:"timeout_sec"`
+	StaticAudit        *bool  `json:"static_audit,omitempty"`
+	StaticAuditMode    string `json:"static_audit_mode,omitempty"` // "advisory" (default) | "blocking"
+	LLMJudge           bool   `json:"llm_judge,omitempty"`
+	FailFirstJudge     bool   `json:"fail_first_judge,omitempty"`
+	LLMJudgeGate       string `json:"llm_judge_gate,omitempty"` // "advisory" | "fail_first_blocking" (default) | "all_blocking"
+	LLMJudgeTimeoutSec int    `json:"llm_judge_timeout_sec,omitempty"`
+	MaxAdversarialTest int    `json:"max_adversarial_tests,omitempty"`
+}
+
+// StaticAuditEnabled reports whether Layer 2 deterministic AST anti-pattern checks run (defaults to true).
+func (v VerifyConfig) StaticAuditEnabled() bool {
+	if v.StaticAudit == nil {
+		return true
+	}
+	return *v.StaticAudit
 }
 
 // WorkConfig configures `charness2go work` defaults and `gem-apply` delivery flags.
@@ -152,6 +171,9 @@ type WorkConfig struct {
 	WorkspaceTar    string         `json:"workspace_tar,omitempty"`
 	RequireVerified bool           `json:"require_verified"`
 	UseJSONSchema   bool           `json:"json_schema,omitempty"`
+	LLMJudge        bool           `json:"llm_judge,omitempty"`
+	FailFirstJudge  bool           `json:"fail_first_judge,omitempty"`
+	MaxFixPasses    int            `json:"max_fix_passes,omitempty"`
 	Delivery        DeliveryConfig `json:"delivery"`
 }
 
@@ -190,6 +212,9 @@ type PromoteConfig struct {
 	CuratorModel        string   `json:"curator_model,omitempty"`
 	MinScoreFrac        float64  `json:"min_score_frac"`
 	RequireCIPass       bool     `json:"require_ci_pass"`
+	RequireCleanStatic  bool     `json:"require_clean_static_audit,omitempty"`
+	RequireLLMJudgePass bool     `json:"require_llm_judge_pass,omitempty"`
+	MaxBlockingFindings *int     `json:"max_blocking_findings,omitempty"`
 	AllowedVerdicts     []string `json:"allowed_verdicts"`
 	MinConfidence       string   `json:"min_confidence"`
 	AlwaysOnBudgetBytes int      `json:"always_on_budget_bytes"`
@@ -219,6 +244,7 @@ func DefaultProjectConfig() ProjectConfig {
 				Solver:   DefaultSolverModel,
 				Proposer: DefaultProposerModel,
 				Selector: DefaultSelectorModel,
+				Judge:    DefaultJudgeModel,
 			},
 			SpannerCG: SpannerCGConfig{
 				Enabled:     false,
@@ -229,12 +255,16 @@ func DefaultProjectConfig() ProjectConfig {
 		},
 		Suites: map[string]SuiteConfig{},
 		Verify: VerifyConfig{
-			Race:            true,
-			Vet:             true,
-			Lint:            false,
-			CIScript:        true,
-			CollectCoverage: true,
-			TimeoutSec:      300,
+			Race:               true,
+			Vet:                true,
+			Lint:               false,
+			CIScript:           true,
+			CollectCoverage:    true,
+			TimeoutSec:         300,
+			StaticAuditMode:    "advisory",
+			LLMJudgeGate:       "fail_first_blocking",
+			LLMJudgeTimeoutSec: 360,
+			MaxAdversarialTest: 3,
 		},
 		Work: WorkConfig{
 			Mode:            "fast",
@@ -749,9 +779,24 @@ func ValidateProjectConfig(cfg ProjectConfig) error {
 	if cfg.Verify.TimeoutSec < 1 {
 		return fmt.Errorf("config: verify.timeout_sec must be >= 1, got %d", cfg.Verify.TimeoutSec)
 	}
+	if sm := strings.ToLower(strings.TrimSpace(cfg.Verify.StaticAuditMode)); sm != "" && sm != "advisory" && sm != "blocking" {
+		return fmt.Errorf("config: verify.static_audit_mode must be advisory or blocking, got %q", cfg.Verify.StaticAuditMode)
+	}
+	if lg := strings.ToLower(strings.TrimSpace(cfg.Verify.LLMJudgeGate)); lg != "" && lg != "advisory" && lg != "fail_first_blocking" && lg != "all_blocking" {
+		return fmt.Errorf("config: verify.llm_judge_gate must be advisory, fail_first_blocking, or all_blocking, got %q", cfg.Verify.LLMJudgeGate)
+	}
+	if cfg.Verify.LLMJudgeTimeoutSec < 0 {
+		return fmt.Errorf("config: verify.llm_judge_timeout_sec must be >= 0, got %d", cfg.Verify.LLMJudgeTimeoutSec)
+	}
+	if cfg.Verify.MaxAdversarialTest < 0 || cfg.Verify.MaxAdversarialTest > 10 {
+		return fmt.Errorf("config: verify.max_adversarial_tests must be in [0, 10], got %d", cfg.Verify.MaxAdversarialTest)
+	}
 	workMode := strings.ToLower(strings.TrimSpace(cfg.Work.Mode))
 	if workMode != "" && workMode != "fast" && workMode != "refine" {
 		return fmt.Errorf("config: work.mode must be fast or refine, got %q", cfg.Work.Mode)
+	}
+	if cfg.Work.MaxFixPasses < 0 || cfg.Work.MaxFixPasses > 2 {
+		return fmt.Errorf("config: work.max_fix_passes must be in [0, 2], got %d", cfg.Work.MaxFixPasses)
 	}
 	if cfg.Work.K < 1 {
 		return fmt.Errorf("config: work.k must be >= 1, got %d", cfg.Work.K)
@@ -797,6 +842,9 @@ func ValidateProjectConfig(cfg ProjectConfig) error {
 	for name, sc := range cfg.Suites {
 		if strings.TrimSpace(name) == "" {
 			return errors.New("config: suites map contains empty suite name")
+		}
+		if wf := strings.ToLower(strings.TrimSpace(sc.Workflow)); wf != "" && wf != "standard" && wf != "greenfield" {
+			return fmt.Errorf("config: suite %q workflow must be standard or greenfield, got %q", name, sc.Workflow)
 		}
 		if sc.K < 0 {
 			return fmt.Errorf("config: suite %q k must be >= 0, got %d", name, sc.K)
@@ -952,23 +1000,26 @@ func ProjectConfigJSONSchema() map[string]any {
 					"type":                 "object",
 					"additionalProperties": false,
 					"properties": map[string]any{
-						"description":   map[string]any{"type": "string"},
-						"manifest":      map[string]any{"type": "string"},
-						"issues":        map[string]any{"type": "string"},
-						"repo":          map[string]any{"type": "string"},
-						"branch_prefix": map[string]any{"type": "string"},
-						"base_harness":  map[string]any{"type": "string"},
-						"k":             map[string]any{"type": "integer", "minimum": 1},
-						"modes":         map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"parallel", "sequential", "agg", "seq", "both"}}},
-						"workers":       map[string]any{"type": "integer", "minimum": 1},
-						"tag":           map[string]any{"type": "string"},
-						"split":         map[string]any{"type": "string", "enum": []string{"all", "train", "test"}},
-						"only_domains":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"only_tasks":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-						"max_tasks":     map[string]any{"type": "integer", "minimum": 0},
-						"go_proxy_off":  map[string]any{"type": "boolean"},
-						"spannercg":     map[string]any{"type": "boolean"},
-						"gopls":         map[string]any{"type": "boolean"},
+						"description":      map[string]any{"type": "string"},
+						"manifest":         map[string]any{"type": "string"},
+						"issues":           map[string]any{"type": "string"},
+						"repo":             map[string]any{"type": "string"},
+						"branch_prefix":    map[string]any{"type": "string"},
+						"base_harness":     map[string]any{"type": "string"},
+						"workflow":         map[string]any{"type": "string", "enum": []string{"standard", "greenfield"}},
+						"k":                map[string]any{"type": "integer", "minimum": 1},
+						"modes":            map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"parallel", "sequential", "agg", "seq", "both"}}},
+						"workers":          map[string]any{"type": "integer", "minimum": 1},
+						"tag":              map[string]any{"type": "string"},
+						"split":            map[string]any{"type": "string", "enum": []string{"all", "train", "test"}},
+						"only_domains":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"only_tasks":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						"max_tasks":        map[string]any{"type": "integer", "minimum": 0},
+						"go_proxy_off":     map[string]any{"type": "boolean"},
+						"spannercg":        map[string]any{"type": "boolean"},
+						"gopls":            map[string]any{"type": "boolean"},
+						"llm_judge":        map[string]any{"type": "boolean"},
+						"fail_first_judge": map[string]any{"type": "boolean"},
 					},
 				},
 			},
@@ -976,12 +1027,19 @@ func ProjectConfigJSONSchema() map[string]any {
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"race":             map[string]any{"type": "boolean"},
-					"vet":              map[string]any{"type": "boolean"},
-					"lint":             map[string]any{"type": "boolean"},
-					"ci_script":        map[string]any{"type": "boolean"},
-					"collect_coverage": map[string]any{"type": "boolean"},
-					"timeout_sec":      map[string]any{"type": "integer", "minimum": 1},
+					"race":                  map[string]any{"type": "boolean"},
+					"vet":                   map[string]any{"type": "boolean"},
+					"lint":                  map[string]any{"type": "boolean"},
+					"ci_script":             map[string]any{"type": "boolean"},
+					"collect_coverage":      map[string]any{"type": "boolean"},
+					"timeout_sec":           map[string]any{"type": "integer", "minimum": 1},
+					"static_audit":          map[string]any{"type": "boolean"},
+					"static_audit_mode":     map[string]any{"type": "string", "enum": []string{"advisory", "blocking"}},
+					"llm_judge":             map[string]any{"type": "boolean"},
+					"fail_first_judge":      map[string]any{"type": "boolean"},
+					"llm_judge_gate":        map[string]any{"type": "string", "enum": []string{"advisory", "fail_first_blocking", "all_blocking"}},
+					"llm_judge_timeout_sec": map[string]any{"type": "integer", "minimum": 1},
+					"max_adversarial_tests": map[string]any{"type": "integer", "minimum": 0, "maximum": 10},
 				},
 			},
 			"work": map[string]any{
@@ -998,6 +1056,9 @@ func ProjectConfigJSONSchema() map[string]any {
 					"workspace_tar":    map[string]any{"type": "string"},
 					"require_verified": map[string]any{"type": "boolean"},
 					"json_schema":      map[string]any{"type": "boolean"},
+					"llm_judge":        map[string]any{"type": "boolean"},
+					"fail_first_judge": map[string]any{"type": "boolean"},
+					"max_fix_passes":   map[string]any{"type": "integer", "minimum": 0, "maximum": 2},
 					"delivery": map[string]any{
 						"type":                 "object",
 						"additionalProperties": false,
@@ -1048,15 +1109,18 @@ func ProjectConfigJSONSchema() map[string]any {
 				"type":                 "object",
 				"additionalProperties": false,
 				"properties": map[string]any{
-					"target_harness":         map[string]any{"type": "string"},
-					"mode":                   map[string]any{"type": "string", "enum": []string{"direct", "curator"}},
-					"curator_model":          map[string]any{"type": "string"},
-					"min_score_frac":         map[string]any{"type": "number", "minimum": 0, "maximum": 1},
-					"require_ci_pass":        map[string]any{"type": "boolean"},
-					"allowed_verdicts":       map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"helped", "confounded", "no observed effect", "hurt"}}},
-					"min_confidence":         map[string]any{"type": "string", "enum": []string{"low", "medium", "high"}},
-					"always_on_budget_bytes": map[string]any{"type": "integer", "minimum": 1, "maximum": 24000},
-					"exclude_paths":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"target_harness":             map[string]any{"type": "string"},
+					"mode":                       map[string]any{"type": "string", "enum": []string{"direct", "curator"}},
+					"curator_model":              map[string]any{"type": "string"},
+					"min_score_frac":             map[string]any{"type": "number", "minimum": 0, "maximum": 1},
+					"require_ci_pass":            map[string]any{"type": "boolean"},
+					"require_clean_static_audit": map[string]any{"type": "boolean"},
+					"require_llm_judge_pass":     map[string]any{"type": "boolean"},
+					"max_blocking_findings":      map[string]any{"type": "integer", "minimum": -1},
+					"allowed_verdicts":           map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"helped", "confounded", "no observed effect", "hurt"}}},
+					"min_confidence":             map[string]any{"type": "string", "enum": []string{"low", "medium", "high"}},
+					"always_on_budget_bytes":     map[string]any{"type": "integer", "minimum": 1, "maximum": 24000},
+					"exclude_paths":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				},
 			},
 			"web": map[string]any{

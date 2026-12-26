@@ -98,6 +98,29 @@ func CompareRuns(runs []RunSnapshot, opts CompareOptions) ComparisonReport {
 						Detail:   fmt.Sprintf("coverage %.1f%% < threshold %.1f%%", *curCell.CoveragePct, opts.MinCoveragePct),
 					})
 				}
+				if curCell.StaticBlocking > 0 {
+					rep.Regressions = append(rep.Regressions, RegressionFinding{
+						TaskID:   tid,
+						RunLabel: curRun.Label,
+						Kind:     "static_antipattern",
+						Detail:   fmt.Sprintf("%d blocking Layer 2 static anti-pattern finding(s)", curCell.StaticBlocking),
+					})
+				}
+				if curCell.FailFirstRepros > 0 {
+					rep.Regressions = append(rep.Regressions, RegressionFinding{
+						TaskID:   tid,
+						RunLabel: curRun.Label,
+						Kind:     "fail_first_defect",
+						Detail:   fmt.Sprintf("%d confirmed fail-first adversarial -race defect(s)", curCell.FailFirstRepros),
+					})
+				} else if curCell.LLMBlocking > 0 {
+					rep.Regressions = append(rep.Regressions, RegressionFinding{
+						TaskID:   tid,
+						RunLabel: curRun.Label,
+						Kind:     "llm_blocking_finding",
+						Detail:   fmt.Sprintf("%d Layer 3 rubric blocking finding(s) (verdict=%s)", curCell.LLMBlocking, curCell.LLMJudgeVerdict),
+					})
+				}
 				if i == 0 || !hasBase {
 					continue
 				}
@@ -149,11 +172,21 @@ func isBetterTaskMetric(a, b TaskMetric) bool {
 	if ca != cb {
 		return ca
 	}
-	// 4. Higher coverage beats lower coverage.
+	// 4. Fewer confirmed fail-first defects beats more.
+	if a.FailFirstRepros != b.FailFirstRepros {
+		return a.FailFirstRepros < b.FailFirstRepros
+	}
+	// 5. Fewer blocking static + LLM findings beats more.
+	ab := a.StaticBlocking + a.LLMBlocking
+	bb := b.StaticBlocking + b.LLMBlocking
+	if ab != bb {
+		return ab < bb
+	}
+	// 6. Higher coverage beats lower coverage.
 	if a.CoveragePct != nil && b.CoveragePct != nil && *a.CoveragePct != *b.CoveragePct {
 		return *a.CoveragePct > *b.CoveragePct
 	}
-	// 5. Faster positive duration wins tiebreak.
+	// 7. Faster positive duration wins tiebreak.
 	if a.DurationSec > 0 && b.DurationSec > 0 && a.DurationSec != b.DurationSec {
 		return a.DurationSec < b.DurationSec
 	}
@@ -247,6 +280,16 @@ func formatCellBrief(c TaskMetric) string {
 	}
 	if c.CoveragePct != nil {
 		parts = append(parts, fmt.Sprintf("cov:%.1f%%", *c.CoveragePct))
+	}
+	if c.StaticBlocking > 0 {
+		parts = append(parts, fmt.Sprintf("L2:%d!", c.StaticBlocking))
+	}
+	if c.LLMJudgeVerdict != "" {
+		if c.FailFirstRepros > 0 {
+			parts = append(parts, fmt.Sprintf("FF:%d!", c.FailFirstRepros))
+		} else {
+			parts = append(parts, "L3:"+c.LLMJudgeVerdict)
+		}
 	}
 	if c.ProdLOC > 0 {
 		parts = append(parts, fmt.Sprintf("%d LOC", c.ProdLOC))
