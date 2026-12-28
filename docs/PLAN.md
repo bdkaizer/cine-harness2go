@@ -1,6 +1,6 @@
 # cine-harness2go — Architecture, Status & Roadmap (`PLAN.md`)
 
-**Baseline:** `main` @ `9829794` (PR #13, 2026-12-26)  
+**Baseline:** `main` @ `0a24fcd` (PR #22, 2026-12-28; S2 hardening on `fix/s1-review-backlog-hardening`)  
 **Module:** `github.com/bdkaizer/cine-harness2go` (`go 1.27`)  
 **Origin:** Pure-Go port and domain-specialized extension of Google's [Harness²](https://harness2.github.io) ([arXiv:2610.14224](https://arxiv.org/pdf/2610.14224), Apache 2.0).
 
@@ -66,13 +66,9 @@
 
 ## 4. Roadmap & Next Steps
 
-1. **CI & Go-Port Finalization (in progress):**
-   - Land `scripts/ci.sh` (`ci/add-ci-script`) as the standard local/PR gate.
-   - Land Go-port doc & legacy Python cleanup (`docs/finalize-go-port-cleanup`).
-2. **Repository Review Loops (S1):**
-   - **Loop 1 (`docs-and-plan-sync`):** Establish `docs/PLAN.md` synced to `main` `9829794` (`README.md` synced in `docs/finalize-go-port-cleanup`).
-   - **Loop 2 (`ledger-and-agents-sync`):** Add `AGENTS.md` and initialize `docs/REVIEW_LEDGER.md` through PR #13.
-   - **Loop 3 (`adversarial-review-backlog`):** Partition `cmd/charness2go`, `internal/core/*`, `internal/web`, `internal/substrate/agy`, and `internal/{fence,fsx,procx,quota}` into non-overlapping review slices and produce `docs/S1_REVIEW_SWEEP.md` and `docs/REVIEW_BACKLOG.md`.
-3. **Hardening & Coverage Follow-ups:**
-   - Resolve `P0`–`P2` findings surfaced in `docs/REVIEW_BACKLOG.md`.
-   - Raise test coverage on lower-coverage operational packages (`cmd/charness2go` 31.0%, `internal/fence` 44.6%, `internal/core/eval` 50.5%, `internal/web` 56.9%, `internal/core/store` 57.6%, `internal/core/selection` 57.9%).
+1. **Completed Milestones (PR #14 – PR #22):**
+   - Landed `scripts/ci.sh`, Go-port doc & legacy Python cleanup, Loops 1–3 (`docs/PLAN.md`, `AGENTS.md`, `docs/REVIEW_LEDGER.md`, `docs/S1_REVIEW_SWEEP.md`, `docs/REVIEW_BACKLOG.md`), GemVM CI diagnostics (#19), unified Workflow v3 + SQLite SpannerCG rule (#20), 14-track `convergence-queue` CI verification (#21), and orchestrator ledger ownership (#22).
+2. **S2 Review Backlog Hardening (`fix/s1-review-backlog-hardening`):**
+   - Resolved all **35/35** S1 findings (`S1-1`–`S1-35`): web CSRF/Host/Origin/Content-Type middleware, path/flag containment, `MaxBytesReader`, `JobManager` >1 MiB line & graceful shutdown & SSE terminal status, SQLite WAL/sidecar/atomic-dispatch/pruning hardening, recursion retry taint guard, fail-closed promotion gates & tamper/rollback checks, `.go`/`.ts` verdict scanning, `library`/`evidence` path containment, `selection.json` metadata ordering, `_fence` stdin cap/trim/fail-closed JSONL, `verifyEnv` scrub + `GOPROXY=off` dedupe, fail-closed `quota.ParseUsageJSON`, MCP overflow/UTF-8/scanner hardening, streaming bundle pack/extract, `procx`/`godev`/`judge`/`eval` edge fixes, `spec/TRACEABILITY.md` test names, and targeted regression tests.
+3. **Next Focus:**
+   - Continue raising coverage on lower-coverage CLI/eval packages as new workloads are added, and track future sweeps in `docs/REVIEW_LEDGER.md`.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -94,6 +95,8 @@ func (s *Store) BackupTo(ctx context.Context, dstDir string, keep int) (BackupRe
 	}, nil
 }
 
+var rxSnapshotFile = regexp.MustCompile(`^charness-\d{8}-\d{6}Z\.db$`)
+
 func pruneOldSnapshots(dstDir string, keep int) int {
 	entries, err := os.ReadDir(dstDir)
 	if err != nil {
@@ -102,12 +105,10 @@ func pruneOldSnapshots(dstDir string, keep int) int {
 	var snaps []string
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || name == "charness-latest.db" {
+		if e.IsDir() || !rxSnapshotFile.MatchString(name) {
 			continue
 		}
-		if strings.HasPrefix(name, "charness-") && strings.HasSuffix(name, ".db") {
-			snaps = append(snaps, name)
-		}
+		snaps = append(snaps, name)
 	}
 	slices.Sort(snaps)
 	pruned := 0
@@ -135,14 +136,19 @@ func RestoreFrom(ctx context.Context, snapshotPath, targetPath string) error {
 	if err != nil {
 		return fmt.Errorf("store: read backup %s: %w", snapshotPath, err)
 	}
-	// Verify optional adjacent .sha256 sidecar when present.
-	if shaRaw, sErr := os.ReadFile(snapshotPath + ".sha256"); sErr == nil {
+	// Verify optional adjacent .sha256 sidecar when present (fail closed on read error or empty file).
+	if shaRaw, sErr := os.ReadFile(snapshotPath + ".sha256"); sErr != nil {
+		if !errors.Is(sErr, os.ErrNotExist) {
+			return fmt.Errorf("store: read backup checksum sidecar: %w", sErr)
+		}
+	} else {
 		fields := strings.Fields(string(shaRaw))
-		if len(fields) > 0 {
-			actual := SHA256Hex(raw)
-			if !strings.EqualFold(fields[0], actual) {
-				return fmt.Errorf("store: backup checksum mismatch (expected %s, got %s)", fields[0], actual)
-			}
+		if len(fields) == 0 {
+			return fmt.Errorf("store: empty or malformed backup checksum sidecar %s.sha256", snapshotPath)
+		}
+		actual := SHA256Hex(raw)
+		if !strings.EqualFold(fields[0], actual) {
+			return fmt.Errorf("store: backup checksum mismatch (expected %s, got %s)", fields[0], actual)
 		}
 	}
 
@@ -173,11 +179,11 @@ func RestoreFrom(ctx context.Context, snapshotPath, targetPath string) error {
 	if err := os.MkdirAll(filepath.Dir(absTarget), 0o755); err != nil {
 		return err
 	}
-	// Remove stale WAL/SHM files before replacing target DB.
-	_ = os.Remove(absTarget + "-wal")
-	_ = os.Remove(absTarget + "-shm")
+	// Atomically replace target DB first so a failed write never strips live WAL/SHM.
 	if err := fsx.AtomicWrite(absTarget, raw, 0o644); err != nil {
 		return fmt.Errorf("store: write restored db %s: %w", absTarget, err)
 	}
+	_ = os.Remove(absTarget + "-wal")
+	_ = os.Remove(absTarget + "-shm")
 	return nil
 }

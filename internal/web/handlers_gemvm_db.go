@@ -2,8 +2,11 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -12,6 +15,33 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/migrate"
 	"github.com/bdkaizer/cine-harness2go/internal/core/store"
 )
+
+var rxDispatchID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any, allowEmpty bool) bool {
+	if r.Body == nil {
+		if allowEmpty {
+			return true
+		}
+		writeError(w, http.StatusBadRequest, "request body required")
+		return false
+	}
+	limited := http.MaxBytesReader(w, r.Body, maxBytes)
+	dec := json.NewDecoder(limited)
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) && allowEmpty {
+			return true
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "decode json: "+err.Error())
+		return false
+	}
+	return true
+}
 
 func (s *Server) handleDBBackup(w http.ResponseWriter, r *http.Request) {
 	if s.db == nil {
@@ -36,8 +66,8 @@ func (s *Server) handleDBMigrate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Backup bool `json:"backup"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	if !decodeJSONBody(w, r, 1<<16, &req, true) {
+		return
 	}
 	cfg, baseDir := s.currentConfig()
 	rt := cfg.ToRuntime(baseDir)
@@ -57,6 +87,9 @@ func (s *Server) handleDBMigrate(w http.ResponseWriter, r *http.Request) {
 	if req.Backup && rt.DBBackupDir != "" {
 		if bres, bErr := s.db.BackupTo(r.Context(), rt.DBBackupDir, rt.DBBackupKeep); bErr == nil {
 			resp["backup"] = bres
+		} else {
+			log.Printf("web: post-migrate backup failed: %v", bErr)
+			resp["backup_error"] = bErr.Error()
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -157,8 +190,7 @@ func (s *Server) handleGemVMPack(w http.ResponseWriter, r *http.Request) {
 		MaxLessons   int    `json:"max_lessons"`
 		DryRun       bool   `json:"dry_run"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "decode json: "+err.Error())
+	if !decodeJSONBody(w, r, 2<<20, &req, false) {
 		return
 	}
 	cfg, baseDir := s.currentConfig()
@@ -192,7 +224,9 @@ func (s *Server) handleGemVMPack(w http.ResponseWriter, r *http.Request) {
 	}
 	autoBackup := cfg.GemVM.AutoBackup == nil || *cfg.GemVM.AutoBackup
 	if !req.DryRun && autoBackup && rt.DBBackupDir != "" {
-		_, _ = s.db.BackupTo(r.Context(), rt.DBBackupDir, rt.DBBackupKeep)
+		if _, bErr := s.db.BackupTo(r.Context(), rt.DBBackupDir, rt.DBBackupKeep); bErr != nil {
+			log.Printf("web: auto-backup after gemvm pack failed: %v", bErr)
+		}
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -206,8 +240,8 @@ func (s *Server) handleGemVMIngest(w http.ResponseWriter, r *http.Request) {
 		LLMJudge       bool   `json:"llm_judge"`
 		FailFirstJudge bool   `json:"fail_first_judge"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	if !decodeJSONBody(w, r, 1<<16, &req, true) {
+		return
 	}
 	args := []string{"gemvm", "ingest"}
 	if s.configPath != "" {
@@ -248,6 +282,10 @@ func (s *Server) handleGemVMIntegrate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "dispatch id required")
 		return
 	}
+	if !rxDispatchID.MatchString(id) {
+		writeError(w, http.StatusBadRequest, "invalid dispatch id")
+		return
+	}
 	var req struct {
 		Merge  bool `json:"merge"`
 		Pack   bool `json:"pack"`
@@ -256,8 +294,8 @@ func (s *Server) handleGemVMIntegrate(w http.ResponseWriter, r *http.Request) {
 		Force  bool `json:"force"`
 		Keep   bool `json:"keep"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req)
+	if !decodeJSONBody(w, r, 1<<16, &req, true) {
+		return
 	}
 	args := []string{"gemvm", "integrate"}
 	if s.configPath != "" {
@@ -284,7 +322,7 @@ func (s *Server) handleGemVMIntegrate(w http.ResponseWriter, r *http.Request) {
 	if req.Force {
 		args = append(args, "--force")
 	}
-	args = append(args, id)
+	args = append(args, "--", id)
 
 	job, err := s.jobs.Start("gemvm-integrate", args)
 	if err != nil {

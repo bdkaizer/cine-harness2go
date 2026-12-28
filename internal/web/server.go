@@ -12,11 +12,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bdkaizer/cine-harness2go/internal/config"
 	"github.com/bdkaizer/cine-harness2go/internal/core/store"
@@ -40,9 +44,10 @@ type Options struct {
 
 // Server serves the REST API, SSE job stream, and embedded SPA UI.
 type Server struct {
-	configPath string
-	baseDir    string
-	addr       string
+	configPath  string
+	baseDir     string
+	addr        string
+	allowRemote bool
 
 	cfgMu   sync.RWMutex
 	cfg     config.ProjectConfig
@@ -114,19 +119,25 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	db, dbErr := store.Open(dbPath)
 	if dbErr != nil {
-		// Fall back to runsDir-local SQLite if default XDG path is unavailable (e.g., strict sandbox).
-		db, _ = store.Open(filepath.Join(runsDir, "charness.db"))
+		log.Printf("web: open sqlite store %s: %v (falling back to runsDir)", dbPath, dbErr)
+		fallbackPath := filepath.Join(runsDir, "charness.db")
+		var fbErr error
+		db, fbErr = store.Open(fallbackPath)
+		if fbErr != nil {
+			log.Printf("web: open fallback sqlite store %s: %v", fallbackPath, fbErr)
+		}
 	}
 	jm := NewJobManagerWithStore(filepath.Join(runsDir, "_web_jobs"), db, opts.Dispatch)
 
 	s := &Server{
-		configPath: cfgPath,
-		baseDir:    resolvedDir,
-		addr:       addr,
-		cfg:        cfg,
-		db:         db,
-		jobs:       jm,
-		mux:        http.NewServeMux(),
+		configPath:  cfgPath,
+		baseDir:     resolvedDir,
+		addr:        addr,
+		allowRemote: opts.AllowRemote,
+		cfg:         cfg,
+		db:          db,
+		jobs:        jm,
+		mux:         http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s, nil
@@ -143,8 +154,63 @@ func (s *Server) Close() error {
 // Addr returns the configured TCP listen address.
 func (s *Server) Addr() string { return s.addr }
 
-// Handler returns the root http.Handler (useful for httptest).
-func (s *Server) Handler() http.Handler { return s.mux }
+// Handler returns the root http.Handler wrapped with security middleware.
+func (s *Server) Handler() http.Handler { return s.securityMiddleware(s.mux) }
+
+func isLoopbackHost(hostport string) bool {
+	h := strings.TrimSpace(hostport)
+	if h == "" {
+		return false
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	} else {
+		h = strings.Trim(h, "[]")
+	}
+	if strings.EqualFold(h, "localhost") || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if !s.allowRemote && !isLoopbackHost(r.Host) {
+				writeError(w, http.StatusForbidden, "forbidden host header")
+				return
+			}
+			if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+				writeError(w, http.StatusForbidden, "cross-site request blocked")
+				return
+			}
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+				u, err := url.Parse(origin)
+				if err != nil || u.Host == "" {
+					writeError(w, http.StatusForbidden, "invalid origin header")
+					return
+				}
+				if !s.allowRemote && !isLoopbackHost(u.Host) {
+					writeError(w, http.StatusForbidden, "cross-origin request blocked")
+					return
+				}
+				if r.Host != "" && !strings.EqualFold(u.Host, r.Host) {
+					writeError(w, http.StatusForbidden, "origin host mismatch")
+					return
+				}
+			}
+			ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+			mediaType, _, mErr := mime.ParseMediaType(ct)
+			if mErr != nil || !strings.EqualFold(mediaType, "application/json") {
+				writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // ListenAndServe starts the HTTP server and gracefully shuts down when ctx cancels.
 func (s *Server) ListenAndServe(ctx context.Context) error {
@@ -153,7 +219,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		return fmt.Errorf("web: listen %s: %w", s.addr, err)
 	}
 	srv := &http.Server{
-		Handler: s.mux,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	errCh := make(chan error, 1)
 	go func() {
@@ -165,11 +233,18 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
-		_ = srv.Close()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
 		s.jobs.CancelAll()
+		_ = s.jobs.Wait(shutdownCtx)
 		_ = s.Close()
 		return nil
 	case sErr := <-errCh:
+		s.jobs.CancelAll()
+		waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.jobs.Wait(waitCtx)
 		_ = s.Close()
 		return sErr
 	}

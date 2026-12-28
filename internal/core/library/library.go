@@ -40,9 +40,16 @@ func HasExperience(exp *Experience) bool {
 		strings.TrimSpace(exp.Evidence) != ""
 }
 
-// Slug converts a task ID (`profession/task1`) into a single directory name (`profession__task1`).
+// Slug converts a task ID (`profession/task1`) into a safe single directory
+// component (`profession__task1`), neutralizing path traversal tokens.
 func Slug(taskID string) string {
-	return strings.ReplaceAll(taskID, "/", "__")
+	s := strings.TrimSpace(taskID)
+	s = strings.ReplaceAll(s, "\\", "__")
+	s = strings.ReplaceAll(s, "/", "__")
+	if s == "" || s == "." || s == ".." {
+		return "_invalid_task_"
+	}
+	return s
 }
 
 // DomainDir converts a domain string into a safe single directory component.
@@ -232,9 +239,14 @@ func (l *Library) Forget(taskIDs []string) error {
 }
 
 func (l *Library) forgetUnlocked(taskIDs []string) error {
+	harnessesRoot := filepath.Join(l.Dir(), "harnesses")
 	removed := false
 	for _, tid := range taskIDs {
 		d := l.EntryDir(tid)
+		rel, relErr := filepath.Rel(harnessesRoot, d)
+		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.Contains(rel, string(filepath.Separator)) {
+			return fmt.Errorf("library: refusing to remove uncontained entry path for %q", tid)
+		}
 		if info, err := os.Stat(d); err == nil && info.IsDir() {
 			if rmErr := os.RemoveAll(d); rmErr != nil {
 				return fmt.Errorf("library: remove %s: %w", d, rmErr)

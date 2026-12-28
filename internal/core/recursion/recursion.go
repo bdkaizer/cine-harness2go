@@ -651,15 +651,20 @@ func runStage(ctx context.Context, req stageReq) (Stage, error) {
 				strings.Join(shown, ", "),
 				surface.SkillDir,
 			)
-			// Persist valid edits into ct.Root/harness so the retry starts from this attempt's work (#33).
-			_ = tree.WriteTree(surface, newTree, filepath.Join(ct.Root, "harness"), true)
+			// Persist valid edits into ct.Root/harness so the retry starts from this attempt's work (#33),
+			// but never write back a tree containing grader-verdict markers (S1-3).
+			if tree.AssertTreeHasNoGraderVerdicts(newTree) == nil {
+				_ = tree.WriteTree(surface, newTree, filepath.Join(ct.Root, "harness"), true)
+			}
 			continue
 		}
 
 		kept, valErr := acceptTree(ctx, surface, req.adapter, newTree, req.fallback)
 		if valErr != "" {
 			errMsg = valErr
-			_ = tree.WriteTree(surface, newTree, filepath.Join(ct.Root, "harness"), true)
+			if tree.AssertTreeHasNoGraderVerdicts(newTree) == nil {
+				_ = tree.WriteTree(surface, newTree, filepath.Join(ct.Root, "harness"), true)
+			}
 			continue
 		}
 

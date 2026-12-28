@@ -141,7 +141,9 @@ func runGemVMPackCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 
 	if !*dryRun && !*noBackup && shouldAutoBackup(projCfg) && rt.DBBackupDir != "" {
-		_, _ = st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep)
+		if _, bErr := st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep); bErr != nil {
+			_, _ = fmt.Fprintf(stderr, "WARN: auto-backup failed: %v\n", bErr)
+		}
 	}
 
 	if *asJSON {
@@ -248,6 +250,7 @@ func runGemVMIngestCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 		SkipVerify: *skipVerify,
 		Reverify:   *reverify,
 		KeepBrief:  *keepBrief || projCfg.GemVM.KeepBrief,
+		WarnWriter: stderr,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -255,7 +258,9 @@ func runGemVMIngestCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 	}
 
 	if len(items) > 0 && !*noBackup && shouldAutoBackup(projCfg) && rt.DBBackupDir != "" {
-		_, _ = st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep)
+		if _, bErr := st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep); bErr != nil {
+			_, _ = fmt.Fprintf(stderr, "WARN: auto-backup failed: %v\n", bErr)
+		}
 	}
 
 	if *asJSON {
@@ -415,7 +420,9 @@ func runGemVMIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.
 		return 1
 	}
 	if !*dryRun && !*noBackup && shouldAutoBackup(projCfg) && rt.DBBackupDir != "" {
-		_, _ = st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep)
+		if _, bErr := st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep); bErr != nil {
+			_, _ = fmt.Fprintf(stderr, "WARN: auto-backup failed: %v\n", bErr)
+		}
 	}
 	_, _ = fmt.Fprintf(stdout, "Integrated %s (%s %s) -> status=%s\n", rec.DispatchID, rec.Repo, rec.Branch, rec.Status)
 	return 0
@@ -524,6 +531,7 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 			SkipVerify: *skipVerify,
 			Reverify:   *reverify,
 			KeepBrief:  *keepBrief || projCfg.GemVM.KeepBrief,
+			WarnWriter: stderr,
 		},
 		GemApply: godev.GemApplyOptions{
 			Bin:       strings.TrimSpace(*gemApplyBin),
@@ -540,7 +548,9 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		KeepResultSidecars: *keepResults,
 	})
 	if len(res.Items) > 0 && !*dryRun && !*noBackup && shouldAutoBackup(projCfg) && rt.DBBackupDir != "" {
-		_, _ = st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep)
+		if _, bErr := st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep); bErr != nil {
+			_, _ = fmt.Fprintf(stderr, "WARN: auto-backup failed: %v\n", bErr)
+		}
 	}
 	if *asJSON {
 		enc, _ := json.MarshalIndent(res, "", "  ")

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bdkaizer/cine-harness2go/internal/bench"
+	"github.com/bdkaizer/cine-harness2go/internal/config"
 	"github.com/bdkaizer/cine-harness2go/internal/core/runmark"
 	"github.com/bdkaizer/cine-harness2go/internal/core/spec"
 	"github.com/bdkaizer/cine-harness2go/internal/core/tree"
@@ -481,8 +482,8 @@ func VerifyPatch(ctx context.Context, task ResolvedTask, patchBytes []byte, goPr
 			return nil, err
 		}
 		applyArgs := []string{"apply", "--whitespace=nowarn"}
-		if task.AbsTestPatch != "" {
-			// When judging against an authoritative hidden test_patch, exclude candidate
+		if task.AbsTestPatch != "" || len(task.AbsTestFiles) > 0 {
+			// When judging against authoritative hidden tests, exclude candidate
 			// *_test.go edits so same-package helper/test names cannot redeclare hidden
 			// test symbols and candidate tests cannot alter the authoritative test count.
 			applyArgs = append(applyArgs, "--exclude=*_test.go")
@@ -847,7 +848,7 @@ func parseGoCoverFunc(stdout string) (float64, map[string]float64, bool) {
 }
 
 func verifyEnv(goProxyOff bool, workDir string) []string {
-	rawEnv := os.Environ()
+	rawEnv := config.ScrubEnv(nil)
 	var extraPaths []string
 	if goPath, err := exec.LookPath("go"); err == nil {
 		if resolved, rErr := filepath.EvalSymlinks(goPath); rErr == nil {
@@ -879,7 +880,7 @@ func verifyEnv(goProxyOff bool, workDir string) []string {
 	sawPath := false
 	sawDotnetRoot := false
 	for _, kv := range rawEnv {
-		if strings.HasPrefix(kv, "GOLANGCI_LINT_CACHE=") || strings.HasPrefix(kv, "TMPDIR=") {
+		if strings.HasPrefix(kv, "GOLANGCI_LINT_CACHE=") || strings.HasPrefix(kv, "TMPDIR=") || (goProxyOff && strings.HasPrefix(kv, "GOPROXY=")) {
 			continue
 		}
 		if strings.HasPrefix(kv, "DOTNET_ROOT=") {
@@ -920,42 +921,58 @@ func verifyEnv(goProxyOff bool, workDir string) []string {
 }
 
 func resetPatchTargetsToHEAD(ctx context.Context, workDir, patchPath string) error {
-	raw, err := os.ReadFile(patchPath)
-	if err != nil {
-		return err
+	numRes, nErr := procx.Run(ctx, procx.Spec{
+		Bin:     "git",
+		Args:    []string{"apply", "--numstat", "-z", patchPath},
+		Dir:     workDir,
+		Timeout: 15 * time.Second,
+	})
+	if nErr != nil || numRes.ExitCode != 0 {
+		return fmt.Errorf("git apply --numstat -z %s failed: %s (err=%v)", patchPath, strings.TrimSpace(numRes.Stderr), nErr)
 	}
 	seen := make(map[string]struct{})
 	var targets []string
-	sc := bufio.NewScanner(strings.NewReader(string(raw)))
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		ln := sc.Text()
-		if !strings.HasPrefix(ln, "diff --git ") {
-			continue
+	addTarget := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "/dev/null" {
+			return
 		}
-		rest := strings.TrimPrefix(ln, "diff --git ")
-		fields := strings.Fields(rest)
-		if len(fields) < 2 {
-			continue
-		}
-		for _, tok := range fields[:2] {
-			p := strings.TrimPrefix(strings.TrimPrefix(tok, "a/"), "b/")
-			if p == "" || p == "/dev/null" {
-				continue
-			}
-			if _, ok := seen[p]; !ok {
-				seen[p] = struct{}{}
-				targets = append(targets, p)
-			}
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			targets = append(targets, p)
 		}
 	}
+	parts := strings.Split(numRes.Stdout, "\x00")
+	for i := 0; i < len(parts); i++ {
+		rec := parts[i]
+		if rec == "" {
+			continue
+		}
+		cols := strings.SplitN(rec, "\t", 3)
+		if len(cols) < 3 {
+			continue
+		}
+		if cols[2] == "" {
+			// Rename/copy record in -z mode: next two NUL-delimited fields are old and new paths.
+			if i+2 < len(parts) {
+				addTarget(parts[i+1])
+				addTarget(parts[i+2])
+				i += 2
+			}
+			continue
+		}
+		addTarget(cols[2])
+	}
 	for _, rel := range targets {
-		checkRes, _ := procx.Run(ctx, procx.Spec{
+		checkRes, checkErr := procx.Run(ctx, procx.Spec{
 			Bin:     "git",
 			Args:    []string{"cat-file", "-e", "HEAD:" + rel},
 			Dir:     workDir,
 			Timeout: 10 * time.Second,
 		})
+		if checkErr != nil {
+			return fmt.Errorf("git cat-file -e HEAD:%s failed: %w", rel, checkErr)
+		}
 		if checkRes.ExitCode == 0 {
 			res, rErr := procx.Run(ctx, procx.Spec{
 				Bin:     "git",

@@ -174,6 +174,7 @@ func RunWithRegistry(ctx context.Context, reg *Registry, spec Spec) (Result, err
 	}
 	pgid := cmd.Process.Pid
 	reg.add(pgid)
+	var waitErr error
 	defer func() {
 		reg.remove(pgid)
 		killTimerMu.Lock()
@@ -181,11 +182,14 @@ func RunWithRegistry(ctx context.Context, reg *Registry, spec Spec) (Result, err
 			killTimer.Stop()
 		}
 		killTimerMu.Unlock()
-		// Reap any straggling background grandchildren left in the process group.
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		// Reap any straggling background grandchildren only on error/cancel
+		// to avoid signalling an unrelated process group after clean exit PID reuse.
+		if waitErr != nil || runCtx.Err() != nil {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
 	}()
 
-	waitErr := cmd.Wait()
+	waitErr = cmd.Wait()
 	dur := time.Since(start)
 	res := Result{
 		ExitCode: 0,

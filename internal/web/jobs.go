@@ -19,7 +19,10 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 )
 
-const maxJobLogLines = 2000
+const (
+	maxJobLogLines  = 2000
+	maxJobLineBytes = 64 * 1024
+)
 
 // JobEvent is a single event streamed over SSE to connected web clients.
 type JobEvent struct {
@@ -61,6 +64,7 @@ type JobManager struct {
 	mu   sync.RWMutex
 	jobs map[string]*liveJob
 	seq  atomic.Uint64
+	wg   sync.WaitGroup
 }
 
 // NewJobManager constructs a JobManager rooted at storeDir and reloads any saved history.
@@ -158,19 +162,63 @@ func (jm *JobManager) Start(kind string, args []string) (Job, error) {
 	jm.mu.Unlock()
 	jm.persist(lj)
 
+	jm.wg.Add(1)
 	go jm.run(ctx, lj, now)
 	return lj.snapshot(), nil
 }
 
+// Wait blocks until all running job goroutines exit or ctx is cancelled.
+func (jm *JobManager) Wait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		jm.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (jm *JobManager) run(ctx context.Context, lj *liveJob, started time.Time) {
+	defer jm.wg.Done()
 	pr, pw := io.Pipe()
 	doneScan := make(chan struct{})
 	go func() {
 		defer close(doneScan)
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 32*1024), 1024*1024)
-		for sc.Scan() {
-			lj.appendLog(sc.Text())
+		defer func() { _ = pr.Close() }()
+		br := bufio.NewReaderSize(pr, 32*1024)
+		var lineBuf []byte
+		truncated := false
+		for {
+			chunk, isPrefix, err := br.ReadLine()
+			if len(chunk) > 0 && !truncated {
+				remain := maxJobLineBytes - len(lineBuf)
+				if remain > 0 {
+					if len(chunk) > remain {
+						lineBuf = append(lineBuf, chunk[:remain]...)
+						truncated = true
+					} else {
+						lineBuf = append(lineBuf, chunk...)
+					}
+				} else {
+					truncated = true
+				}
+			}
+			if !isPrefix && (len(lineBuf) > 0 || err == nil) {
+				line := string(lineBuf)
+				if truncated {
+					line += " ...[truncated]"
+				}
+				lj.appendLog(line)
+				lineBuf = lineBuf[:0]
+				truncated = false
+			}
+			if err != nil {
+				break
+			}
 		}
 	}()
 

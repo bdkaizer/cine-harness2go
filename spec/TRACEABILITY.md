@@ -8,7 +8,7 @@ This matrix maps every Phase 0 formal specification, model-checked invariant, Le
 
 | Invariant / Check | Formal Location | Guarantee | Go Package | Go Test / Conformance Target |
 |---|---|---|---|---|
-| `BudgetIdentityAgg` | `recursion_agg.qnt`, `harness2.qnt` | Completed `agg` run records `R = 4k`, `P = 3k`, distinct labels per kind, and `totalTransportCalls` (`spentCalls`) `∈ [0, 12k]` (`0` allowed for cached runs). | `internal/core/recursion`, `internal/core/ledger` | `TestRunParallelBudgetIdentity` (Phase 2), `TestQuintITFConformance` (Phase 2) |
+| `BudgetIdentityAgg` | `recursion_agg.qnt`, `harness2.qnt` | Completed `agg` run records `R = 4k`, `P = 3k`, distinct labels per kind, and `totalTransportCalls` (`spentCalls`) `∈ [0, 12k]` (`0` allowed for cached runs). | `internal/core/recursion`, `internal/core/ledger` | `TestRunParallelBudgetIdentity` (Phase 2), `TestQuintITFTracesConformance` (Phase 2) |
 | `LedgerOrderIndependent` | `recursion_agg.qnt`, `harness2.qnt` | Arbitrary out-of-order width-2 completion drains into the identical canonical ledger sequence. | `internal/core/recursion` | `TestParallelDrainDeterminismStress` (`-race`, Phase 2) |
 | `PhaseOrdering` & `WidthBoundAgg` | `recursion_agg.qnt`, `harness2.qnt` | At most `PHASE_WIDTH = 2` workers active per phase; no `agg` composition starts before all `2k` candidate rollouts finish. | `internal/core/recursion` | `TestPhaseBarrierAndConcurrencyCap` (Phase 2) |
 | `BudgetIdentitySeq` | `recursion_seq.qnt`, `harness2.qnt` | Completed `seq` run records `R = 4k`, `P = 3k`, distinct canonical labels `[inv_t, dom_t, c_t]`. | `internal/core/recursion` | `TestRunSequentialBudgetIdentity` (Phase 2) |
@@ -61,9 +61,9 @@ This matrix maps every Phase 0 formal specification, model-checked invariant, Le
 | `--output-format json` + `--json-schema` `structured_output` precedence | §2.1 | `internal/core/proposer` | `TestAgyChannelStructuredSelection` (Phase 2) |
 | Multi-transcript subagent token sum & `PLANNER_RESPONSE.model` guard | §3.1–3.3 | `internal/substrate/agy`, `internal/core/proposer` | `TestMultiTranscriptUsageAndModelGuard` (Phase 2 & 3) |
 | Recoverable `GENERIC` tool errors vs fatal `ERROR_MESSAGE` session errors | §3.2 | `internal/core/proposer` | `TestAgySessionErrorBoundary` (Phase 2) |
-| `GEMINI.md` 24,000-byte hard install check & `.agents/` mapping | §4 | `internal/substrate/agy` | `TestAgyMaterialiseByteCapAndLayout` (Phase 3) |
-| Global `harness2-tool-fence` `PreToolUse` deny, `BypassSandbox` rewrite, and post-hoc transcript audit | §5.1–5.2 | `internal/substrate/agy` | `TestAgyToolFenceAndPostHocAudit` (Phase 3) |
-| `agy usage --json` 5-hour pause & weekly clean-stop quota policy | §6 | `internal/quota` | `TestQuotaPollerPauseAndCleanStop` (Phase 3) |
+| `GEMINI.md` 24,000-byte hard install check & `.agents/` mapping | §4 | `internal/substrate/agy` | `TestMaterialiseLayoutAnd24KBHardCeiling` (Phase 3) |
+| Global `harness2-tool-fence` `PreToolUse` deny, `BypassSandbox` rewrite, and post-hoc transcript audit | §5.1–5.2 | `internal/substrate/agy` | `TestGlobalToolFenceHookAndRolloutAudit` (Phase 3) |
+| `agy usage --json` 5-hour pause & weekly clean-stop quota policy | §6 | `internal/quota` | `TestQuotaMonitorPauseAndWeeklyCleanStop` (Phase 3) |
 
 ---
 

@@ -505,9 +505,27 @@ func (s *Server) handleStartJob(w http.ResponseWriter, r *http.Request) {
 		BaselineRun     string   `json:"baseline_run"`
 		LessonIDs       []string `json:"lesson_ids"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "decode json: "+err.Error())
+	if !decodeJSONBody(w, r, 1<<20, &req, false) {
 		return
+	}
+
+	cfg, baseDir := s.currentConfig()
+	runsDir := cfg.ToRuntime(baseDir).RunsDir
+	if strings.TrimSpace(req.WorkDir) != "" {
+		contained, err := containPath(runsDir, req.WorkDir)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "work_dir must stay within runs_dir: "+err.Error())
+			return
+		}
+		req.WorkDir = contained
+	}
+	if strings.TrimSpace(req.BaselineRun) != "" {
+		contained, err := containPath(runsDir, req.BaselineRun)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "baseline_run must stay within runs_dir: "+err.Error())
+			return
+		}
+		req.BaselineRun = contained
 	}
 
 	args := buildJobCLIArgs(s.configPath, req.Kind, req.Suite, req.Stages, req.OnlyTasks, req.Tag, req.WorkDir, req.IntegrateBranch, req.Mode, req.BaselineRun, req.Workers, req.K, req.MaxFixPasses, req.Offline, req.DryRun, req.Bases, req.AutoApply, req.LLMJudge, req.FailFirstJudge, req.LessonIDs)
@@ -713,13 +731,27 @@ func (s *Server) handleJobEvents(w http.ResponseWriter, r *http.Request) {
 		sendEv(JobEvent{Type: "status", Status: status})
 		return
 	}
+	sawStatus := false
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case ev, open := <-ch:
 			if !open {
+				if !sawStatus {
+					if snap, ok := s.jobs.Get(id); ok {
+						sendEv(JobEvent{
+							Type:   "status",
+							Time:   snap.FinishedAt,
+							Status: snap.Status,
+							Error:  snap.Error,
+						})
+					}
+				}
 				return
+			}
+			if ev.Type == "status" {
+				sawStatus = true
 			}
 			sendEv(ev)
 		}

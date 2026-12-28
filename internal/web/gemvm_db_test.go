@@ -113,7 +113,10 @@ func TestWebGemVMAndSQLiteDBEndpoints(t *testing.T) {
 		"use_spannercg": true,
 	})
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/gemvm/pack", bytes.NewReader(packBody)))
+	packReq := httptest.NewRequest(http.MethodPost, "/api/gemvm/pack", bytes.NewReader(packBody))
+	packReq.Host = "127.0.0.1:8787"
+	packReq.Header.Set("Content-Type", "application/json")
+	srv.Handler().ServeHTTP(rec, packReq)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/gemvm/pack = %d %s", rec.Code, rec.Body.String())
 	}
@@ -145,7 +148,10 @@ func TestWebGemVMAndSQLiteDBEndpoints(t *testing.T) {
 
 	// 5. POST /api/db/backup
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/db/backup", nil))
+	bakReq := httptest.NewRequest(http.MethodPost, "/api/db/backup", nil)
+	bakReq.Host = "127.0.0.1:8787"
+	bakReq.Header.Set("Content-Type", "application/json")
+	srv.Handler().ServeHTTP(rec, bakReq)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "charness-latest.db") {
 		t.Fatalf("POST /api/db/backup = %d %s", rec.Code, rec.Body.String())
 	}

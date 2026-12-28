@@ -1,10 +1,12 @@
 package agy
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,9 +100,13 @@ func PackBundle(ctx context.Context, opts PackBundleOptions, outBundle string) (
 		_, _ = runGit(context.WithoutCancel(ctx), absRepo, 10*time.Second, "update-ref", "-d", tmpRef)
 	}()
 
-	// Pack into a temp file beside absOut, then atomically rename.
-	tmpBundle := absOut + ".tmp"
-	_ = os.Remove(tmpBundle)
+	// Pack into a unique temp file beside absOut, then atomically rename.
+	tmpFile, err := os.CreateTemp(filepath.Dir(absOut), filepath.Base(absOut)+".*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("gitbundle: create temp bundle: %w", err)
+	}
+	tmpBundle := tmpFile.Name()
+	_ = tmpFile.Close()
 	defer func() {
 		_ = os.Remove(tmpBundle)
 	}()
@@ -140,28 +146,49 @@ func VerifyStandaloneBundle(ctx context.Context, bundlePath string) error {
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(absBundle)
+	f, err := os.Open(absBundle)
 	if err != nil {
 		return fmt.Errorf("gitbundle: read %s: %w", bundlePath, err)
 	}
-	// Parse ASCII header up to the first blank line.
-	lines := strings.Split(string(raw), "\n")
-	if len(lines) == 0 || !strings.HasPrefix(lines[0], "# v2 git bundle") && !strings.HasPrefix(lines[0], "# v3 git bundle") {
+	// Stream only the ASCII header up to the first blank line.
+	br := bufio.NewReader(f)
+	firstLine, rErr := br.ReadString('\n')
+	if rErr != nil && !errors.Is(rErr, io.EOF) {
+		_ = f.Close()
+		return fmt.Errorf("gitbundle: read %s: %w", bundlePath, rErr)
+	}
+	firstLine = strings.TrimRight(firstLine, "\r\n")
+	if !strings.HasPrefix(firstLine, "# v2 git bundle") && !strings.HasPrefix(firstLine, "# v3 git bundle") {
+		_ = f.Close()
 		return fmt.Errorf("gitbundle: %s is not a valid git bundle header", bundlePath)
 	}
 	heads := 0
-	for _, ln := range lines[1:] {
+	for {
+		ln, lErr := br.ReadString('\n')
+		if lErr != nil && !errors.Is(lErr, io.EOF) {
+			_ = f.Close()
+			return fmt.Errorf("gitbundle: read %s: %w", bundlePath, lErr)
+		}
+		ln = strings.TrimRight(ln, "\r\n")
 		if ln == "" {
 			break
 		}
 		if strings.HasPrefix(ln, "@") {
+			if errors.Is(lErr, io.EOF) {
+				break
+			}
 			continue // bundle v3 capability line (e.g. @object-format=sha1)
 		}
 		if strings.HasPrefix(ln, "-") {
+			_ = f.Close()
 			return fmt.Errorf("gitbundle: %s is a prerequisite (incremental) bundle, not standalone: %s", bundlePath, ln)
 		}
 		heads++
+		if errors.Is(lErr, io.EOF) {
+			break
+		}
 	}
+	_ = f.Close()
 	if heads == 0 {
 		return fmt.Errorf("gitbundle: %s contains no head refs", bundlePath)
 	}

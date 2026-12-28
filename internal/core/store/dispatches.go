@@ -60,6 +60,106 @@ func (s *Store) NextDispatchID(ctx context.Context, now time.Time) (string, erro
 	return fmt.Sprintf("%s%d", prefix, now.Unix()), nil
 }
 
+// AllocateAndInsertDispatch atomically allocates the next sequential UTC day
+// dispatch ID (`vm-YYYYMMDD-NNN`) and inserts d inside a single IMMEDIATE
+// write transaction so concurrent CLI and web writers never collide or overwrite.
+func (s *Store) AllocateAndInsertDispatch(ctx context.Context, now time.Time, d VMDispatchRecord) (VMDispatchRecord, error) {
+	if strings.TrimSpace(d.Repo) == "" {
+		return VMDispatchRecord{}, errors.New("store: repo is required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	normNow := nowRFC3339()
+	if d.CreatedAt == "" {
+		d.CreatedAt = normNow
+	}
+	if d.UpdatedAt == "" {
+		d.UpdatedAt = normNow
+	}
+	if d.Domain == "" {
+		d.Domain = "general"
+	}
+	if d.Status == "" {
+		d.Status = "packed"
+	}
+	if d.LessonsJSON == "" {
+		d.LessonsJSON = "[]"
+	}
+	if d.PromptText != "" && d.PromptSHA256 == "" {
+		d.PromptSHA256 = SHA256Hex([]byte(d.PromptText))
+	}
+
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return VMDispatchRecord{}, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return VMDispatchRecord{}, fmt.Errorf("store: begin immediate: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		}
+	}()
+
+	prefix := "vm-" + now.UTC().Format("20060102") + "-"
+	var count int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM vm_dispatches WHERE dispatch_id LIKE ?`, prefix+"%").Scan(&count); err != nil {
+		return VMDispatchRecord{}, err
+	}
+	allocated := ""
+	for seq := count + 1; seq < count+1000; seq++ {
+		cand := fmt.Sprintf("%s%03d", prefix, seq)
+		var exists int
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM vm_dispatches WHERE dispatch_id = ?`, cand).Scan(&exists); err != nil {
+			return VMDispatchRecord{}, err
+		}
+		if exists == 0 {
+			allocated = cand
+			break
+		}
+	}
+	if allocated == "" {
+		allocated = fmt.Sprintf("%s%d", prefix, now.UnixNano())
+	}
+	d.DispatchID = allocated
+
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO vm_dispatches(
+			dispatch_id, repo, domain, branch, base_sha, workspace_manifest_sha,
+			pr_title, use_spannercg, harness_fp, prompt_sha256, prompt_text,
+			lessons_json, in_brief_path, status,
+			ingested_patch_path, ingested_patch_sha256, ingested_meta_json,
+			vm_result_json, verify_score_json, run_id, stale_base, error,
+			created_at, updated_at
+		) VALUES (
+			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?, ?,
+			?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?
+		)`,
+		d.DispatchID, d.Repo, d.Domain, d.Branch, d.BaseSHA, d.WorkspaceManifestSHA,
+		d.PRTitle, boolToInt(d.UseSpannerCG), d.HarnessFP, d.PromptSHA256, d.PromptText,
+		d.LessonsJSON, d.InBriefPath, d.Status,
+		d.IngestedPatchPath, d.IngestedPatchSHA256, d.IngestedMetaJSON,
+		d.VMResultJSON, d.VerifyScoreJSON, d.RunID, boolToInt(d.StaleBase), d.Error,
+		d.CreatedAt, d.UpdatedAt,
+	); err != nil {
+		return VMDispatchRecord{}, fmt.Errorf("store: insert dispatch %s: %w", d.DispatchID, err)
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return VMDispatchRecord{}, fmt.Errorf("store: commit dispatch %s: %w", d.DispatchID, err)
+	}
+	committed = true
+	return d, nil
+}
+
 // UpsertDispatch inserts or updates a VMDispatchRecord.
 func (s *Store) UpsertDispatch(ctx context.Context, d VMDispatchRecord) error {
 	if strings.TrimSpace(d.DispatchID) == "" || strings.TrimSpace(d.Repo) == "" {
