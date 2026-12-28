@@ -91,6 +91,9 @@ func TestGemVMPackAndIngestEndToEnd(t *testing.T) {
 	if !strings.Contains(packed.BriefMarkdown, "Always add table-driven edge-case tests") {
 		t.Fatalf("brief missing curated lesson")
 	}
+	if !strings.Contains(packed.BriefMarkdown, "REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh") {
+		t.Fatalf("brief missing REQUIRE_LINT=1 verification command")
+	}
 	if !strings.Contains(packed.ConnectCommand, "connect demo-repo+") {
 		t.Fatalf("unexpected connect command: %q", packed.ConnectCommand)
 	}
