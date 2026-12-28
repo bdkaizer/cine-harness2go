@@ -391,12 +391,88 @@ PY
 fi
 
 if [ "${SKIP_LINT:-0}" != "1" ]; then
-  if command -v golangci-lint >/dev/null 2>&1; then
-    echo "==> Running golangci-lint config verify & run"
-    golangci-lint config verify
-    golangci-lint run ./...
+  GL_BIN=""
+  if [ -n "${GOLANGCI_LINT_BIN:-}" ]; then
+    if [ -x "${GOLANGCI_LINT_BIN}" ]; then
+      GL_BIN="${GOLANGCI_LINT_BIN}"
+    else
+      echo "ERROR: GOLANGCI_LINT_BIN=${GOLANGCI_LINT_BIN} is not executable" >&2
+      exit 1
+    fi
+  elif command -v golangci-lint >/dev/null 2>&1; then
+    GL_BIN="$(command -v golangci-lint)"
+  elif [ -n "${HOME:-}" ] && [ -x "${HOME}/.local/bin/golangci-lint" ]; then
+    GL_BIN="${HOME}/.local/bin/golangci-lint"
+  elif [ -n "${HOME:-}" ] && [ -x "${HOME}/go/bin/golangci-lint" ]; then
+    GL_BIN="${HOME}/go/bin/golangci-lint"
+  elif [ -x /tmp/cine-bin/golangci-lint ]; then
+    GL_BIN="/tmp/cine-bin/golangci-lint"
+  elif { [ -d /tmp/cine-bundles ] || [ "${AUTO_INSTALL_LINT:-0}" = "1" ]; } && [ "${GOPROXY:-}" != "off" ]; then
+    GL_VER="${GOLANGCI_LINT_VERSION:-v2.15.0}"
+    GL_VER_NO_V="${GL_VER#v}"
+    GL_UA='Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)'
+    GL_ARCH=""
+    case "$(uname -m)" in
+      x86_64|amd64)  GL_ARCH="amd64" ;;
+      aarch64|arm64) GL_ARCH="arm64" ;;
+    esac
+    mkdir -p /tmp/cine-bin
+    gl_compat() {
+      local b="$1" out hm lm
+      [ -x "$b" ] || return 1
+      out="$("$b" --version 2>/dev/null || true)"
+      [ -n "$out" ] || return 1
+      if command -v go >/dev/null 2>&1; then
+        hm="$(go env GOVERSION 2>/dev/null | sed -nE 's/^go1\.([0-9]+).*/\1/p')"
+        lm="$(printf '%s\n' "$out" | sed -nE 's/.*built with go1\.([0-9]+).*/\1/p')"
+        if [ -n "$hm" ] && [ -n "$lm" ] && [ "$lm" -lt "$hm" ]; then
+          return 1
+        fi
+      fi
+      return 0
+    }
+    if [ -n "$GL_ARCH" ] && command -v curl >/dev/null 2>&1; then
+      GL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/golangci-lint-dl.XXXXXX")"
+      GL_TAR="${GL_TMP}/golangci-lint.tar.gz"
+      GL_URL="https://github.com/golangci/golangci-lint/releases/download/${GL_VER}/golangci-lint-${GL_VER_NO_V}-linux-${GL_ARCH}.tar.gz"
+      echo "==> Installing golangci-lint ${GL_VER} (linux-${GL_ARCH}) into /tmp/cine-bin..."
+      if curl -fsSL --max-time 45 -A "$GL_UA" -o "$GL_TAR" "$GL_URL" 2>/dev/null; then
+        GL_HASH_OK=1
+        if [ "$GL_VER" = "v2.15.0" ] && [ "$GL_ARCH" = "amd64" ] && command -v sha256sum >/dev/null 2>&1; then
+          GOT_HASH="$(sha256sum "$GL_TAR" | awk '{print tolower($1)}')"
+          if [ "$GOT_HASH" != "9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea" ]; then
+            GL_HASH_OK=0
+          fi
+        fi
+        if [ "$GL_HASH_OK" -eq 1 ] && tar -xzf "$GL_TAR" -C "$GL_TMP" 2>/dev/null; then
+          GL_CAND="${GL_TMP}/golangci-lint-${GL_VER_NO_V}-linux-${GL_ARCH}/golangci-lint"
+          if [ -f "$GL_CAND" ]; then
+            chmod 0755 "$GL_CAND"
+            if gl_compat "$GL_CAND"; then
+              mv -f "$GL_CAND" /tmp/cine-bin/golangci-lint
+              GL_BIN="/tmp/cine-bin/golangci-lint"
+            fi
+          fi
+        fi
+      fi
+      rm -rf "$GL_TMP"
+    fi
+    if [ -z "$GL_BIN" ] && command -v go >/dev/null 2>&1; then
+      echo "==> Falling back to go install golangci-lint@${GL_VER} into /tmp/cine-bin..."
+      if GOBIN=/tmp/cine-bin GOWORK=off go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GL_VER}" >/dev/null 2>&1 && gl_compat /tmp/cine-bin/golangci-lint; then
+        GL_BIN="/tmp/cine-bin/golangci-lint"
+      fi
+    fi
+  fi
+  if [ -n "$GL_BIN" ]; then
+    echo "==> Running golangci-lint config verify & run ($GL_BIN)"
+    "$GL_BIN" config verify
+    "$GL_BIN" run ./...
+  elif [ "${REQUIRE_LINT:-0}" = "1" ]; then
+    echo "ERROR: golangci-lint not found and REQUIRE_LINT=1" >&2
+    exit 1
   else
-    echo "==> golangci-lint not found; skipping lint check"
+    echo "==> WARNING: golangci-lint not found; skipping lint check"
   fi
 fi
 

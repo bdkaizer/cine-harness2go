@@ -451,7 +451,7 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, w
 	fmt.Fprintf(&b, "pr_title: %q\n", prTitle)
 	fmt.Fprintf(&b, "workflow: %s\n", workflow)
 	fmt.Fprintf(&b, "spannercg: %v\n", useSpannerCG)
-	fmt.Fprintf(&b, "verify_cmd: \"GOWORK=off BASH_ENV= bash scripts/ci.sh\"\n")
+	fmt.Fprintf(&b, "verify_cmd: \"REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh\"\n")
 	fmt.Fprintf(&b, "---\n\n")
 
 	fmt.Fprintf(&b, "# Gemini VM Run Brief: `%s`\n\n", dispatchID)
@@ -488,8 +488,8 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, w
 
 	fmt.Fprintf(&b, "\n## Verification & Outbound Export Contract (Workflow v3)\n\n")
 	fmt.Fprintf(&b, "1. Clone into a fresh isolated directory (`/tmp/work/%s` from `/tmp/cine-bundles/%s.bundle`) and create branch `%s` from `%s` (warn if `cine-workspace.tar.gz` `manifest.json` HEAD differs; never run destructive `git reset --hard`, `git clean -fd`, or `git branch -D`).\n", dispatchID, repo, branch, short)
-	fmt.Fprintf(&b, "2. Implement, write thorough tests, and verify:\n")
-	fmt.Fprintf(&b, "   ```bash\n   GOWORK=off BASH_ENV= bash scripts/ci.sh\n   ```\n")
+	fmt.Fprintf(&b, "2. Implement, write thorough tests, and verify with `golangci-lint` enforced (`spannercg-omni-boot-gemvm.sh` installs `/tmp/cine-bin/golangci-lint` v2.15.0, and `scripts/ci.sh` auto-bootstraps it into `/tmp/cine-bin/` if missing):\n")
+	fmt.Fprintf(&b, "   ```bash\n   REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh\n   ```\n")
 	fmt.Fprintf(&b, "3. Commit cleanly on `%s`, stage all output files locally in `/tmp/gem-out/`, and upload to `gdrive/gem/git/out/` in one final batch (`mime_type: \"application/octet-stream\"`):\n", branch)
 	fmt.Fprintf(&b, "   - Patch: `%s__<YYYYMMDD-HHMMSSZ>__%s__%s.patch` (`git format-patch --binary %s..HEAD`)\n", repo, short, slug, short)
 	fmt.Fprintf(&b, "   - Sidecar: `<same-stem>.meta.json` (`created_at_utc` MUST be strict RFC3339 UTC from `date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ`, NOT the compact filename timestamp):\n")
