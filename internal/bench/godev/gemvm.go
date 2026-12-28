@@ -142,6 +142,7 @@ type IngestVMOptions struct {
 	SkipVerify      bool
 	Reverify        bool
 	KeepBrief       bool
+	WarnWriter      io.Writer // optional writer for non-fatal filename/timestamp warnings
 }
 
 // IngestVMItem reports the outcome for one patch file found in `out/`.
@@ -184,6 +185,7 @@ type LandVMOptions struct {
 // LandVMResult summarizes one `charness2go gemvm land` run.
 type LandVMResult struct {
 	Items          []IngestVMItem `json:"items"`
+	Warnings       []string       `json:"warnings,omitempty"`
 	LandedCount    int            `json:"landed_count"`
 	ResultsCleaned int            `json:"results_cleaned"`
 	GemApplyOutput string         `json:"gem_apply_output,omitempty"`
@@ -325,29 +327,6 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 		}
 	}
 
-	dispatchID := strings.TrimSpace(opts.DispatchID)
-	if dispatchID == "" {
-		if st != nil {
-			var err error
-			dispatchID, err = st.NextDispatchID(ctx, now)
-			if err != nil {
-				return PackVMResult{}, err
-			}
-		} else {
-			dispatchID = "vm-" + now.Format("20060102") + "-001"
-		}
-	}
-
-	prTitle := strings.TrimSpace(opts.PRTitle)
-	if prTitle == "" {
-		prTitle = fmt.Sprintf("%s: %s", branch, dispatchID)
-	}
-
-	briefPath := ""
-	if strings.TrimSpace(opts.InDir) != "" {
-		briefPath = filepath.Join(opts.InDir, dispatchID+".md")
-	}
-
 	workflow := strings.ToLower(strings.TrimSpace(opts.Workflow))
 	if workflow == "" {
 		if strings.HasPrefix(strings.ToLower(branch), "feat/") {
@@ -356,7 +335,6 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 			workflow = "standard"
 		}
 	}
-	briefMD := renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, workflow, opts.UseSpannerCG, prompt, lessons, guardrailsExcerpt)
 
 	lessonsSummary := make([]map[string]string, 0, len(lessons))
 	for _, l := range lessons {
@@ -369,23 +347,62 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 	lessonsJSONBytes, _ := json.Marshal(lessonsSummary)
 
 	rec := store.VMDispatchRecord{
-		DispatchID:           dispatchID,
+		DispatchID:           strings.TrimSpace(opts.DispatchID),
 		Repo:                 repo,
 		Domain:               domain,
 		Branch:               branch,
 		BaseSHA:              baseSHA,
 		WorkspaceManifestSHA: manifestSHA,
-		PRTitle:              prTitle,
+		PRTitle:              strings.TrimSpace(opts.PRTitle),
 		UseSpannerCG:         opts.UseSpannerCG,
 		HarnessFP:            harnessFP,
 		PromptSHA256:         store.SHA256Hex([]byte(prompt)),
 		PromptText:           prompt,
 		LessonsJSON:          string(lessonsJSONBytes),
-		InBriefPath:          briefPath,
 		Status:               "packed",
 		CreatedAt:            now.Format(time.RFC3339),
 		UpdatedAt:            now.Format(time.RFC3339),
 	}
+
+	allocatedAtomically := false
+	dispatchID := rec.DispatchID
+	if dispatchID == "" {
+		if st != nil && !opts.DryRun {
+			if strings.TrimSpace(opts.InDir) == "" {
+				return PackVMResult{}, errors.New("gemvm pack: in_dir is required unless --dry-run is set")
+			}
+			var allocErr error
+			rec, allocErr = st.AllocateAndInsertDispatch(ctx, now, rec)
+			if allocErr != nil {
+				return PackVMResult{}, fmt.Errorf("gemvm pack: allocate dispatch: %w", allocErr)
+			}
+			dispatchID = rec.DispatchID
+			allocatedAtomically = true
+		} else if st != nil {
+			var err error
+			dispatchID, err = st.NextDispatchID(ctx, now)
+			if err != nil {
+				return PackVMResult{}, err
+			}
+			rec.DispatchID = dispatchID
+		} else {
+			dispatchID = "vm-" + now.Format("20060102") + "-001"
+			rec.DispatchID = dispatchID
+		}
+	}
+
+	prTitle := rec.PRTitle
+	if prTitle == "" {
+		prTitle = fmt.Sprintf("%s: %s", branch, dispatchID)
+		rec.PRTitle = prTitle
+	}
+
+	briefPath := ""
+	if strings.TrimSpace(opts.InDir) != "" {
+		briefPath = filepath.Join(opts.InDir, dispatchID+".md")
+		rec.InBriefPath = briefPath
+	}
+	briefMD := renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, workflow, opts.UseSpannerCG, prompt, lessons, guardrailsExcerpt)
 
 	if !opts.DryRun {
 		if briefPath == "" {
@@ -402,6 +419,7 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 				return PackVMResult{}, fmt.Errorf("gemvm pack: persist dispatch: %w", err)
 			}
 		}
+		_ = allocatedAtomically
 	}
 
 	plus := ""
@@ -505,6 +523,12 @@ func IngestVMOutputs(ctx context.Context, st *store.Store, opts IngestVMOptions)
 		baseSHA string
 		slug    string
 	}
+	warnf := func(format string, args ...any) {
+		if opts.WarnWriter != nil {
+			_, _ = fmt.Fprintf(opts.WarnWriter, format+"\n", args...)
+		}
+	}
+
 	var patches []parsedPatch
 	for _, ent := range entries {
 		if ent.IsDir() {
@@ -517,18 +541,24 @@ func IngestVMOutputs(ctx context.Context, st *store.Store, opts IngestVMOptions)
 		stem := strings.TrimSuffix(name, ".patch")
 		parts := strings.Split(stem, "__")
 		if len(parts) < 4 {
+			warnf("warning: skipping malformed patch filename %q (expected <repo>__<YYYYMMDD-HHMMSSZ>__<sha>__<slug>.patch)", name)
 			continue
 		}
 		repo, tsStr, baseSHA, slug := parts[0], parts[1], strings.ToLower(parts[2]), strings.Join(parts[3:], "__")
 		if !rxGemVMRepo.MatchString(repo) || !rxGemVMSHA.MatchString(baseSHA) {
+			warnf("warning: skipping malformed patch filename %q (invalid repo %q or base SHA %q)", name, repo, baseSHA)
 			continue
 		}
 		if opts.RepoFilter != "" && repo != opts.RepoFilter {
 			continue
 		}
-		ts, tErr := time.Parse(gemTimestampLayout, tsStr)
+		ts, nonCanonical, tErr := parseGemTimestamp(tsStr)
 		if tErr != nil {
+			warnf("warning: skipping malformed patch filename %q (%v)", name, tErr)
 			continue
+		}
+		if nonCanonical {
+			warnf("warning: patch %q uses non-canonical ISO-8601 timestamp %q (expected YYYYMMDD-HHMMSSZ)", name, tsStr)
 		}
 		patches = append(patches, parsedPatch{
 			path:    filepath.Join(outDir, name),
@@ -913,8 +943,20 @@ func LandVMOutputs(ctx context.Context, st *store.Store, opts LandVMOptions) (La
 	if st == nil {
 		return LandVMResult{}, errors.New("gemvm land: store is required")
 	}
-	items, err := IngestVMOutputs(ctx, st, opts.Ingest)
+	var warnBuf strings.Builder
+	ingestOpts := opts.Ingest
+	if ingestOpts.WarnWriter != nil {
+		ingestOpts.WarnWriter = io.MultiWriter(ingestOpts.WarnWriter, &warnBuf)
+	} else {
+		ingestOpts.WarnWriter = &warnBuf
+	}
+	items, err := IngestVMOutputs(ctx, st, ingestOpts)
 	res := LandVMResult{Items: items}
+	for _, line := range strings.Split(strings.TrimSpace(warnBuf.String()), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			res.Warnings = append(res.Warnings, line)
+		}
+	}
 	if err != nil {
 		return res, err
 	}

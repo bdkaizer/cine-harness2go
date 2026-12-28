@@ -476,3 +476,61 @@ func TestSummarizeFailureOutputPreservesEarlyFailures(t *testing.T) {
 		t.Fatalf("expected tail to be preserved too:\n%s", got)
 	}
 }
+
+func TestIngestVMOutputsAcceptsISOTimestampAndWarnsMalformed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	outDir := filepath.Join(tmp, "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-canonical compact ISO-8601 timestamp (T instead of -) should be accepted with a warning.
+	isoName := "demo__20261228T115313Z__0a24fcd__fix-demo.patch"
+	if err := os.WriteFile(filepath.Join(outDir, isoName), []byte("diff --git a/x b/x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Truly malformed filenames should be skipped with explicit warnings (never silently dropped).
+	badNames := []string{
+		"not-enough-parts.patch",
+		"demo__20261228-115313Z__nothex__fix-demo.patch",
+		"demo__not-a-timestamp__0a24fcd__fix-demo.patch",
+	}
+	for _, n := range badNames {
+		if err := os.WriteFile(filepath.Join(outDir, n), []byte("diff --git a/x b/x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st, err := store.Open(filepath.Join(tmp, "charness.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	var warnBuf strings.Builder
+	items, err := IngestVMOutputs(ctx, st, IngestVMOptions{
+		OutDir:     outDir,
+		SkipVerify: true,
+		WarnWriter: &warnBuf,
+	})
+	if err != nil {
+		t.Fatalf("IngestVMOutputs: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 accepted item (ISO timestamp), got %d: %+v", len(items), items)
+	}
+	if items[0].Repo != "demo" || items[0].Branch != "fix/demo" || items[0].BaseSHA != "0a24fcd" {
+		t.Fatalf("unexpected item: %+v", items[0])
+	}
+	warns := warnBuf.String()
+	if !strings.Contains(warns, "non-canonical ISO-8601 timestamp") || !strings.Contains(warns, isoName) {
+		t.Fatalf("expected non-canonical timestamp warning, got:\n%s", warns)
+	}
+	for _, n := range badNames {
+		if !strings.Contains(warns, n) {
+			t.Fatalf("expected malformed filename warning for %q, got:\n%s", n, warns)
+		}
+	}
+}

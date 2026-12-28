@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,11 +83,17 @@ func ParseUsageJSON(raw []byte) (Snapshot, error) {
 	var snap Snapshot
 	for _, grp := range doc.Command.Data.Groups {
 		for _, b := range grp.Buckets {
+			if math.IsNaN(b.RemainingFraction) || math.IsInf(b.RemainingFraction, 0) ||
+				b.RemainingFraction < 0 || b.RemainingFraction > 1 {
+				return Snapshot{}, fmt.Errorf("quota: invalid remaining_fraction %v for bucket %q", b.RemainingFraction, b.ID)
+			}
 			var rt time.Time
-			if b.ResetTime != "" {
-				if parsed, err := time.Parse(time.RFC3339, b.ResetTime); err == nil {
-					rt = parsed
+			if strings.TrimSpace(b.ResetTime) != "" {
+				parsed, err := time.Parse(time.RFC3339, b.ResetTime)
+				if err != nil {
+					return Snapshot{}, fmt.Errorf("quota: invalid reset_time %q for bucket %q: %w", b.ResetTime, b.ID, err)
 				}
+				rt = parsed
 			}
 			snap.Buckets = append(snap.Buckets, Bucket{
 				ID:                b.ID,
@@ -94,6 +101,9 @@ func ParseUsageJSON(raw []byte) (Snapshot, error) {
 				ResetTime:         rt,
 			})
 		}
+	}
+	if len(snap.Buckets) == 0 {
+		return Snapshot{}, errors.New("quota: usage json contained zero quota buckets")
 	}
 	return snap, nil
 }
@@ -215,6 +225,9 @@ func (m *Monitor) Check(ctx context.Context) error {
 				continue
 			}
 			checked[b.ID] = struct{}{}
+			if math.IsNaN(b.RemainingFraction) || math.IsInf(b.RemainingFraction, 0) {
+				return fmt.Errorf("quota: invalid remaining_fraction %v for bucket %q", b.RemainingFraction, b.ID)
+			}
 			if strings.HasSuffix(b.ID, "-weekly") && b.RemainingFraction < m.minWeekly {
 				return fmt.Errorf("%w: %s remaining %.1f%% < %.1f%%",
 					ErrWeeklyQuotaLow, b.ID, b.RemainingFraction*100, m.minWeekly*100)

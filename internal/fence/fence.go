@@ -17,6 +17,10 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 )
 
+// maxFencePayloadBytes caps stdin reads in RunFenceCLI so oversized or stalled
+// hook payloads fail closed quickly before agy's 10s fail-open hook timeout.
+const maxFencePayloadBytes = 1 << 20
+
 // Options configures the global `$HOME/.gemini/config/hooks.json`
 // `harness2-tool-fence` `PreToolUse` enforcement and post-hoc transcript audit.
 type Options struct {
@@ -149,6 +153,7 @@ func EvaluateToolCall(raw []byte, policy Policy) map[string]any {
 		}
 	}
 	name, _ := tc["name"].(string)
+	name = strings.TrimSpace(name)
 	args, _ := tc["args"].(map[string]any)
 	if strings.HasPrefix(name, "browser_") || slices.Contains(policy.DenyExact, name) {
 		return map[string]any{
@@ -187,11 +192,18 @@ func RunFenceCLI(policyPath string, stdin io.Reader, stdout io.Writer) int {
 		})
 		return 0
 	}
-	raw, err := io.ReadAll(stdin)
+	raw, err := io.ReadAll(io.LimitReader(stdin, maxFencePayloadBytes+1))
 	if err != nil {
 		writeDecision(stdout, map[string]any{
 			"decision": "deny",
 			"reason":   fmt.Sprintf("failed to read hook payload: %v", err),
+		})
+		return 0
+	}
+	if len(raw) > maxFencePayloadBytes {
+		writeDecision(stdout, map[string]any{
+			"decision": "deny",
+			"reason":   "hook payload too large",
 		})
 		return 0
 	}
@@ -220,14 +232,14 @@ func VerifyTranscriptFence(path string, opts Options) error {
 	var callDenied []bool
 	callIdx := 0
 
-	for _, line := range strings.Split(string(raw), "\n") {
+	for lineIdx, line := range strings.Split(string(raw), "\n") {
 		ln := strings.TrimSpace(line)
 		if !strings.HasPrefix(ln, "{") {
 			continue
 		}
 		var step map[string]any
-		if json.Unmarshal([]byte(ln), &step) != nil {
-			continue
+		if uErr := json.Unmarshal([]byte(ln), &step); uErr != nil {
+			return fmt.Errorf("agy tool-fence audit: malformed JSONL line %d in %s: %w", lineIdx+1, path, uErr)
 		}
 		typ, _ := step["type"].(string)
 		switch typ {

@@ -928,6 +928,22 @@ func runOneMode(
 			}
 			decisions[st.Label] = note
 		}
+		sel.SelectedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if chosenRV, ok := candByLabel[sel.ChosenLabel]; ok {
+			sel.ChosenRunDir = chosenRV.RunDir
+		} else {
+			sel.ChosenRunDir = ""
+		}
+		chosenTreeForSel, hasChosenTreeForSel := mr.Trees[sel.ChosenLabel]
+		if !hasChosenTreeForSel {
+			chosenTreeForSel = baseTree
+		}
+		sel.ChosenTreeIsBase = tree.DiffSummary(surface, baseTree, chosenTreeForSel).Empty()
+		if sel.ChosenLabel != "" {
+			if fp, fpErr := runmark.Fingerprint(filepath.Join(workDir, "harnesses", sel.ChosenLabel)); fpErr == nil {
+				sel.HarnessFP = fp
+			}
+		}
 		_, refErr := selection.ReflectAdoption(ctx, taskID, &sel, allRollouts, adapter, selector, workDir, decisions)
 		res.Selections[mode] = sel
 		if refErr != nil {
@@ -935,7 +951,9 @@ func runOneMode(
 		}
 	}
 
-	sel.SelectedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if sel.SelectedAt == "" {
+		sel.SelectedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
 	if chosenRV, ok := candByLabel[sel.ChosenLabel]; ok {
 		sel.ChosenRunDir = chosenRV.RunDir
 	} else {
@@ -946,7 +964,7 @@ func runOneMode(
 		chosenTree = baseTree
 	}
 	sel.ChosenTreeIsBase = tree.DiffSummary(surface, baseTree, chosenTree).Empty()
-	if sel.ChosenLabel != "" {
+	if sel.ChosenLabel != "" && sel.HarnessFP == "" {
 		fp, fpErr := runmark.Fingerprint(filepath.Join(workDir, "harnesses", sel.ChosenLabel))
 		if fpErr == nil {
 			sel.HarnessFP = fp

@@ -57,6 +57,11 @@ func TestWebAPIConfigHarnessJobsAndUI(t *testing.T) {
 	cfg := config.DefaultProjectConfig()
 	cfg.Runtime.BaseHarness = "./harnesses/demo-base"
 	cfg.Promote.TargetHarness = "./harnesses/demo-base"
+	cfg.Promote.MinScoreFrac = 0
+	cfg.Promote.RequireCIPass = false
+	cfg.Promote.RequireCleanStatic = false
+	cfg.Promote.RequireLLMJudgePass = false
+	cfg.Promote.MaxBlockingFindings = nil
 	cfgPath := filepath.Join(tmp, "charness.json")
 	if err := config.SaveProjectConfig(cfgPath, cfg); err != nil {
 		t.Fatal(err)
@@ -131,6 +136,7 @@ func TestWebAPIConfigHarnessJobsAndUI(t *testing.T) {
 
 	// PUT invalid config returns 400.
 	badReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/config", strings.NewReader(`{"schema_version":99}`))
+	badReq.Header.Set("Content-Type", "application/json")
 	badResp, err := http.DefaultClient.Do(badReq)
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +156,7 @@ func TestWebAPIConfigHarnessJobsAndUI(t *testing.T) {
 		"content": "# Memory\n- Prefer pure Go.\n",
 	})
 	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/harnesses/demo-base/file", bytes.NewReader(putFileBody))
+	putReq.Header.Set("Content-Type", "application/json")
 	putResp, err := http.DefaultClient.Do(putReq)
 	if err != nil || putResp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT harness file failed: resp=%v err=%v", putResp, err)

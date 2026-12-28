@@ -167,6 +167,9 @@ func Build(
 		}
 		slices.Sort(decLabels)
 		for _, l := range decLabels {
+			if err := validatePathSegment(l, "decision label"); err != nil {
+				return ContextTree{}, err
+			}
 			body := opts.Decisions[l]
 			if body == "" {
 				body = "No decision notes returned."
@@ -370,7 +373,17 @@ func AssertNoGraderVerdicts(root string) error {
 	return tree.AssertDirHasNoGraderVerdicts(root)
 }
 
+func validatePathSegment(seg, kind string) error {
+	if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "/\\") || strings.ContainsRune(seg, '\x00') {
+		return fmt.Errorf("evidence: invalid %s %q", kind, seg)
+	}
+	return nil
+}
+
 func writeRollout(dest string, r spec.RunView, adapter bench.BenchmarkAdapter, trunc int, namesOnly bool) (string, error) {
+	if err := validatePathSegment(r.Label, "rollout label"); err != nil {
+		return "", err
+	}
 	failure := ""
 	traj, tErr := adapter.Trajectory(r.RunDir, trunc)
 	if tErr != nil {
@@ -513,6 +526,9 @@ func writePool(dest string, pool []PoolItem, adapter bench.BenchmarkAdapter, tru
 	refDir := filepath.Join(dest, "harness")
 
 	for _, item := range pool {
+		if err := validatePathSegment(item.Label, "pool label"); err != nil {
+			return nil, err
+		}
 		d := filepath.Join(dest, "pool", item.Label)
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err

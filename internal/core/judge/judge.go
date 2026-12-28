@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,7 +28,7 @@ const DefaultParallel = 8
 // HasGrade reports whether a score carries both a numerator and a strictly
 // positive denominator (`zero` passes is a valid grade; `nil` is ungraded).
 func HasGrade(nPassed, nCriteria *int) bool {
-	return nPassed != nil && nCriteria != nil && *nCriteria > 0
+	return nPassed != nil && nCriteria != nil && *nPassed >= 0 && *nCriteria > 0
 }
 
 // Scored records the post-hoc evaluation of one selected rollout (`judged.json`).
@@ -277,6 +278,8 @@ func Merge(oldRows, newRows []Scored) []Scored {
 		key := rowKey{r.TaskID, r.Mode, r.K}
 		prev, exists := byKey[key]
 		if exists &&
+			prev.RunID != "" &&
+			prev.SelectedAt != "" &&
 			prev.RunID == r.RunID &&
 			prev.SelectedAt == r.SelectedAt &&
 			prev.Graded() &&
@@ -438,6 +441,9 @@ func Bases(ctx context.Context, adapter bench.BenchmarkAdapter, nsDir string, ou
 func intPtrFromAny(v any) *int {
 	switch x := v.(type) {
 	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || math.Trunc(x) != x {
+			return nil
+		}
 		n := int(x)
 		return &n
 	case int:

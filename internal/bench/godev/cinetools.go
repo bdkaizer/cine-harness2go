@@ -19,7 +19,24 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/procx"
 )
 
-const gemTimestampLayout = "20060102-150405Z"
+const (
+	gemTimestampLayout    = "20060102-150405Z"
+	gemTimestampLayoutISO = "20060102T150405Z"
+)
+
+// parseGemTimestamp parses a patch filename UTC timestamp. It accepts the
+// canonical hyphenated layout (`20060102-150405Z`) and falls back to compact
+// ISO-8601 (`20060102T150405Z`), returning nonCanonical=true for the fallback
+// so callers can surface a warning.
+func parseGemTimestamp(raw string) (time.Time, bool, error) {
+	if ts, err := time.Parse(gemTimestampLayout, raw); err == nil {
+		return ts.UTC(), false, nil
+	}
+	if ts, err := time.Parse(gemTimestampLayoutISO, raw); err == nil {
+		return ts.UTC(), true, nil
+	}
+	return time.Time{}, false, fmt.Errorf("invalid UTC timestamp %q (expected %s)", raw, gemTimestampLayout)
+}
 
 var rxGemUnsafeSlug = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -177,17 +194,52 @@ func ExtractBundleFromWorkspaceTar(tarGzPath, repoName, destBundle string) (stri
 		if nextErr != nil {
 			return "", fmt.Errorf("godev: read tar %s: %w", tarGzPath, nextErr)
 		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
 		name := filepath.Base(hdr.Name)
 		switch name {
 		case "manifest.json":
-			manifestRaw, _ = io.ReadAll(tr)
-		case wantBundle:
-			data, rErr := io.ReadAll(tr)
+			const maxManifestBytes = 4 << 20
+			data, rErr := io.ReadAll(io.LimitReader(tr, maxManifestBytes+1))
 			if rErr != nil {
-				return "", fmt.Errorf("godev: read %s from %s: %w", wantBundle, tarGzPath, rErr)
+				return "", fmt.Errorf("godev: read manifest.json from %s: %w", tarGzPath, rErr)
 			}
-			if wErr := fsx.AtomicWrite(destBundle, data, 0o644); wErr != nil {
-				return "", wErr
+			if len(data) > maxManifestBytes {
+				return "", fmt.Errorf("godev: manifest.json in %s exceeds %d bytes", tarGzPath, maxManifestBytes)
+			}
+			manifestRaw = data
+		case wantBundle:
+			const maxBundleBytes = 512 << 20
+			if err := os.MkdirAll(filepath.Dir(destBundle), 0o755); err != nil {
+				return "", err
+			}
+			tmpFile, cErr := os.CreateTemp(filepath.Dir(destBundle), ".bundle-*.tmp")
+			if cErr != nil {
+				return "", cErr
+			}
+			tmpPath := tmpFile.Name()
+			n, cpErr := io.Copy(tmpFile, io.LimitReader(tr, maxBundleBytes+1))
+			closeErr := tmpFile.Close()
+			if cpErr != nil {
+				_ = os.Remove(tmpPath)
+				return "", fmt.Errorf("godev: read %s from %s: %w", wantBundle, tarGzPath, cpErr)
+			}
+			if closeErr != nil {
+				_ = os.Remove(tmpPath)
+				return "", closeErr
+			}
+			if n > maxBundleBytes {
+				_ = os.Remove(tmpPath)
+				return "", fmt.Errorf("godev: %s in %s exceeds %d bytes", wantBundle, tarGzPath, maxBundleBytes)
+			}
+			if chErr := os.Chmod(tmpPath, 0o644); chErr != nil {
+				_ = os.Remove(tmpPath)
+				return "", chErr
+			}
+			if rnErr := os.Rename(tmpPath, destBundle); rnErr != nil {
+				_ = os.Remove(tmpPath)
+				return "", rnErr
 			}
 			foundBundle = true
 		}

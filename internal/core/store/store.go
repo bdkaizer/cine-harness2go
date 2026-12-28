@@ -131,7 +131,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		return fmt.Errorf("store: apply schema v1: %w", err)
 	}
 	var existingVer int
-	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&existingVer)
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&existingVer); err != nil {
+		return fmt.Errorf("store: read schema version: %w", err)
+	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	if existingVer == 0 {
@@ -145,7 +147,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if existingVer < 2 {
 		// Write a one-time local .v1.bak safety copy when upgrading an existing v1 database.
 		if existingVer == 1 && s.path != "" {
-			s.writePreMigrationBackup(".v1.bak")
+			s.writePreMigrationBackup(ctx, ".v1.bak")
 		}
 		if err := s.applyV2Migration(ctx, now); err != nil {
 			return err
@@ -154,7 +156,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if existingVer < currentSchemaVersion {
 		// Write a one-time local .v2.bak safety copy when upgrading an existing v2 database.
 		if existingVer == 2 && s.path != "" {
-			s.writePreMigrationBackup(".v2.bak")
+			s.writePreMigrationBackup(ctx, ".v2.bak")
 		}
 		if err := s.applyV3Migration(ctx, now); err != nil {
 			return err
@@ -163,10 +165,11 @@ func (s *Store) migrate(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) writePreMigrationBackup(suffix string) {
+func (s *Store) writePreMigrationBackup(ctx context.Context, suffix string) {
 	if fi, stErr := os.Stat(s.path); stErr == nil && fi.Size() > 0 {
 		bakPath := s.path + suffix
 		if _, bErr := os.Stat(bakPath); errors.Is(bErr, os.ErrNotExist) {
+			_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 			if raw, rErr := os.ReadFile(s.path); rErr == nil {
 				_ = os.WriteFile(bakPath, raw, 0o600)
 			}

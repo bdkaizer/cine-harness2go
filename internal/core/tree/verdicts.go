@@ -23,8 +23,9 @@ var GraderVerdictMarkers = []string{
 
 var markerScanSuffixes = []string{
 	".md", ".txt", ".json", ".csv", ".tsv", ".yaml", ".yml",
-	".html", ".htm", ".log", ".py", ".js", ".sh", ".xml",
-	".ini", ".toml", ".patch", ".diff", "",
+	".html", ".htm", ".log", ".py", ".js", ".ts", ".tsx", ".jsx",
+	".go", ".sql", ".rb", ".rs", ".c", ".h", ".cpp",
+	".sh", ".xml", ".ini", ".toml", ".patch", ".diff", "",
 }
 
 func shouldScanContent(rel string) bool {

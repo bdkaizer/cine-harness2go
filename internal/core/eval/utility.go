@@ -266,14 +266,19 @@ func ComputeUtilityReport(ctx context.Context, st *store.Store, opts UtilityOpti
 		tk := taskKey{u.RunID, u.TaskID, u.Label}
 		tr, hasTask := taskMap[tk]
 		if !hasTask {
-			// Match ignoring label when backfill labels differ slightly.
-			for k, cand := range taskMap {
+			// Match ignoring label deterministically when backfill labels differ slightly.
+			var bestKey taskKey
+			for k := range taskMap {
 				if k.runID == u.RunID && k.taskID == u.TaskID {
-					tk = k
-					tr = cand
-					hasTask = true
-					break
+					if !hasTask || k.label < bestKey.label {
+						bestKey = k
+						hasTask = true
+					}
 				}
+			}
+			if hasTask {
+				tk = bestKey
+				tr = taskMap[bestKey]
 			}
 		}
 		if domainFilter != "" && !hasTask {

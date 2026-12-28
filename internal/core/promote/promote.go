@@ -355,17 +355,27 @@ func FilterCandidates(cands []eval.LessonCandidate, policy Policy) FilterResult 
 	}
 	minConfRank := confidenceRank(policy.MinConfidence)
 
+	needsJudge := policy.MinScoreFrac > 0 ||
+		policy.RequireCIPass ||
+		policy.RequireCleanStatic ||
+		policy.RequireLLMJudgePass ||
+		(policy.MaxBlockingFindings != nil && *policy.MaxBlockingFindings >= 0)
+
 	for _, c := range cands {
-		if len(explicitIDs) > 0 {
-			if explicitIDs[c.ID] || explicitIDs[c.TaskID] || explicitIDs[c.TaskSlug] {
-				res.Eligible = append(res.Eligible, c)
-			} else {
-				res.Skipped = append(res.Skipped, SkippedCandidate{ID: c.ID, Reason: "not in selected_ids"})
-			}
+		if len(explicitIDs) > 0 && !explicitIDs[c.ID] && !explicitIDs[c.TaskID] && !explicitIDs[c.TaskSlug] {
+			res.Skipped = append(res.Skipped, SkippedCandidate{ID: c.ID, Reason: "not in selected_ids"})
 			continue
 		}
 
-		if c.JudgeScore != nil {
+		if c.JudgeScore == nil {
+			if needsJudge {
+				res.Skipped = append(res.Skipped, SkippedCandidate{
+					ID:     c.ID,
+					Reason: "candidate is ungraded (missing judge score)",
+				})
+				continue
+			}
+		} else {
 			if policy.MinScoreFrac > 0 && c.JudgeScore.Frac < policy.MinScoreFrac {
 				res.Skipped = append(res.Skipped, SkippedCandidate{
 					ID:     c.ID,
@@ -373,10 +383,10 @@ func FilterCandidates(cands []eval.LessonCandidate, policy Policy) FilterResult 
 				})
 				continue
 			}
-			if policy.RequireCIPass && c.JudgeScore.CIOK != nil && !*c.JudgeScore.CIOK {
+			if policy.RequireCIPass && (c.JudgeScore.CIOK == nil || !*c.JudgeScore.CIOK) {
 				res.Skipped = append(res.Skipped, SkippedCandidate{
 					ID:     c.ID,
-					Reason: "CI failed on source task",
+					Reason: "CI failed or missing on source task",
 				})
 				continue
 			}
@@ -394,7 +404,7 @@ func FilterCandidates(cands []eval.LessonCandidate, policy Policy) FilterResult 
 				})
 				continue
 			}
-			if policy.RequireLLMJudgePass && c.JudgeScore.LLMJudgeVerdict != "" && c.JudgeScore.LLMJudgeVerdict != "pass" && c.JudgeScore.LLMJudgeVerdict != "minor_issues" {
+			if policy.RequireLLMJudgePass && c.JudgeScore.LLMJudgeVerdict != "pass" && c.JudgeScore.LLMJudgeVerdict != "minor_issues" {
 				res.Skipped = append(res.Skipped, SkippedCandidate{
 					ID:     c.ID,
 					Reason: fmt.Sprintf("LLM judge verdict %q did not pass", c.JudgeScore.LLMJudgeVerdict),
@@ -539,7 +549,10 @@ func StageProposal(ctx context.Context, opts StageOptions) (Proposal, error) {
 	if err := tree.WriteTree(surf, stagedTree, stagedDir, false); err != nil {
 		return Proposal{}, fmt.Errorf("promote: write staged harness: %w", err)
 	}
-	afterFP, _ := runmark.Fingerprint(stagedDir)
+	afterFP, fpErr := runmark.Fingerprint(stagedDir)
+	if fpErr != nil {
+		return Proposal{}, fmt.Errorf("promote: fingerprint staged harness: %w", fpErr)
+	}
 
 	var combinedDiff strings.Builder
 	for _, d := range diffs {
@@ -802,14 +815,23 @@ func ApplyProposal(ctx context.Context, promotionsRoot, promoID string) (Proposa
 	if err != nil {
 		return Proposal{}, err
 	}
-	if prop.Status == "applied" {
-		return prop, fmt.Errorf("promote: proposal %s is already applied", promoID)
+	if prop.Status != "staged" {
+		return prop, fmt.Errorf("promote: proposal %s has status %q (must be staged)", promoID, prop.Status)
 	}
 
 	surf := tree.AgySurface()
 	baseTree, _, err := tree.ReadTree(surf, prop.TargetHarness)
 	if err != nil {
 		return Proposal{}, fmt.Errorf("promote apply: read target harness: %w", err)
+	}
+	if prop.AfterHarnessFP != "" {
+		gotFP, fpErr := runmark.Fingerprint(prop.StagedHarnessDir)
+		if fpErr != nil {
+			return Proposal{}, fmt.Errorf("promote apply: fingerprint staged harness: %w", fpErr)
+		}
+		if gotFP != prop.AfterHarnessFP {
+			return Proposal{}, fmt.Errorf("promote apply: staged harness fingerprint mismatch (got %s, want %s)", gotFP, prop.AfterHarnessFP)
+		}
 	}
 	stagedTree, rejected, err := tree.ReadTree(surf, prop.StagedHarnessDir)
 	if err != nil {
@@ -843,6 +865,9 @@ func ApplyProposal(ctx context.Context, promotionsRoot, promoID string) (Proposa
 	prop.Status = "applied"
 	prop.UpdatedAt = now
 	if err := saveProposalFiles(promoDir, prop); err != nil {
+		if backupTree, _, bErr := tree.ReadTree(surf, backupDir); bErr == nil {
+			_ = tree.WriteTree(surf, backupTree, prop.TargetHarness, false)
+		}
 		return Proposal{}, err
 	}
 
@@ -879,9 +904,12 @@ func RollbackProposal(promotionsRoot, promoID string) (Proposal, error) {
 	}
 
 	surf := tree.AgySurface()
-	backupTree, _, err := tree.ReadTree(surf, prop.BackupHarnessDir)
+	backupTree, rejected, err := tree.ReadTree(surf, prop.BackupHarnessDir)
 	if err != nil {
 		return Proposal{}, fmt.Errorf("promote rollback: read backup harness: %w", err)
+	}
+	if len(rejected) > 0 {
+		return Proposal{}, fmt.Errorf("promote rollback: backup harness has off-surface files: %v", rejected)
 	}
 	if err := tree.WriteTree(surf, backupTree, prop.TargetHarness, false); err != nil {
 		return Proposal{}, fmt.Errorf("promote rollback: restore target harness: %w", err)

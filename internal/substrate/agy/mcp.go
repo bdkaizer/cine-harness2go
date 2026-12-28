@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 )
@@ -400,7 +402,7 @@ func ClampSpannerCGExploreRequest(line []byte, maxFiles int, sqliteProjectPath s
 	}
 	if maxFiles > 0 {
 		cur, hasCur := args["maxFiles"].(float64)
-		if !hasCur || cur <= 0 || int(cur) > maxFiles {
+		if !hasCur || math.IsNaN(cur) || math.IsInf(cur, 0) || cur <= 0 || cur > float64(maxFiles) {
 			args["maxFiles"] = maxFiles
 		}
 	}
@@ -436,6 +438,7 @@ func TrimSpannerCGResponse(line []byte, maxChars int) []byte {
 		return line
 	}
 	changed := false
+	remaining := maxChars
 	for _, rawItem := range content {
 		item, ok := rawItem.(map[string]any)
 		if !ok {
@@ -445,14 +448,23 @@ func TrimSpannerCGResponse(line []byte, maxChars int) []byte {
 			continue
 		}
 		text, _ := item["text"].(string)
-		if len(text) <= maxChars {
+		if remaining <= 0 {
+			if text != "" {
+				item["text"] = ""
+				changed = true
+			}
 			continue
 		}
-		trimmed := trimExploreText(text, maxChars)
+		if len(text) <= remaining {
+			remaining -= len(text)
+			continue
+		}
+		trimmed := trimExploreText(text, remaining)
 		if trimmed != text {
 			item["text"] = trimmed
 			changed = true
 		}
+		remaining -= len(trimmed)
 	}
 	if !changed {
 		return line
@@ -482,8 +494,20 @@ func trimExploreText(text string, maxChars int) string {
 	}
 
 	const footer = "\n> [trimmed to fit 10 KB inline cap; re-query with narrower symbol names if needed]"
-	budget := max(maxChars-len(footer)-8, 256)
-	cut := cleaned[:min(budget, len(cleaned))]
+	budget := maxChars - len(footer) - 8
+	if budget < 0 {
+		budget = max(maxChars, 0)
+		cutLen := min(budget, len(cleaned))
+		for cutLen > 0 && cutLen < len(cleaned) && !utf8.RuneStart(cleaned[cutLen]) {
+			cutLen--
+		}
+		return cleaned[:cutLen]
+	}
+	cutLen := min(budget, len(cleaned))
+	for cutLen > 0 && cutLen < len(cleaned) && !utf8.RuneStart(cleaned[cutLen]) {
+		cutLen--
+	}
+	cut := cleaned[:cutLen]
 	if nl := strings.LastIndexByte(cut, '\n'); nl > budget/2 {
 		cut = cut[:nl]
 	}
@@ -531,7 +555,10 @@ func RunSpannerCGMCPProxy(maxFiles int, spannercgBin, sqliteProjectPath string, 
 		return 1
 	}
 
-	var wg sync.WaitGroup
+	var (
+		wg         sync.WaitGroup
+		outScanErr error
+	)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -543,6 +570,10 @@ func RunSpannerCGMCPProxy(maxFiles int, spannercgBin, sqliteProjectPath string, 
 				break
 			}
 		}
+		if sErr := outSc.Err(); sErr != nil {
+			outScanErr = sErr
+			_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: read child stdout: %v\n", sErr)
+		}
 	}()
 
 	sc := bufio.NewScanner(stdin)
@@ -553,6 +584,10 @@ func RunSpannerCGMCPProxy(maxFiles int, spannercgBin, sqliteProjectPath string, 
 			break
 		}
 	}
+	inScanErr := sc.Err()
+	if inScanErr != nil {
+		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: read stdin: %v\n", inScanErr)
+	}
 	_ = childIn.Close()
 	wg.Wait()
 	if wErr := cmd.Wait(); wErr != nil {
@@ -560,6 +595,9 @@ func RunSpannerCGMCPProxy(maxFiles int, spannercgBin, sqliteProjectPath string, 
 		if errors.As(wErr, &exitErr) {
 			return exitErr.ExitCode()
 		}
+		return 1
+	}
+	if outScanErr != nil || inScanErr != nil {
 		return 1
 	}
 	return 0
