@@ -283,3 +283,30 @@ func TestLockDirectoryPrivate(t *testing.T) {
 		t.Fatalf("world-writable lock dir must be rejected, got %v", err)
 	}
 }
+
+func TestRegistryWithOverrideIsolatesWorkerCheckout(t *testing.T) {
+	reg, root := newRepoTree(t)
+	if err := os.MkdirAll(filepath.Join(root, "cine-domain", "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cine-domain", "docs", "GLOSSARY.md"), []byte("# G\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "PLAN.md"), []byte("# Workspace Plan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ov, err := reg.WithOverride("cine-tools", ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, plan, err := ov.ReadPlan("cine-tools"); err != nil || string(plan) != "# Workspace Plan\n" {
+		t.Fatalf("override ReadPlan: %q %v", plan, err)
+	}
+	if g, err := ov.ReadFile("cine-domain", filepath.Join("docs", "GLOSSARY.md")); err != nil || string(g) != "# G\n" {
+		t.Fatalf("sibling repo must still resolve from root: %q %v", g, err)
+	}
+	if _, err := reg.WithOverride("unknown", ws); !errors.Is(err, ErrUnknownRepo) {
+		t.Fatalf("unknown override repo must fail: %v", err)
+	}
+}

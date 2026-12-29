@@ -153,7 +153,12 @@ func runPlanRead(_ context.Context, s *Server, args json.RawMessage) (any, error
 		}
 		text = strings.Join(parts, "\n")
 	}
-	rel, _ := filepath.Rel(s.reg.Root(), path)
+	rel := filepath.Base(path)
+	if repoDir, dErr := s.reg.RepoDir(a.Repo); dErr == nil {
+		if r, rErr := filepath.Rel(repoDir, path); rErr == nil && filepath.IsLocal(r) {
+			rel = filepath.Join(a.Repo, r)
+		}
+	}
 	return map[string]any{"path": filepath.ToSlash(rel), "text": capText(text, MaxToolTextBytes*2/3)}, nil
 }
 

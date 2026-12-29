@@ -338,3 +338,53 @@ func TestInstallRolloutMCPsGoplsAndSpannerCG(t *testing.T) {
 		t.Fatalf("expected 3 eager gopls tools, got %+v", gsrv.Tools)
 	}
 }
+
+func TestInstallRolloutMCPsWithCinePinsWorkerRoleAndWorkspaceOverride(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	fakeProxy := filepath.Join(tmp, "charness2go")
+	if err := os.WriteFile(fakeProxy, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(tmp, "home")
+	wsDir := filepath.Join(tmp, "ws")
+	err := InstallRolloutMCPsWithCine(
+		home,
+		wsDir,
+		SpannerCGOptions{},
+		GoplsOptions{},
+		CineMCPOptions{
+			Enabled:      true,
+			ReposRoot:    "/repos",
+			OverrideRepo: "cine-tools",
+			ProxyBin:     fakeProxy,
+		},
+		"/tmp/gocache",
+		"/tmp/gomod",
+		"/tmp/gopath",
+		true,
+	)
+	if err != nil {
+		t.Fatalf("InstallRolloutMCPsWithCine: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got agyMCPConfig
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	srv, ok := got.MCPServers["cine"]
+	if !ok {
+		t.Fatalf("missing cine MCP server: %+v", got)
+	}
+	wantArgs := "_mcp-cine --role worker --repos-root /repos --repo-override cine-tools=" + wsDir
+	if srv.Command != fakeProxy || strings.Join(srv.Args, " ") != wantArgs {
+		t.Fatalf("unexpected cine MCP command/args: cmd=%s args=%v", srv.Command, srv.Args)
+	}
+	if srv.Env["GOPROXY"] != "off" || srv.Env["GOWORK"] != "off" {
+		t.Fatalf("unexpected cine MCP env: %+v", srv.Env)
+	}
+}
