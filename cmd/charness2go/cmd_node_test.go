@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bdkaizer/cine-harness2go/internal/preflight"
 )
 
 func runNode(t *testing.T, args ...string) (string, int) {
@@ -78,5 +81,134 @@ func TestNodeCLIErrors(t *testing.T) {
 	}
 	if out, code := runNode(t); code != 0 || !strings.Contains(out, "Usage") {
 		t.Fatal("bare node must print usage")
+	}
+}
+
+func TestNodePostPreflightAndPlan(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Fake spannercg: Shared touches a.go+b.go, Other touches b.go, Solo touches c.go.
+	script := `#!/bin/sh
+for last; do :; done
+case "$last" in
+Shared) f='"r/a.go"},{"name":"x","kind":"function","filePath":"r/b.go"' ;;
+Other) f='"r/b.go"' ;;
+Solo) f='"r/c.go"' ;;
+*) echo "unknown symbol" >&2; exit 2 ;;
+esac
+echo "{\"symbol\":\"$last\",\"depth\":2,\"affected\":[{\"name\":\"$last\",\"kind\":\"function\",\"filePath\":$f}]}"
+`
+	if err := os.WriteFile(filepath.Join(bin, "spannercg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	mbDir := filepath.Join(dir, "mb")
+	brief := filepath.Join(dir, "brief.md")
+	if err := os.WriteFile(brief, []byte("# Task\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]string{{"t1", "Shared"}, {"t2", "Solo"}, {"t3", "Other"}} {
+		out, code := runNode(t, "post", "--mailbox", mbDir, "--task-id", c[0], "--repo", "r", "--brief-file", brief, "--seeds", c[1], "--graph", dir)
+		if code != 0 {
+			t.Fatalf("post %s: %d %s", c[0], code, out)
+		}
+	}
+	out, code := runNode(t, "claim", "--mailbox", mbDir, "--task-id", "t1")
+	if code != 0 || !strings.Contains(out, "Pre-flight blast radius") || !strings.Contains(out, "r/b.go") {
+		t.Fatalf("brief must carry the radius: %d %s", code, out)
+	}
+	// t1 is leased now, so it is excluded; t2 (c.go) and t3 (b.go) are disjoint parallel lanes.
+	out, code = runNode(t, "plan", "--mailbox", mbDir)
+	if code != 0 {
+		t.Fatalf("plan: %d %s", code, out)
+	}
+	var lanes []struct {
+		Tasks []string `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(out), &lanes); err != nil {
+		t.Fatalf("plan output: %s", out)
+	}
+	got := make([]string, 0, len(lanes))
+	for _, l := range lanes {
+		got = append(got, strings.Join(l.Tasks, "+"))
+	}
+	if strings.Join(got, " ") != "t2 t3" {
+		t.Fatalf("disjoint lanes: %v", got)
+	}
+	// Posting a degraded task (t4 graph error, t5 no seeds) fails closed into 1 serial lane.
+	if out, code := runNode(t, "post", "--mailbox", mbDir, "--task-id", "t4", "--repo", "r", "--brief-file", brief, "--seeds", "Missing", "--graph", dir); code != 0 {
+		t.Fatalf("post t4: %d %s", code, out)
+	}
+	if _, code := runNode(t, "post", "--mailbox", mbDir, "--task-id", "t5", "--repo", "r", "--brief-file", brief); code != 0 {
+		t.Fatal("post without seeds must succeed")
+	}
+	out, code = runNode(t, "plan", "--mailbox", mbDir)
+	if code != 0 || json.Unmarshal([]byte(out), &lanes) != nil || len(lanes) != 1 || strings.Join(lanes[0].Tasks, "+") != "t2+t3+t4+t5" {
+		t.Fatalf("degraded batch must fail closed into 1 serial lane: %s", out)
+	}
+	if _, code := runNode(t, "post", "--mailbox", mbDir, "--task-id", "t6", "--repo", "r", "--brief-file", brief, "--seeds", "-rf"); code != 1 {
+		t.Fatal("flag-like seed must be rejected")
+	}
+}
+
+func TestNodePostLargeRadiusAnd60KiBBriefRemainsClaimable(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var items strings.Builder
+	for i := range 500 {
+		if i > 0 {
+			items.WriteByte(',')
+		}
+		fmt.Fprintf(&items, `{"name":"f%d","kind":"function","filePath":"cine-tools/internal/pkg%03d/file_%03d.go","startLine":1}`, i, i%20, i)
+	}
+	jsonPath := filepath.Join(dir, "big.json")
+	if err := os.WriteFile(jsonPath, []byte(`{"symbol":"Big","depth":2,"affected":[`+items.String()+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ncat " + jsonPath + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "spannercg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	mbDir := filepath.Join(dir, "mb")
+	brief := filepath.Join(dir, "brief.md")
+	if err := os.WriteFile(brief, []byte("# Big\n\n"+strings.Repeat("line of text\n", 4800)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runNode(t, "post", "--mailbox", mbDir, "--task-id", "big-1", "--repo", "cine-tools", "--brief-file", brief, "--seeds", "Big", "--graph", dir); code != 0 {
+		t.Fatalf("post big-1 failed: %d %s", code, out)
+	}
+	if out, code := runNode(t, "plan", "--mailbox", mbDir); code != 0 || !strings.Contains(out, "big-1") {
+		t.Fatalf("plan big-1 failed: %d %s", code, out)
+	}
+	if out, code := runNode(t, "claim", "--mailbox", mbDir, "--task-id", "big-1"); code != 0 {
+		t.Fatalf("claim big-1 failed: %d %s", code, out)
+	}
+}
+
+func TestAppendRadiusRespectsLimit(t *testing.T) {
+	var files []string
+	for i := range 500 {
+		files = append(files, fmt.Sprintf("repo/pkg%03d/file.go", i))
+	}
+	rep := preflight.Report{Size: "L", Files: files, Repos: []string{"repo"}}
+	out := appendRadius(strings.Repeat("b", 1000), rep, 4000)
+	if len(out) > 4000 || !strings.Contains(out, "more") {
+		t.Fatalf("radius not bounded: %d bytes", len(out))
+	}
+	if appendRadius(strings.Repeat("b", 4000), rep, 4000) != strings.Repeat("b", 4000) {
+		t.Fatal("full brief must be left untouched")
+	}
+	// When head fits but file lines don't, head summary is still preserved.
+	tight := appendRadius(strings.Repeat("b", 3860), rep, 4000)
+	if len(tight) > 4000 || !strings.Contains(tight, "Size L; 500 files") {
+		t.Fatalf("near-limit brief should preserve blast-radius header: len=%d out=%q", len(tight), tight[3850:])
 	}
 }

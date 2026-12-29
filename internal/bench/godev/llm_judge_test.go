@@ -372,3 +372,77 @@ func TestRunWorkBatchBoundedFixPassOnFailFirstDefect(t *testing.T) {
 		t.Fatalf("FixPasses=%d rolloutCalls=%d judgeCalls=%d, want 1, 2, 2", results[0].FixPasses, rolloutCalls, len(judgeCh.Calls()))
 	}
 }
+func TestJudgeMissionMentionsImpactContext(t *testing.T) {
+	m := buildLLMJudgeMission("t1", "d", false, 3)
+	if !strings.Contains(m, "context/impact.md") {
+		t.Fatal("judge mission must reference context/impact.md")
+	}
+}
+
+type inspectCtxJudgeChannel struct {
+	response   string
+	sawImpact  bool
+	impactText string
+}
+
+func (m *inspectCtxJudgeChannel) Call(_ context.Context, req proposer.CallRequest) (proposer.Reply, error) {
+	raw, err := os.ReadFile(filepath.Join(req.ContextDir, "impact.md"))
+	if err == nil {
+		m.sawImpact = true
+		m.impactText = string(raw)
+	}
+	return proposer.Reply{Label: req.Label, Text: m.response, OK: true, WallS: 0.05}, nil
+}
+
+func (m *inspectCtxJudgeChannel) Calls() []proposer.Reply { return nil }
+
+func TestJudgePatchWithLLMStagesImpactFileWhenPresent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bundlePath, patchBytes := makeMathBundleForJudgeTest(t)
+	passJSON, _ := json.Marshal(map[string]any{
+		"verdict": "pass",
+		"axes": map[string]any{
+			"spec_completeness":     map[string]any{"status": "pass", "summary": "ok"},
+			"concurrency_shutdown":  map[string]any{"status": "pass", "summary": "ok"},
+			"security_input_bounds": map[string]any{"status": "pass", "summary": "ok"},
+			"test_edge_coverage":    map[string]any{"status": "pass", "summary": "ok"},
+		},
+		"findings": []any{},
+	})
+
+	chWith := &inspectCtxJudgeChannel{response: string(passJSON)}
+	if _, err := JudgePatchWithLLM(ctx, ResolvedTask{
+		TaskSpec:  TaskSpec{ID: "calc-1", Domain: "math"},
+		AbsBundle: bundlePath,
+	}, patchBytes, nil, LLMJudgeOptions{
+		Channel:    chWith,
+		GoProxyOff: true,
+		Impact: func(ictx context.Context, _ []byte) string {
+			if _, ok := ictx.Deadline(); !ok {
+				t.Error("expected bounded deadline on Impact context")
+			}
+			return "# Dependents\n- `Clamp` ← Caller (calc_user.go:10)"
+		},
+	}); err != nil {
+		t.Fatalf("JudgePatchWithLLM with impact: %v", err)
+	}
+	if !chWith.sawImpact || !strings.Contains(chWith.impactText, "Caller (calc_user.go:10)") {
+		t.Fatalf("expected staged impact.md, saw=%v text=%q", chWith.sawImpact, chWith.impactText)
+	}
+
+	chEmpty := &inspectCtxJudgeChannel{response: string(passJSON)}
+	if _, err := JudgePatchWithLLM(ctx, ResolvedTask{
+		TaskSpec:  TaskSpec{ID: "calc-2", Domain: "math"},
+		AbsBundle: bundlePath,
+	}, patchBytes, nil, LLMJudgeOptions{
+		Channel:    chEmpty,
+		GoProxyOff: true,
+		Impact:     func(context.Context, []byte) string { return "   " },
+	}); err != nil {
+		t.Fatalf("JudgePatchWithLLM empty impact: %v", err)
+	}
+	if chEmpty.sawImpact {
+		t.Fatal("impact.md must not be staged when Impact returns empty text")
+	}
+}

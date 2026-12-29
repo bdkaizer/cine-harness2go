@@ -8,7 +8,7 @@
 
 ## 1. Current Architecture & Package Layout
 
-`cine-harness2go` comprises **37 non-generated Go packages** (plus build-tagged Dafny differential oracles under `internal/oracle/`):
+`cine-harness2go` comprises **38 non-generated Go packages** (plus build-tagged Dafny differential oracles under `internal/oracle/`):
 
 | Layer | Packages | Responsibility |
 |---|---|---|
@@ -20,6 +20,7 @@
 | **Substrate & Tooling** | `internal/substrate`, `internal/substrate/agy`, `internal/fence`, `internal/quota` | Antigravity CLI (`agy`) integration, pure-Go `PreToolUse` tool fence (`charness2go _fence`), SpannerCG MCP proxy with response guard, transcript auditing, and 5h/weekly quota polling |
 | **Project Assets MCP** | `internal/{ledgerdoc,mcpcine}` | Repo-confined `PLAN.md` / `docs/REVIEW_BACKLOG.md` parsing and atomic locked rewrites, and the `cine-mcp` stdio server (`plan.read`, `backlog.list`, orchestrator-only `backlog.defer`/`backlog.resolve`, summarised `ci.run`, `domain.vocab`) |
 | **Agent Comms & Trajectories** | `internal/{atif,broker,mailbox}` | ATIF v2.0 (Draft, pinned in `spec/atif/`) events journal + linear consolidation; star-topology channel broker with static taint-safe route table, back-pressure, and SQLite/ATIF message logs; file mailbox with exclusive leases, agent-driven batched heartbeats, and the `charness2go node` runner |
+| **Dispatch Pre-flight** | `internal/preflight` | SpannerCG `impact --json` blast radius per task (files, repos, size, ambiguity), overlap-aware dispatch lanes, patch symbol extraction, and caller context for the LLM judge (`context/impact.md`) |
 | **Infrastructure & UI** | `internal/{config,detrand,fsx,procx,syncx,web}`, `internal/conformance` | `charness.json` config loader, deterministic RNG, atomic FS/process helpers, stdlib concurrency helpers, local web UI, and Quint ITF conformance tests |
 
 ### Editable Harnesses & Formal Specifications
@@ -86,5 +87,6 @@
    - **Phase 1 (`feat/cine-mcp`):** `cine-mcp` stdio server (`charness2go _mcp-cine`, `charness2go config mcp-snippet`) with role-gated ledger tools (`backlog.defer`/`backlog.resolve` orchestrator-only), failure-only `ci.run` summaries, `plan.read`, and `domain.vocab`. Never injected into benchmark rollouts (replay leak risk).
    - **Phase 1 landed** as PR #27.
    - **Phase 2 (`feat/agent-broker`):** ATIF v2.0 adopted as the internal trajectory model (`internal/atif`: events journal, crash-tolerant reader, linear consolidation verified against the RFC example); `internal/broker` star-topology router (taint-safe routes, log-before-deliver, back-pressure) with SQLite `broker_messages` (schema v4) and ATIF `message_send` logs plus idempotent journal ingest; `internal/mailbox` + `charness2go node post|claim|beat|finish|status|ingest|messages` (exclusive leases, batched heartbeats, exit code 3 on lost lease); Quint `broker.qnt` invariants + CI simulation. Follow-ups: route `gemvm pack/ingest` through the mailbox, and ATIF branch/compaction support if needed.
-   - **Phase 3:** SpannerCG pre-flight (blast radius, file-disjoint dispatch, judge neighbourhood context).
+   - **Phase 2 landed** as PR #28.
+   - **Phase 3 (`feat/spannercg-preflight`):** `internal/preflight` + `charness2go node post --seeds` (bounded blast-radius report stored on `mailbox.Task.Preflight` and appended to the brief; legacy task JSON without `preflight` decodes cleanly, while tasks carrying `preflight` require a Phase 3+ binary due to strict `DisallowUnknownFields`), `node plan` (overlap-aware lanes; degraded or truncated-radius batches fail closed into one serial lane), and bounded 30s judge caller context via `LLMJudgeOptions.Impact` on live GemVM dispatches (never replay benchmarks).
    - **Phase 4:** `mainline` pilot restricted to `cine-tools`; lessons promoted only after human merge.
