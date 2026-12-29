@@ -29,8 +29,9 @@ var CanonicalRepos = []string{
 // concurrent use; backlog writes are serialised per file by
 // [Registry.UpdateBacklog].
 type Registry struct {
-	root  string
-	repos []string
+	root      string
+	repos     []string
+	overrides map[string]string
 }
 
 // NewRegistry returns a registry rooted at root (made absolute) accepting the
@@ -64,15 +65,41 @@ func (r *Registry) Root() string { return r.root }
 // Repos returns the sorted accepted repository names.
 func (r *Registry) Repos() []string { return slices.Clone(r.repos) }
 
+// WithOverride returns a copy of r where repo resolves to dir instead of
+// filepath.Join(r.root, repo). This lets an isolated worker rollout serve
+// plan/backlog/ci.run against its own unpacked checkout while still serving
+// sibling repos (such as cine-domain) from r.root.
+func (r *Registry) WithOverride(repo, dir string) (*Registry, error) {
+	if !slices.Contains(r.repos, repo) {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownRepo, repo)
+	}
+	if strings.TrimSpace(dir) == "" {
+		return nil, fmt.Errorf("%w: empty override dir for %s", ErrUnsafeLedger, repo)
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("ledgerdoc: resolve override %s: %w", dir, err)
+	}
+	ov := make(map[string]string, len(r.overrides)+1)
+	for k, v := range r.overrides {
+		ov[k] = v
+	}
+	ov[repo] = abs
+	return &Registry{root: r.root, repos: slices.Clone(r.repos), overrides: ov}, nil
+}
+
 // RepoDir returns the absolute directory of repo, or [ErrUnknownRepo].
 func (r *Registry) RepoDir(repo string) (string, error) {
 	if !slices.Contains(r.repos, repo) {
 		return "", fmt.Errorf("%w: %q", ErrUnknownRepo, repo)
 	}
 	dir := filepath.Join(r.root, repo)
+	if ov, ok := r.overrides[repo]; ok && ov != "" {
+		dir = ov
+	}
 	st, err := os.Stat(dir)
 	if err != nil || !st.IsDir() {
-		return "", fmt.Errorf("%w: %q not checked out under %s", ErrUnknownRepo, repo, r.root)
+		return "", fmt.Errorf("%w: %q not checked out under %s", ErrUnknownRepo, repo, dir)
 	}
 	return dir, nil
 }

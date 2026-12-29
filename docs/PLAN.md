@@ -1,6 +1,6 @@
 # cine-harness2go — Architecture, Status & Roadmap (`PLAN.md`)
 
-**Baseline:** `main` @ `8523792` (PR #25, 2026-12-28)  
+**Baseline:** `main` @ `f2e3f3d` (PR #29, 2026-12-29)  
 **Module:** `github.com/bdkaizer/cine-harness2go` (`go 1.27`)  
 **Origin:** Pure-Go port and domain-specialized extension of Google's [Harness²](https://harness2.github.io) ([arXiv:2610.14224](https://arxiv.org/pdf/2610.14224), Apache 2.0).
 
@@ -8,11 +8,11 @@
 
 ## 1. Current Architecture & Package Layout
 
-`cine-harness2go` comprises **38 non-generated Go packages** (plus build-tagged Dafny differential oracles under `internal/oracle/`):
+`cine-harness2go` comprises **39 non-generated Go packages** (plus build-tagged Dafny differential oracles under `internal/oracle/`):
 
 | Layer | Packages | Responsibility |
 |---|---|---|
-| **CLI Entrypoint** | `cmd/charness2go` | 16 user-facing commands (`pack`, `run`/`run-sweep`, `judge`, `report`, `work`, `check`, `config`, `eval`, `promote`, `pipeline`, `integrate`, `pack-workspace`, `db`, `gemvm`, `node`, `web`) plus 3 internal helpers (`_fence`, `_mcp-spannercg`, `_mcp-cine`) |
+| **CLI Entrypoint** | `cmd/charness2go` | 17 user-facing commands (`pack`, `run`/`run-sweep`, `judge`, `report`, `work`, `check`, `config`, `eval`, `promote`, `pipeline`, `integrate`, `pack-workspace`, `db`, `gemvm`, `node`, `mainline`, `web`) plus 3 internal helpers (`_fence`, `_mcp-spannercg`, `_mcp-cine`) |
 | **Core Engine** | `internal/core/{recursion,schedule,selection,proposer,prompts,evidence,ledger,library,runmark,spec,tree}` | Two-level Harness² recursion (`Propose–Probe–Compose` + causal domain library), deterministic ledger, tamper-evident runmarks, answer-free evidence/verdict tripwires, and editable surface validation |
 | **Judging, Eval & Promotion** | `internal/core/{judge,eval,promote,report}` | Layered judging (`go test -race`, `go vet`, `golangci-lint`, `scripts/ci.sh`, AST static audit, opt-in fail-first LLM judge), batch comparison, lesson promotion, and component/lesson utility tracking |
 | **Persistence & Migration** | `internal/core/{store,migrate}` | Pure-Go SQLite (`modernc.org/sqlite`) source-of-truth database (`charness.db`), schema migrations, rolling backups, and lesson/utility queries |
@@ -21,6 +21,7 @@
 | **Project Assets MCP** | `internal/{ledgerdoc,mcpcine}` | Repo-confined `PLAN.md` / `docs/REVIEW_BACKLOG.md` parsing and atomic locked rewrites, and the `cine-mcp` stdio server (`plan.read`, `backlog.list`, orchestrator-only `backlog.defer`/`backlog.resolve`, summarised `ci.run`, `domain.vocab`) |
 | **Agent Comms & Trajectories** | `internal/{atif,broker,mailbox}` | ATIF v2.0 (Draft, pinned in `spec/atif/`) events journal + linear consolidation; star-topology channel broker with static taint-safe route table, back-pressure, and SQLite/ATIF message logs; file mailbox with exclusive leases, agent-driven batched heartbeats, and the `charness2go node` runner |
 | **Dispatch Pre-flight** | `internal/preflight` | SpannerCG `impact --json` blast radius per task (files, repos, size, ambiguity), overlap-aware dispatch lanes, patch symbol extraction, and caller context for the LLM judge (`context/impact.md`) |
+| **Mainline Orchestration** | `internal/mainline` | Mainline pilot (`cine-tools`-fenced): ledger/issues task discovery, SpannerCG pre-flight lane dispatch via `broker`, worker-role `_mcp-cine` workspace override, 3-layer CI/AST/LLM-judge gate, `gem-export` patch emission (no auto-merge), and `Reconcile` (`git patch-id` human-merge-gated lesson promotion) |
 | **Infrastructure & UI** | `internal/{config,detrand,fsx,procx,syncx,web}`, `internal/conformance` | `charness.json` config loader, deterministic RNG, atomic FS/process helpers, stdlib concurrency helpers, local web UI, and Quint ITF conformance tests |
 
 ### Editable Harnesses & Formal Specifications
@@ -36,7 +37,7 @@
 
 ---
 
-## 2. Delivered Milestones (PR #1 – PR #25)
+## 2. Delivered Milestones (PR #1 – PR #29)
 
 | PR | Commit | Delivered Capability |
 |---|---|---|
@@ -65,6 +66,10 @@
 | #23 | `72a108c` | Resolved all 35/35 S1 review backlog hardening findings and synced docs |
 | #24 | `43195a1` | Enforced `REQUIRE_LINT=1` and GemVM `golangci-lint` auto-bootstrap in CI |
 | #25 | `8523792` | Lifted hermetic CLI/eval/web coverage to 68.7% (`cmd/charness2go` 58.0%, `eval` 84.8%, `web` 63.2%) and synced `PLAN.md` milestones |
+| #26 | `1cc4d8a` | Post-hardening S3 14-track review sweep (`S3-1` Dafny CI temp isolation, `S3-2` web `GET`/`HEAD` loopback Host guard) |
+| #27 | `6bba44e` | Phase 1 mainline extension: `cine-mcp` project-assets server (`_mcp-cine`, `ledgerdoc`, `mcpcine`) |
+| #28 | `8b6eee6` | Phase 2 mainline extension: ATIF v2.0 trajectories, taint-safe `broker`, SQLite `broker_messages` (v4), `mailbox` + `node` runner, and Quint `broker.qnt` |
+| #29 | `f2e3f3d` | Phase 3 mainline extension: SpannerCG `preflight` blast-radius sizing, overlap-aware lanes, and 30s judge caller context |
 
 *(Note: `charness.json` currently configures 11 suites: `cine-replay` through `cine-replay-v6`, `cine-fx`, `cine-fx-v2`, and `cine-greenfield-v3`–`v5`.)*
 
@@ -89,4 +94,6 @@
    - **Phase 2 (`feat/agent-broker`):** ATIF v2.0 adopted as the internal trajectory model (`internal/atif`: events journal, crash-tolerant reader, linear consolidation verified against the RFC example); `internal/broker` star-topology router (taint-safe routes, log-before-deliver, back-pressure) with SQLite `broker_messages` (schema v4) and ATIF `message_send` logs plus idempotent journal ingest; `internal/mailbox` + `charness2go node post|claim|beat|finish|status|ingest|messages` (exclusive leases, batched heartbeats, exit code 3 on lost lease); Quint `broker.qnt` invariants + CI simulation. Follow-ups: route `gemvm pack/ingest` through the mailbox, and ATIF branch/compaction support if needed.
    - **Phase 2 landed** as PR #28.
    - **Phase 3 (`feat/spannercg-preflight`):** `internal/preflight` + `charness2go node post --seeds` (bounded blast-radius report stored on `mailbox.Task.Preflight` and appended to the brief; legacy task JSON without `preflight` decodes cleanly, while tasks carrying `preflight` require a Phase 3+ binary due to strict `DisallowUnknownFields`), `node plan` (overlap-aware lanes; degraded or truncated-radius batches fail closed into one serial lane), and bounded 30s judge caller context via `LLMJudgeOptions.Impact` on live GemVM dispatches (never replay benchmarks).
-   - **Phase 4:** `mainline` pilot restricted to `cine-tools`; lessons promoted only after human merge.
+   - **Phase 3 landed** as PR #29.
+   - **Phase 4 (`feat/mainline-mode`):** `internal/mainline` + `charness2go mainline <candidates|run|reconcile>` (strictly fenced to `--repo cine-tools`), worker-scoped `_mcp-cine --role worker --repo-override cine-tools=<wsDir>`, star-topology `broker` + ATIF/SQLite logging, 3-layer CI/AST/fail-first LLM judge gate, normalized `gem-export` patch emission (no auto-merge), and `Reconcile` (`git patch-id --stable` + squash-PR subject verification on `main` before promoting any lesson or resolving backlog items). Validated end-to-end on the 2-task `cine-tools` pilot (`workloads/mainline-pilot/cine-tools-pilot.json`, lifting `cine-tools/internal/applier` 55.9% → 66.3% and `cmd/gem-export` 70.2% → 71.7%; recorded in `docs/REVIEW_LEDGER.md` §S4).
+   - **Next Steps:** Review `cine-tools` pilot results before expanding `mainline.AllowedRepos` to additional `cine`-family repositories; evaluate `lean-smt` only if arithmetic proof obligations in `spec/lean/` expand.

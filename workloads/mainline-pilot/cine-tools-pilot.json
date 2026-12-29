@@ -1,0 +1,18 @@
+[
+  {
+    "id": "ct-pilot-applier-rollback-tests",
+    "title": "test(applier): cover rollbackBranch, restorePreviousRef, and cloneURL edge cases",
+    "branch": "test/ct-pilot-applier-rollback",
+    "prompt": "Add hermetic unit tests in `internal/applier/applier_test.go` covering `rollbackBranch` (detached HEAD restore, branch deletion on newly created branch), `restorePreviousRef`, and `cloneURL` (`https` vs `ssh` and custom `CloneURLFunc`). Do NOT edit `docs/` or `AGENTS.md`. Keep pure-stdlib purity and ensure `BASH_ENV= GOWORK=off bash scripts/ci.sh` passes.",
+    "seeds": ["rollbackBranch", "restorePreviousRef", "cloneURL"],
+    "timeout_sec": 300
+  },
+  {
+    "id": "ct-pilot-gemexport-clean-tests",
+    "title": "test(gem-export): cover restoreCleanTree and pruneEmptyParents untracked subdir cleanup",
+    "branch": "test/ct-pilot-gemexport-clean",
+    "prompt": "Add hermetic unit tests in `cmd/gem-export/main_test.go` covering `restoreCleanTree` and `pruneEmptyParents` when `--clean` removes nested untracked files/directories and rejects unexpected positional arguments. Do NOT edit `docs/` or `AGENTS.md`. Keep pure-stdlib purity and ensure `BASH_ENV= GOWORK=off bash scripts/ci.sh` passes.",
+    "seeds": ["restoreCleanTree", "pruneEmptyParents"],
+    "timeout_sec": 300
+  }
+]

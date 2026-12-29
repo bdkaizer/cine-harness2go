@@ -68,6 +68,7 @@ type Options struct {
 	KeepSessions      bool
 	SpannerCG         SpannerCGOptions
 	Gopls             GoplsOptions
+	CineMCP           CineMCPOptions
 	Launcher          substrate.Launcher
 	Sem               *syncx.Weighted
 	OnSession         func(ctx context.Context) error
@@ -571,7 +572,7 @@ func (s *Substrate) runRolloutAttempt(
 	if err := InstallGlobalToolFence(isolatedHome, fenceOpts); err != nil {
 		return RolloutResult{RunDir: rs.RunDir, Error: err.Error()}
 	}
-	if err := InstallRolloutMCPs(isolatedHome, s.opts.SpannerCG, s.opts.Gopls, goCache, goModCache, goPath, rs.GoProxyOff); err != nil {
+	if err := InstallRolloutMCPsWithCine(isolatedHome, wsDir, s.opts.SpannerCG, s.opts.Gopls, s.opts.CineMCP, goCache, goModCache, goPath, rs.GoProxyOff); err != nil {
 		return RolloutResult{RunDir: rs.RunDir, Error: err.Error()}
 	}
 

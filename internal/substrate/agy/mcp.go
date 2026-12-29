@@ -103,6 +103,17 @@ type GoplsOptions struct {
 	Bin     string // optional path to gopls binary; auto-detected from PATH or ~/go/bin/gopls
 }
 
+// CineMCPOptions configures optional worker-scoped `charness2go _mcp-cine`
+// injection for mainline development rollouts (never enabled on replay
+// benchmarks). Role is always pinned to `worker` (read-only ledgers), and
+// OverrideRepo binds that repo name to the worker's isolated workspace checkout.
+type CineMCPOptions struct {
+	Enabled      bool
+	ReposRoot    string
+	OverrideRepo string
+	ProxyBin     string // optional path to charness2go binary (defaults to os.Executable())
+}
+
 // ResolveGoplsBin locates the local `gopls` binary (PATH, ~/go/bin/gopls,
 // ~/.local/bin/gopls, or GOPATH/bin/gopls).
 func ResolveGoplsBin(explicit string) (string, error) {
@@ -152,7 +163,21 @@ func InstallSpannerCGMCP(isolatedHome string, cfg SpannerCGOptions) error {
 // registering any enabled rollout MCP servers (`spannercg` and/or local
 // workspace-scoped `gopls mcp`). When neither is enabled, this is a no-op.
 func InstallRolloutMCPs(isolatedHome string, spanner SpannerCGOptions, goplsCfg GoplsOptions, goCache, goModCache, goPath string, goProxyOff bool) error {
-	if !spanner.Enabled && !goplsCfg.Enabled {
+	return InstallRolloutMCPsWithCine(isolatedHome, "", spanner, goplsCfg, CineMCPOptions{}, goCache, goModCache, goPath, goProxyOff)
+}
+
+// InstallRolloutMCPsWithCine writes `<isolatedHome>/.gemini/config/mcp_config.json`
+// registering any enabled rollout MCP servers (`spannercg`, `gopls`, and/or
+// mainline worker-role `cine`). When none is enabled, this is a no-op.
+func InstallRolloutMCPsWithCine(
+	isolatedHome, wsDir string,
+	spanner SpannerCGOptions,
+	goplsCfg GoplsOptions,
+	cineCfg CineMCPOptions,
+	goCache, goModCache, goPath string,
+	goProxyOff bool,
+) error {
+	if !spanner.Enabled && !goplsCfg.Enabled && !cineCfg.Enabled {
 		return nil
 	}
 	doc := agyMCPConfig{
@@ -175,6 +200,14 @@ func InstallRolloutMCPs(isolatedHome string, spanner SpannerCGOptions, goplsCfg 
 		doc.MCPServers["gopls"] = srv
 	}
 
+	if cineCfg.Enabled {
+		srv, err := buildCineMCPServer(wsDir, cineCfg, goCache, goModCache, goPath, goProxyOff)
+		if err != nil {
+			return err
+		}
+		doc.MCPServers["cine"] = srv
+	}
+
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("agy: marshal mcp_config.json: %w", err)
@@ -184,6 +217,50 @@ func InstallRolloutMCPs(isolatedHome string, spanner SpannerCGOptions, goplsCfg 
 		return fmt.Errorf("agy: write %s: %w", dst, err)
 	}
 	return nil
+}
+
+func buildCineMCPServer(wsDir string, cfg CineMCPOptions, goCache, goModCache, goPath string, goProxyOff bool) (agyMCPServer, error) {
+	bin := strings.TrimSpace(cfg.ProxyBin)
+	if bin == "" {
+		exe, err := os.Executable()
+		if err != nil || exe == "" {
+			return agyMCPServer{}, fmt.Errorf("agy: resolve charness2go executable for cine-mcp: %w", err)
+		}
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+			exe = resolved
+		}
+		bin = exe
+	}
+	reposRoot := strings.TrimSpace(cfg.ReposRoot)
+	if reposRoot == "" {
+		reposRoot = "~/cine"
+	}
+	args := []string{"_mcp-cine", "--role", "worker", "--repos-root", reposRoot}
+	if repo := strings.TrimSpace(cfg.OverrideRepo); repo != "" && strings.TrimSpace(wsDir) != "" {
+		args = append(args, "--repo-override", repo+"="+wsDir)
+	}
+	envMap := map[string]string{"GOWORK": "off"}
+	if goCache != "" {
+		envMap["GOCACHE"] = goCache
+	}
+	if goModCache != "" {
+		envMap["GOMODCACHE"] = goModCache
+	}
+	if goPath != "" {
+		envMap["GOPATH"] = goPath
+	}
+	if goProxyOff {
+		envMap["GOPROXY"] = "off"
+	}
+	if hostPath := os.Getenv("PATH"); hostPath != "" {
+		envMap["PATH"] = hostPath
+	}
+	return agyMCPServer{
+		Command:  bin,
+		Args:     args,
+		Disabled: false,
+		Env:      envMap,
+	}, nil
 }
 
 func buildGoplsServer(cfg GoplsOptions, goCache, goModCache, goPath string, goProxyOff bool) (agyMCPServer, error) {
