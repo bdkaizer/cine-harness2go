@@ -38,6 +38,15 @@ func TestRunSuccessAndNonZeroExit(t *testing.T) {
 	if failRes.ExitCode != 7 {
 		t.Fatalf("exit code = %d, want 7", failRes.ExitCode)
 	}
+
+	_, overErr := procx.Run(context.Background(), procx.Spec{
+		Bin:            "sh",
+		Args:           []string{"-c", "printf '0123456789abcdef'"},
+		MaxStdoutBytes: 8,
+	})
+	if !errors.Is(overErr, procx.ErrOutputOverflow) {
+		t.Fatalf("expected ErrOutputOverflow, got %v", overErr)
+	}
 }
 
 func TestRunTimeoutKillsGrandchildProcessGroup(t *testing.T) {

@@ -18,11 +18,14 @@ import (
 
 	"github.com/bdkaizer/cine-harness2go/internal/atif"
 	"github.com/bdkaizer/cine-harness2go/internal/broker"
+	"github.com/bdkaizer/cine-harness2go/internal/config"
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 	"github.com/bdkaizer/cine-harness2go/internal/mailbox"
+	"github.com/bdkaizer/cine-harness2go/internal/preflight"
+	"github.com/bdkaizer/cine-harness2go/internal/substrate/agy"
 )
 
-const nodeUsage = "Usage: charness2go node <post|claim|beat|finish|status|ingest|messages> [flags]"
+const nodeUsage = "Usage: charness2go node <post|plan|claim|beat|finish|status|ingest|messages> [flags]"
 
 // runNodeCmd implements the remote work-session runner (`node`) and its
 // coordinator helpers. Nodes call claim → beat (repeatedly, between work
@@ -45,17 +48,32 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		title := fs.String("title", "", "Task title")
 		briefFile := fs.String("brief-file", "", "Markdown brief file")
 		leaseSec := fs.Int("lease-sec", 0, "Heartbeat lease window in seconds (default 1800)")
+		seeds := fs.String("seeds", "", "Comma-separated seed symbols (Func or Type.Method) for code-graph pre-flight")
+		graphPath := fs.String("graph", defaultGraphPath, "SQLite SpannerCG project path for pre-flight")
+		depth := fs.Int("depth", preflight.DefaultDepth, "Pre-flight impact depth (1-4)")
 		run = func(mb *mailbox.Mailbox) (any, error) {
 			brief, err := readCappedFile(*briefFile, mailbox.MaxBriefBytes)
 			if err != nil {
 				return nil, err
 			}
 			t := mailbox.Task{TaskID: *id, Repo: *repo, Branch: *branch, Title: *title, Brief: string(brief), LeaseSeconds: *leaseSec}
+			if strings.TrimSpace(*seeds) != "" {
+				bin, _ := agy.ResolveSpannerCGBin("")
+				g := preflight.CLIGraph{Bin: bin, ProjectPath: config.ResolveHomeOrConfigPath("", *graphPath)}
+				rep, err := preflight.Analyze(ctx, g, preflight.Task{ID: t.TaskID, Repo: t.Repo, Seeds: splitList(*seeds)}, *depth)
+				if err != nil {
+					return nil, err
+				}
+				t.Preflight = &rep
+				t.Brief = appendRadius(t.Brief, rep, mailbox.MaxBriefBytes)
+			}
 			if err := mb.Post(t); err != nil {
 				return nil, err
 			}
-			return map[string]string{"posted": t.TaskID}, nil
+			return map[string]any{"posted": t.TaskID, "preflight": t.Preflight}, nil
 		}
+	case "plan":
+		run = func(mb *mailbox.Mailbox) (any, error) { return planMailbox(mb) }
 	case "claim":
 		id := fs.String("task-id", "", "Task to claim (default: first claimable)")
 		agentName := fs.String("agent", "gemini-vm", "Agent name recorded in the journal")
@@ -255,4 +273,87 @@ func ingestMailbox(ctx context.Context, mb *mailbox.Mailbox, cfgPath, dbFlag str
 		out = append(out, res)
 	}
 	return out, nil
+}
+
+const defaultGraphPath = "~/.local/share/cine-graph-all"
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// appendRadius adds a compact blast-radius section to a task brief, keeping
+// the result within limit bytes by listing fewer files.
+func appendRadius(brief string, rep preflight.Report, limit int) string {
+	var b strings.Builder
+	b.WriteString("\n\n## Pre-flight blast radius (code graph)\n\n")
+	totalFiles := len(rep.Files) + rep.TruncatedFiles
+	if rep.Degraded {
+		fmt.Fprintf(&b, "Code graph unavailable (%s); scope the change conservatively.\n", rep.Warning)
+	} else {
+		fmt.Fprintf(&b, "Size %s; %d files across %s.", rep.Size, totalFiles, strings.Join(rep.Repos, ", "))
+		if rep.CrossRepo {
+			b.WriteString(" **Cross-repo**: keep all repos consistent in one batch.")
+		}
+		if rep.Warning != "" {
+			fmt.Fprintf(&b, " Note: %s.", rep.Warning)
+		}
+		b.WriteString(" Review these dependents before editing:\n\n")
+	}
+	head := b.String()
+	if len(brief)+len(head) > limit {
+		return brief
+	}
+	room := limit - len(brief) - len(head) - 32
+	if room <= 0 {
+		return brief + head
+	}
+	var list strings.Builder
+	shown := 0
+	for _, f := range rep.Files {
+		line := "- `" + f + "`\n"
+		if list.Len()+len(line) > room {
+			break
+		}
+		list.WriteString(line)
+		shown++
+	}
+	if shown < totalFiles {
+		fmt.Fprintf(&list, "- … %d more\n", totalFiles-shown)
+	}
+	return brief + head + list.String()
+}
+
+// planMailbox groups open (unleased or lapsed) tasks into dispatch lanes;
+// tasks without a pre-flight report are treated as degraded (serialised).
+func planMailbox(mb *mailbox.Mailbox) ([]preflight.Lane, error) {
+	sts, err := mb.Statuses()
+	if err != nil {
+		return nil, err
+	}
+	var reports []preflight.Report
+	for _, st := range sts {
+		if st.State == "leased" {
+			continue
+		}
+		t, err := mb.Task(st.Task.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		if t.Preflight != nil {
+			reports = append(reports, *t.Preflight)
+		} else {
+			reports = append(reports, preflight.Report{TaskID: t.TaskID, Degraded: true, Warning: "no pre-flight report"})
+		}
+	}
+	lanes := preflight.Plan(reports)
+	if lanes == nil {
+		lanes = []preflight.Lane{}
+	}
+	return lanes, nil
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bdkaizer/cine-harness2go/internal/atif"
+	"github.com/bdkaizer/cine-harness2go/internal/preflight"
 )
 
 type clock struct {
@@ -371,5 +372,36 @@ func TestFinishRetryIsIdempotent(t *testing.T) {
 	_ = j.Close()
 	if status, err := s.Finish("", nil, ""); err != nil || status != "failed" {
 		t.Fatalf("retried finish: %s %v", status, err)
+	}
+}
+
+func TestLegacyTaskJSONAndOversizedPostRejected(t *testing.T) {
+	mb, _ := newMB(t)
+	// Legacy Phase 2 task JSON (no preflight field) must decode cleanly.
+	legacy := `{"task_id":"leg-1","repo":"cine-tools","brief":"hello","created_at":"2026-12-29T12:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(mb.Root(), "tasks", "leg-1.json"), []byte(legacy+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tk, err := mb.Task("leg-1")
+	if err != nil || tk.Preflight != nil || tk.Brief != "hello" {
+		t.Fatalf("legacy task decode failed: %+v %v", tk, err)
+	}
+
+	// Post must fail closed before writing if JSON encoding exceeds MaxTaskBytes.
+	var hugeFiles []string
+	for i := range 2000 {
+		hugeFiles = append(hugeFiles, strings.Repeat("a", 80)+string(rune('0'+i%10)))
+	}
+	err = mb.Post(Task{
+		TaskID:    "too-big",
+		Repo:      "cine-tools",
+		Brief:     strings.Repeat("x", MaxBriefBytes),
+		Preflight: &preflight.Report{TaskID: "too-big", Files: hugeFiles, Size: "L"},
+	})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("oversized encoded task must fail closed with ErrInvalid, got %v", err)
+	}
+	if _, err := mb.Task("too-big"); !errors.Is(err, ErrTaskMissing) {
+		t.Fatalf("rejected task must not exist on disk: %v", err)
 	}
 }

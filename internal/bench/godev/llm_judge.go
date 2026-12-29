@@ -101,6 +101,14 @@ type LLMJudgeOptions struct {
 	GoProxyOff          bool
 	MaxContextBytes     int
 	Gate                string
+	// Impact, when set, returns a compact Markdown list of dependents of the
+	// patch's changed symbols (see internal/preflight.JudgeContext); it is
+	// staged as context/impact.md under a bounded 30s timeout. Answer-free: it
+	// describes code structure only, never grades. Callers must only wire
+	// Impact against a live HEAD graph for mainline/GemVM work — never for
+	// historical replay benchmarks where HEAD may already contain the reference
+	// solution.
+	Impact func(ctx context.Context, patch []byte) string
 }
 
 type rawLLMJudgePayload struct {
@@ -208,6 +216,21 @@ func JudgePatchWithLLM(
 		clippedPatch = append(slices.Clone(clippedPatch[:maxCtxBytes/2]), []byte("\n... (patch truncated for judge context budget)\n")...)
 	}
 	_ = os.WriteFile(filepath.Join(ctxDir, "patch.diff"), clippedPatch, 0o644)
+	if opts.Impact != nil {
+		ictx, icancel := context.WithTimeout(ctx, 30*time.Second)
+		impact := strings.TrimSpace(opts.Impact(ictx, patchBytes))
+		icancel()
+		if impact != "" {
+			if len(impact) > 8<<10 {
+				cut := 8 << 10
+				for cut > 0 && impact[cut]&0xC0 == 0x80 {
+					cut--
+				}
+				impact = impact[:cut]
+			}
+			_ = os.WriteFile(filepath.Join(ctxDir, "impact.md"), []byte(impact+"\n"), 0o644)
+		}
+	}
 
 	if staticRep != nil {
 		if sb, mErr := json.MarshalIndent(staticRep, "", "  "); mErr == nil {
@@ -562,7 +585,8 @@ func buildLLMJudgeMission(taskID, domain string, failFirst bool, maxTests int) s
 	b.WriteString("- `context/task_prompt.md` (authoritative requirements)\n")
 	b.WriteString("- `context/patch.diff` (candidate diff)\n")
 	b.WriteString("- `context/changed/` (full post-patch file contents)\n")
-	b.WriteString("- `context/static_audit.json` (deterministic Layer 2 AST advisories, if present)\n\n")
+	b.WriteString("- `context/static_audit.json` (deterministic Layer 2 AST advisories, if present)\n")
+	b.WriteString("- `context/impact.md` (callers/dependents of changed symbols from the code graph, if present; verify each still honours the changed contract)\n\n")
 	b.WriteString("Evaluate STRICTLY along 4 axes (do NOT invent unrequested features or nitpick style):\n")
 	b.WriteString("1. `spec_completeness`: Every explicit requirement, exported API signature, error sentinel, state transition, and edge case in `task_prompt.md`.\n")
 	b.WriteString("2. `concurrency_shutdown`: Data races, lock ordering, channel close/leak hazards, shutdown joins, asymmetric debounce/recovery state machines, dual-source cache freshness.\n")

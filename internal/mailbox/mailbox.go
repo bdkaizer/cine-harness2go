@@ -36,12 +36,13 @@ import (
 	"time"
 
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
+	"github.com/bdkaizer/cine-harness2go/internal/preflight"
 )
 
 // Limits.
 const (
 	MaxBriefBytes   = 64 << 10
-	MaxTaskBytes    = MaxBriefBytes + 4<<10
+	MaxTaskBytes    = MaxBriefBytes + 64<<10
 	MaxLeaseBytes   = 4 << 10
 	MaxPatchBytes   = 10 << 20
 	DefaultLeaseTTL = 30 * time.Minute
@@ -73,6 +74,8 @@ type Task struct {
 	CreatedAt string `json:"created_at"`
 	// LeaseSeconds is the heartbeat window granted per claim/beat.
 	LeaseSeconds int `json:"lease_seconds,omitempty"`
+	// Preflight is the optional code-graph blast-radius report computed at post time.
+	Preflight *preflight.Report `json:"preflight,omitempty"`
 }
 
 // Lease records the session currently holding a task.
@@ -195,6 +198,9 @@ func (m *Mailbox) Post(t Task) error {
 	raw, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
 		return fmt.Errorf("mailbox: marshal task: %w", err)
+	}
+	if len(raw)+1 > MaxTaskBytes {
+		return fmt.Errorf("%w: encoded task exceeds %d bytes", ErrInvalid, MaxTaskBytes)
 	}
 	f, err := os.OpenFile(m.taskPath(t.TaskID), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {

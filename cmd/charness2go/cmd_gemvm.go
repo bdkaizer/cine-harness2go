@@ -15,7 +15,9 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/config"
 	"github.com/bdkaizer/cine-harness2go/internal/core/proposer"
 	"github.com/bdkaizer/cine-harness2go/internal/core/spec"
+	"github.com/bdkaizer/cine-harness2go/internal/preflight"
 	"github.com/bdkaizer/cine-harness2go/internal/quota"
+	"github.com/bdkaizer/cine-harness2go/internal/substrate/agy"
 	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
@@ -634,7 +636,7 @@ func buildGemVMLLMJudgeOptions(
 	if err != nil {
 		return nil, err
 	}
-	return &godev.LLMJudgeOptions{
+	opts := &godev.LLMJudgeOptions{
 		Channel:             ch,
 		Model:               model,
 		FailFirst:           effFailFirst,
@@ -642,7 +644,25 @@ func buildGemVMLLMJudgeOptions(
 		TimeoutSec:          projCfg.Verify.LLMJudgeTimeoutSec,
 		GoProxyOff:          projCfg.Runtime.GoProxyOff,
 		Gate:                gate,
-	}, nil
+	}
+	if g := judgeImpactGraph(rt); g != nil {
+		opts.Impact = func(ctx context.Context, patch []byte) string { return preflight.JudgeContext(ctx, g, patch) }
+	}
+	return opts, nil
+}
+
+// judgeImpactGraph returns the local SQLite SpannerCG graph used to give the
+// LLM judge caller context, or nil when SpannerCG is disabled or not on the
+// sqlite backend.
+func judgeImpactGraph(rt config.Runtime) preflight.Graph {
+	if !rt.SpannerCGEnabled || rt.SpannerCGBackend != "sqlite" || strings.TrimSpace(rt.SpannerCGProjectPath) == "" {
+		return nil
+	}
+	bin := strings.TrimSpace(rt.SpannerCGBin)
+	if resolved, err := agy.ResolveSpannerCGBin(bin); err == nil && resolved != "" {
+		bin = resolved
+	}
+	return preflight.CLIGraph{Bin: bin, ProjectPath: rt.SpannerCGProjectPath}
 }
 
 func shouldAutoBackup(cfg config.ProjectConfig) bool {

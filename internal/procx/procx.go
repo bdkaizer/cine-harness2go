@@ -33,15 +33,19 @@ func (e *TimeoutError) Error() string {
 	return fmt.Sprintf("timeout after %ds", secs)
 }
 
+// ErrOutputOverflow is returned when a subprocess exceeds Spec.MaxStdoutBytes.
+var ErrOutputOverflow = errors.New("procx: stdout exceeded limit")
+
 // Spec describes one external subprocess invocation.
 type Spec struct {
-	Bin     string
-	Args    []string
-	Dir     string
-	Env     []string
-	Stdin   io.Reader
-	Timeout time.Duration
-	Grace   time.Duration
+	Bin            string
+	Args           []string
+	Dir            string
+	Env            []string
+	Stdin          io.Reader
+	Timeout        time.Duration
+	Grace          time.Duration
+	MaxStdoutBytes int // optional cap on captured stdout; >0 fails with ErrOutputOverflow when exceeded
 }
 
 // Result captures the exit status, streams, and elapsed wall duration of a finished command.
@@ -147,7 +151,12 @@ func RunWithRegistry(ctx context.Context, reg *Registry, spec Spec) (Result, err
 	}
 
 	var stdoutBuf, stderrBuf bytes.Buffer
-	cmd.Stdout = &stdoutBuf
+	stdoutCap := &cappedBuffer{buf: &stdoutBuf, max: spec.MaxStdoutBytes}
+	if spec.MaxStdoutBytes > 0 {
+		cmd.Stdout = stdoutCap
+	} else {
+		cmd.Stdout = &stdoutBuf
+	}
 	cmd.Stderr = &stderrBuf
 
 	var killTimerMu sync.Mutex
@@ -198,6 +207,10 @@ func RunWithRegistry(ctx context.Context, reg *Registry, spec Spec) (Result, err
 		Duration: dur,
 	}
 
+	if stdoutCap.overflowed {
+		return res, fmt.Errorf("%w (%s > %d bytes)", ErrOutputOverflow, spec.Bin, spec.MaxStdoutBytes)
+	}
+
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		res.TimedOut = true
 		res.ExitCode = 124
@@ -218,4 +231,27 @@ func RunWithRegistry(ctx context.Context, reg *Registry, spec Spec) (Result, err
 		return res, fmt.Errorf("procx: wait %s: %w", spec.Bin, waitErr)
 	}
 	return res, nil
+}
+
+type cappedBuffer struct {
+	buf        *bytes.Buffer
+	max        int
+	overflowed bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if c.overflowed {
+		return origLen, nil
+	}
+	rem := c.max - c.buf.Len()
+	if len(p) > rem {
+		if rem > 0 {
+			_, _ = c.buf.Write(p[:rem])
+		}
+		c.overflowed = true
+		return origLen, nil
+	}
+	_, err := c.buf.Write(p)
+	return origLen, err
 }
