@@ -21,6 +21,7 @@ REFINEMENT_MODULES = (
     "recursion_seq.qnt",
     "runmark.qnt",
     "schedule.qnt",
+    "broker.qnt",
 )
 
 

@@ -243,7 +243,7 @@ func TestStoreV1ToV2MigrationBackupAndFindingsCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if stats.SchemaVersion != 3 || stats.Runs != 1 {
+	if stats.SchemaVersion != 4 || stats.Runs != 1 {
 		t.Fatalf("unexpected v3 stats: %+v", stats)
 	}
 
@@ -313,5 +313,55 @@ func TestStoreV1ToV2MigrationBackupAndFindingsCRUD(t *testing.T) {
 	got2, err := st.ListFindings(ctx, FindingFilter{RunID: "r1", TestStatus: "failed_repro"})
 	if err != nil || len(got2) != 1 {
 		t.Fatalf("ListFindings after shrink: (%+v, %v)", got2, err)
+	}
+}
+
+func TestBrokerMessagesIdempotent(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := context.Background()
+	m := MessageRecord{EnvelopeID: "env-1", SessionID: "sess", Seq: 1, SentAt: "2026-12-29T00:00:00Z",
+		Sender: "orch", SenderRole: "orchestrator", Recipient: "w1", RecipientRole: "worker", Kind: "task", Ref: "ev-1"}
+	for i, want := range []bool{true, false} {
+		got, err := s.InsertMessage(ctx, m)
+		if err != nil || got != want {
+			t.Fatalf("insert %d: got %v err %v", i, got, err)
+		}
+	}
+	if _, err := s.InsertMessage(ctx, MessageRecord{EnvelopeID: "x"}); err == nil {
+		t.Fatal("missing fields must fail")
+	}
+	msgs, err := s.ListMessages(ctx, "sess", 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Ref != "ev-1" {
+		t.Fatalf("list: %+v %v", msgs, err)
+	}
+}
+
+func TestV3ToV4MigrationAddsBrokerMessages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v3.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// Rewind to a v3 database.
+	if _, err := s.DB().ExecContext(ctx, `DROP TABLE broker_messages; DELETE FROM schema_migrations WHERE version = 4`); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	var n int
+	if err := s.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 4`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("v4 not recorded: n=%d err=%v", n, err)
+	}
+	if _, err := s.InsertMessage(ctx, MessageRecord{EnvelopeID: "e", SessionID: "s", Sender: "a", Recipient: "b", Kind: "task"}); err != nil {
+		t.Fatalf("broker_messages missing after upgrade: %v", err)
 	}
 }

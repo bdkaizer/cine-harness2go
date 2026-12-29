@@ -6,6 +6,7 @@ module harness2_test {
   import stage.* from "./stage"
   import runmark.* from "./runmark"
   import answer_free.* from "./answer_free"
+  import broker.* from "./broker"
   import recursion_agg(K = 2) as Agg2 from "./recursion_agg"
   import recursion_seq(K = 2) as Seq2 from "./recursion_seq"
   import schedule(K = 1) as Sched1 from "./schedule"
@@ -172,5 +173,45 @@ module harness2_test {
       and assert(not(rDel.lastReuseDecision))
       and assert(not(rVer.lastReuseDecision))
       and assert(runmarkAllInv(r1))
+  }
+
+  // 10. Broker: verdicts never reach tainted roles, delivery implies logging, and
+  //     a full inbox rejects further sends (back-pressure) without logging.
+  run brokerTaintLoggingAndBackpressureTest = {
+    val s0 = initBroker(AGENTS)
+    val s1 = send(s0, "orch", "w1", KVerdict)
+    val s2 = send(s1, "judge", "w1", KVerdict)
+    val s3 = send(s2, "orch", "lib", KVerdict)
+    val s4 = send(s3, "judge", "orch", KVerdict)
+    val s5 = send(send(s4, "orch", "w1", KTask), "orch", "w1", KControl)
+    val s6 = send(s5, "orch", "w1", KTask)
+    val s7 = send(drain(s6, "w1"), "orch", "w1", KTask)
+    assert(s3.logged.size() == 0)
+      and assert(s4.delivered.size() == 1)
+      and assert(s6 == s5)
+      and assert(s7.seq == 4)
+      and assert(noVerdictToTainted(s7))
+      and assert(everyDeliveredLogged(s7))
+      and assert(queuesBounded(s7))
+  }
+
+  // 11. Mailbox leases: exclusive claim, renewal keeps ownership, expiry and
+  //     release allow reclaim, and journal ingest is idempotent.
+  run mailboxLeaseAndIngestTest = {
+    val l0 = initLeases(TASKS, 2)
+    val l1 = claim(l0, "t1", "n1")
+    val l2 = claim(l1, "t1", "n2")
+    val l3 = renew(tick(l2), "t1", "n1")
+    val l4 = tick(tick(tick(l3)))
+    val l5 = claim(l4, "t1", "n2")
+    val l6 = claim(release(l5, "t1", "n2"), "t1", "n1")
+    val j = [{ seq: 1, src: "orch", dst: "w1", kind: KTask }, { seq: 2, src: "w1", dst: "orch", kind: KPatch }]
+    assert(l2.leases.get("t1").holder == "n1")
+      and assert(renew(l4, "t1", "n1") == l4)
+      and assert(l5.leases.get("t1").holder == "n2")
+      and assert(l6.leases.get("t1").holder == "n1")
+      and assert(atMostOneLeaseHolder(l6))
+      and assert(ingestIdempotent(Set(), j))
+      and assert(ingest(Set(), j).size() == 2)
   }
 }

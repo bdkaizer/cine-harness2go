@@ -39,10 +39,11 @@ Pure-Go implementation of **Harness²** recursive agent harnessing for Go softwa
 
 ## 3. Repository Layout
 
-- **`cmd/charness2go/`** — CLI entrypoint (15 user commands + `_fence`, `_mcp-spannercg`, `_mcp-cine`).
+- **`cmd/charness2go/`** — CLI entrypoint (16 user commands + `_fence`, `_mcp-spannercg`, `_mcp-cine`).
 - **`internal/core/`** — 17 core packages: `eval`, `evidence`, `judge`, `ledger`, `library`, `migrate`, `promote`, `prompts`, `proposer`, `recursion`, `report`, `runmark`, `schedule`, `selection`, `spec`, `store`, `tree`.
 - **`internal/bench/`** — Benchmark adapter interface, `godev` offline Go runner, and `testfixture`.
 - **`internal/substrate/agy/`** — Antigravity CLI runner, transcript auditor, and SpannerCG MCP proxy (`_mcp-spannercg`).
+- **`internal/{atif,broker,mailbox}/`** — ATIF v2.0 trajectory journal/consolidation (pinned spec in `spec/atif/`), taint-safe channel broker with message logs, and the lease/heartbeat mailbox behind `charness2go node`.
 - **`internal/{ledgerdoc,mcpcine}/`** — Repo-confined ledger parsing/rewrites and the role-gated `cine-mcp` stdio server (`_mcp-cine`).
 - **`internal/{config,conformance,detrand,fence,fsx,procx,quota,syncx,web}/`** — Config, Quint ITF conformance tests, deterministic RNG, tool fence, atomic FS/process helpers, quota polling, concurrency utilities, and local web UI.
 - **`harnesses/{cine-base,godev-base}/`** — Editable 8-component harness trees (`system.md`, `guardrails.md`, `memory.md`, `tool_guidance.md`, `skills/`, `agents/`, `scripts/`, `hooks.json`).

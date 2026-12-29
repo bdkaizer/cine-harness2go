@@ -54,6 +54,8 @@ if [ "${SKIP_QUINT:-0}" != "1" ] && [ -d spec/quint ]; then
     echo "==> Running Quint typecheck & tests"
     quint typecheck spec/quint/harness2_test.qnt
     quint test spec/quint/harness2_test.qnt
+    echo "==> Simulating Quint broker/lease invariants (spec/quint/broker.qnt)"
+    quint run --invariant=Inv --max-samples=2000 --max-steps=25 --seed=0x1 spec/quint/broker.qnt
   else
     echo "==> quint not found; skipping Quint typecheck/tests"
   fi
