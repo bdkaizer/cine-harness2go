@@ -8,16 +8,17 @@
 
 ## 1. Current Architecture & Package Layout
 
-`cine-harness2go` comprises **32 non-generated Go packages** (plus build-tagged Dafny differential oracles under `internal/oracle/`):
+`cine-harness2go` comprises **34 non-generated Go packages** (plus build-tagged Dafny differential oracles under `internal/oracle/`):
 
 | Layer | Packages | Responsibility |
 |---|---|---|
-| **CLI Entrypoint** | `cmd/charness2go` | 15 user-facing commands (`pack`, `run`/`run-sweep`, `judge`, `report`, `work`, `check`, `config`, `eval`, `promote`, `pipeline`, `integrate`, `pack-workspace`, `db`, `gemvm`, `web`) plus 2 internal helpers (`_fence`, `_mcp-spannercg`) |
+| **CLI Entrypoint** | `cmd/charness2go` | 15 user-facing commands (`pack`, `run`/`run-sweep`, `judge`, `report`, `work`, `check`, `config`, `eval`, `promote`, `pipeline`, `integrate`, `pack-workspace`, `db`, `gemvm`, `web`) plus 3 internal helpers (`_fence`, `_mcp-spannercg`, `_mcp-cine`) |
 | **Core Engine** | `internal/core/{recursion,schedule,selection,proposer,prompts,evidence,ledger,library,runmark,spec,tree}` | Two-level Harness² recursion (`Propose–Probe–Compose` + causal domain library), deterministic ledger, tamper-evident runmarks, answer-free evidence/verdict tripwires, and editable surface validation |
 | **Judging, Eval & Promotion** | `internal/core/{judge,eval,promote,report}` | Layered judging (`go test -race`, `go vet`, `golangci-lint`, `scripts/ci.sh`, AST static audit, opt-in fail-first LLM judge), batch comparison, lesson promotion, and component/lesson utility tracking |
 | **Persistence & Migration** | `internal/core/{store,migrate}` | Pure-Go SQLite (`modernc.org/sqlite`) source-of-truth database (`charness.db`), schema migrations, rolling backups, and lesson/utility queries |
 | **Benchmarks & Workloads** | `internal/bench`, `internal/bench/godev`, `internal/bench/testfixture` | Benchmark adapter interface, offline Go replay/greenfield runner, and hermetic test fixture |
 | **Substrate & Tooling** | `internal/substrate`, `internal/substrate/agy`, `internal/fence`, `internal/quota` | Antigravity CLI (`agy`) integration, pure-Go `PreToolUse` tool fence (`charness2go _fence`), SpannerCG MCP proxy with response guard, transcript auditing, and 5h/weekly quota polling |
+| **Project Assets MCP** | `internal/{ledgerdoc,mcpcine}` | Repo-confined `PLAN.md` / `docs/REVIEW_BACKLOG.md` parsing and atomic locked rewrites, and the `cine-mcp` stdio server (`plan.read`, `backlog.list`, orchestrator-only `backlog.defer`/`backlog.resolve`, summarised `ci.run`, `domain.vocab`) |
 | **Infrastructure & UI** | `internal/{config,detrand,fsx,procx,syncx,web}`, `internal/conformance` | `charness.json` config loader, deterministic RNG, atomic FS/process helpers, stdlib concurrency helpers, local web UI, and Quint ITF conformance tests |
 
 ### Editable Harnesses & Formal Specifications
@@ -80,3 +81,8 @@
 
 1. **Completed S3 14-Track Sweep:** Post-PR #23/#25 sweep resolved Dafny CI artifact isolation (`S3-1`) and web `GET`/`HEAD` DNS-rebinding Host enforcement (`S3-2`), with Pass 2 read-only verification reporting 0 Blocking / 0 Actionable Minor findings (recorded in `docs/REVIEW_LEDGER.md`).
 2. **Ongoing Hardening & Coverage:** Continue raising coverage on secondary operational packages (`internal/core/selection`, `internal/core/store`) as new workloads are added, and track future sweeps in `docs/REVIEW_LEDGER.md`.
+3. **Mainline Development Extension:**
+   - **Phase 1 (`feat/cine-mcp`):** `cine-mcp` stdio server (`charness2go _mcp-cine`, `charness2go config mcp-snippet`) with role-gated ledger tools (`backlog.defer`/`backlog.resolve` orchestrator-only), failure-only `ci.run` summaries, `plan.read`, and `domain.vocab`. Never injected into benchmark rollouts (replay leak risk).
+   - **Phase 2:** in-process channel broker with SQLite message log, `mailbox` transport and `charness2go node` runner (batched agent-driven heartbeats, lease files) for Gemini VM sessions, and Quint `broker.qnt`; ATIF v2.0 export decided at phase start.
+   - **Phase 3:** SpannerCG pre-flight (blast radius, file-disjoint dispatch, judge neighbourhood context).
+   - **Phase 4:** `mainline` pilot restricted to `cine-tools`; lessons promoted only after human merge.
