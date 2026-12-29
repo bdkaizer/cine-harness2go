@@ -153,12 +153,17 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
-	if existingVer < currentSchemaVersion {
+	if existingVer < 3 {
 		// Write a one-time local .v2.bak safety copy when upgrading an existing v2 database.
 		if existingVer == 2 && s.path != "" {
 			s.writePreMigrationBackup(ctx, ".v2.bak")
 		}
 		if err := s.applyV3Migration(ctx, now); err != nil {
+			return err
+		}
+	}
+	if existingVer < currentSchemaVersion {
+		if err := s.applyV4Migration(ctx, now); err != nil {
 			return err
 		}
 	}
@@ -201,12 +206,34 @@ func (s *Store) applyV3Migration(ctx context.Context, now string) error {
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)`, currentSchemaVersion, now,
+		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (3, ?)`, now,
 	); err != nil {
 		return fmt.Errorf("store: record schema v3 migration: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit v3 migration: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) applyV4Migration(ctx context.Context, now string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin v4 migration: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	if _, err := tx.ExecContext(ctx, schemaV4SQL); err != nil {
+		return fmt.Errorf("store: apply schema v4 tables: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (4, ?)`, now,
+	); err != nil {
+		return fmt.Errorf("store: record schema v4 migration: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit v4 migration: %w", err)
 	}
 	return nil
 }

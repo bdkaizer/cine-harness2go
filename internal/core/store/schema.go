@@ -4,7 +4,7 @@
 // and web job history, with atomic VACUUM INTO backups for Google Drive.
 package store
 
-const currentSchemaVersion = 3
+const currentSchemaVersion = 4
 
 const schemaV1SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -346,3 +346,24 @@ var schemaV3AlterColumns = []struct {
 	{"task_results", "harness_fp", `ALTER TABLE task_results ADD COLUMN harness_fp TEXT NOT NULL DEFAULT ''`},
 	{"promotions", "after_harness_fp", `ALTER TABLE promotions ADD COLUMN after_harness_fp TEXT NOT NULL DEFAULT ''`},
 }
+
+// schemaV4SQL adds the agent-broker message log. Rows are keyed by envelope
+// ID so re-ingesting a remote session journal is idempotent.
+const schemaV4SQL = `
+CREATE TABLE IF NOT EXISTS broker_messages (
+	envelope_id    TEXT PRIMARY KEY,
+	session_id     TEXT NOT NULL,
+	seq            INTEGER NOT NULL,
+	sent_at        TEXT NOT NULL,
+	sender         TEXT NOT NULL,
+	sender_role    TEXT NOT NULL,
+	recipient      TEXT NOT NULL,
+	recipient_role TEXT NOT NULL,
+	kind           TEXT NOT NULL,
+	ref            TEXT NOT NULL DEFAULT '',
+	body           TEXT NOT NULL DEFAULT '',
+	recorded_at    TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_broker_messages_session ON broker_messages(session_id, seq);
+`
