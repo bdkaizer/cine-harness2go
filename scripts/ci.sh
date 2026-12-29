@@ -8,8 +8,10 @@ export GOPRIVATE="${GOPRIVATE:-github.com/bdkaizer/*}"
 export GOWORK="${GOWORK:-off}"
 
 COVER_FILE="$(mktemp "${TMPDIR:-/tmp}/cine-harness2go-cover.XXXXXX")"
+DAFNY_OUT="$(mktemp -d "${TMPDIR:-/tmp}/cine-harness2go-dafny.XXXXXX")"
 cleanup() {
   rm -f "$COVER_FILE"
+  rm -rf "$DAFNY_OUT"
 }
 trap cleanup EXIT
 
@@ -331,7 +333,7 @@ PY
     echo "==> Verifying Dafny specs ($DAFNY_BIN verify & test)"
     "$DAFNY_BIN" verify spec/dafny/*.dfy
     if [ -f spec/dafny/KernelsTest.dfy ]; then
-      "$DAFNY_BIN" test spec/dafny/KernelsTest.dfy
+      "$DAFNY_BIN" test --output "$DAFNY_OUT/KernelsTest" spec/dafny/KernelsTest.dfy
     fi
   else
     echo "==> dafny not found; skipping Dafny verification"

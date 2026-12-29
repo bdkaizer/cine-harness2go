@@ -1,6 +1,6 @@
 # cine-harness2go — Architecture, Status & Roadmap (`PLAN.md`)
 
-**Baseline:** `main` @ `43195a1` (PR #24, 2026-12-28)  
+**Baseline:** `main` @ `8523792` (PR #25, 2026-12-28)  
 **Module:** `github.com/bdkaizer/cine-harness2go` (`go 1.27`)  
 **Origin:** Pure-Go port and domain-specialized extension of Google's [Harness²](https://harness2.github.io) ([arXiv:2610.14224](https://arxiv.org/pdf/2610.14224), Apache 2.0).
 
@@ -33,7 +33,7 @@
 
 ---
 
-## 2. Delivered Milestones (PR #1 – PR #24)
+## 2. Delivered Milestones (PR #1 – PR #25)
 
 | PR | Commit | Delivered Capability |
 |---|---|---|
@@ -61,6 +61,7 @@
 | #22 | `0a24fcd` | Formalized orchestrator ledger ownership and mutual exclusion with `convergence-queue` |
 | #23 | `72a108c` | Resolved all 35/35 S1 review backlog hardening findings and synced docs |
 | #24 | `43195a1` | Enforced `REQUIRE_LINT=1` and GemVM `golangci-lint` auto-bootstrap in CI |
+| #25 | `8523792` | Lifted hermetic CLI/eval/web coverage to 68.7% (`cmd/charness2go` 58.0%, `eval` 84.8%, `web` 63.2%) and synced `PLAN.md` milestones |
 
 *(Note: `charness.json` currently configures 11 suites: `cine-replay` through `cine-replay-v6`, `cine-fx`, `cine-fx-v2`, and `cine-greenfield-v3`–`v5`.)*
 
@@ -77,6 +78,5 @@
 
 ## 4. Roadmap & Next Steps
 
-1. **Coverage Lift (`cmd/charness2go`, `internal/core/eval`):** Expand hermetic CLI and evaluation tests to raise total statement coverage above 70%.
-2. **S3 14-Track Review Sweep:** Run the full 14-track review catalog (`docs/review-tracks.json`) post-PR #23/#24 in Fast-Flow Token Saver mode and record results in `docs/REVIEW_LEDGER.md`.
-3. **Ongoing Hardening:** Continue raising coverage on secondary operational packages (`internal/web`, `internal/core/selection`, `internal/core/store`) as new workloads are added.
+1. **Completed S3 14-Track Sweep:** Post-PR #23/#25 sweep resolved Dafny CI artifact isolation (`S3-1`) and web `GET`/`HEAD` DNS-rebinding Host enforcement (`S3-2`), with Pass 2 read-only verification reporting 0 Blocking / 0 Actionable Minor findings (recorded in `docs/REVIEW_LEDGER.md`).
+2. **Ongoing Hardening & Coverage:** Continue raising coverage on secondary operational packages (`internal/core/selection`, `internal/core/store`) as new workloads are added, and track future sweeps in `docs/REVIEW_LEDGER.md`.

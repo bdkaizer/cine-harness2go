@@ -116,6 +116,26 @@ func TestSecurityMiddlewareCSRFHostOriginAndContentType(t *testing.T) {
 			}
 		})
 	}
+
+	// DNS-rebinding guard: non-loopback Host must also be blocked on GET endpoints.
+	t.Run("non-loopback GET blocked", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+		req.Host = "evil.example.com:8787"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for non-loopback GET Host, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("loopback GET allowed", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+		req.Host = "127.0.0.1:8787"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for loopback GET Host, got %d (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 func TestStartJobPathContainmentAndIntegrateFlagInjection(t *testing.T) {
@@ -257,6 +277,7 @@ func TestJobManagerOverlongLineDoesNotDeadlockAndSSEEmitsTerminalStatus(t *testi
 
 	sseRec := httptest.NewRecorder()
 	sseReq := httptest.NewRequest(http.MethodGet, "/api/jobs/"+started.ID+"/events", nil)
+	sseReq.Host = "127.0.0.1:8787"
 	srv.Handler().ServeHTTP(sseRec, sseReq)
 	if !strings.Contains(sseRec.Body.String(), `"type":"status"`) {
 		t.Fatalf("SSE stream missing terminal status event: %s", sseRec.Body.String())

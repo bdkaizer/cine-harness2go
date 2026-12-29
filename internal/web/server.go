@@ -176,12 +176,14 @@ func isLoopbackHost(hostport string) bool {
 
 func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Enforce loopback Host on all methods (including GET/HEAD) when allowRemote is false
+		// to block DNS-rebinding exfiltration of local config, runs, patches, and DB data.
+		if !s.allowRemote && !isLoopbackHost(r.Host) {
+			writeError(w, http.StatusForbidden, "forbidden host header")
+			return
+		}
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			if !s.allowRemote && !isLoopbackHost(r.Host) {
-				writeError(w, http.StatusForbidden, "forbidden host header")
-				return
-			}
 			if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 				writeError(w, http.StatusForbidden, "cross-site request blocked")
 				return

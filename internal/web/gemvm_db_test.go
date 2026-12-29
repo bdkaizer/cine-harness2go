@@ -91,15 +91,20 @@ func TestWebGemVMAndSQLiteDBEndpoints(t *testing.T) {
 	}
 
 	// 1. GET /api/db/status
+	getLoopback := func(target string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		r.Host = "127.0.0.1:8787"
+		return r
+	}
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/db/status", nil))
+	srv.Handler().ServeHTTP(rec, getLoopback("/api/db/status"))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"lessons": 1`) {
 		t.Fatalf("GET /api/db/status = %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 2. GET /api/db/lessons?q=polar
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/db/lessons?q=polar&only_helped=1", nil))
+	srv.Handler().ServeHTTP(rec, getLoopback("/api/db/lessons?q=polar&only_helped=1"))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "l-web-1") {
 		t.Fatalf("GET /api/db/lessons = %d %s", rec.Code, rec.Body.String())
 	}
@@ -136,12 +141,12 @@ func TestWebGemVMAndSQLiteDBEndpoints(t *testing.T) {
 
 	// 4. GET /api/gemvm/dispatches + GET /api/gemvm/dispatches/{id}
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/gemvm/dispatches", nil))
+	srv.Handler().ServeHTTP(rec, getLoopback("/api/gemvm/dispatches"))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), packResp.Dispatch.DispatchID) {
 		t.Fatalf("GET /api/gemvm/dispatches = %d %s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/gemvm/dispatches/"+packResp.Dispatch.DispatchID, nil))
+	srv.Handler().ServeHTTP(rec, getLoopback("/api/gemvm/dispatches/"+packResp.Dispatch.DispatchID))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Implement polar helper") {
 		t.Fatalf("GET /api/gemvm/dispatches/{id} = %d %s", rec.Code, rec.Body.String())
 	}
@@ -158,7 +163,7 @@ func TestWebGemVMAndSQLiteDBEndpoints(t *testing.T) {
 
 	// 6. Verify embedded index.html serves the new Gemini VM & DB tab
 	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	srv.Handler().ServeHTTP(rec, getLoopback("/"))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `data-view="gemvm"`) {
 		t.Fatalf("GET / missing gemvm tab: %d", rec.Code)
 	}
