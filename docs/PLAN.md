@@ -1,6 +1,6 @@
 # cine-harness2go — Architecture, Status & Roadmap (`PLAN.md`)
 
-**Baseline:** `main` @ `0a24fcd` (PR #22, 2026-12-28; S2 hardening on `fix/s1-review-backlog-hardening`)  
+**Baseline:** `main` @ `43195a1` (PR #24, 2026-12-28)  
 **Module:** `github.com/bdkaizer/cine-harness2go` (`go 1.27`)  
 **Origin:** Pure-Go port and domain-specialized extension of Google's [Harness²](https://harness2.github.io) ([arXiv:2610.14224](https://arxiv.org/pdf/2610.14224), Apache 2.0).
 
@@ -33,7 +33,7 @@
 
 ---
 
-## 2. Delivered Milestones (PR #1 – PR #13)
+## 2. Delivered Milestones (PR #1 – PR #24)
 
 | PR | Commit | Delivered Capability |
 |---|---|---|
@@ -50,6 +50,17 @@
 | #11 | `af25640` | Judge model set to `gemini-4-neon-high`; promoted Loop 2 `cine-fx` lessons; added Suite A6 (`cine-replay-v6`) |
 | #12 | `940d5b6` | LLM judge timeout bumped to 600s, fail gates on judge errors, promoted B5 A/B causal lessons |
 | #13 | `9829794` | Harness component and promoted lesson usage and usefulness tracking |
+| #14 | `d6a0e52` | Added `scripts/ci.sh` with Go, `-tags oracle`, Quint, Lean 4, and Dafny checks |
+| #15 | `ba1ede4` | Finalized Go-port documentation and removed legacy Python references |
+| #16 | `7a02af1` | Added `docs/PLAN.md` architecture, milestone ledger, and roadmap (Loop 1) |
+| #17 | `2a2ccf7` | Added `AGENTS.md` and initialized `docs/REVIEW_LEDGER.md` at S0 (Loop 2) |
+| #18 | `c3d0ee9` | Added `docs/S1_REVIEW_SWEEP.md` and prioritized `docs/REVIEW_BACKLOG.md` (Loop 3) |
+| #19 | `e2acf54` | GemVM env-gated skipped tests, `dotnet` PATH, and CI failure diagnostics |
+| #20 | `9c9b288` | Adopted unified Workflow v3 + SQLite SpannerCG rule and removed legacy Omni `spannercg.json` |
+| #21 | `072d736` | Added orthogonal 14-track review catalog (`docs/review-tracks.json`, `docs/CODE_REVIEW_PROMPTS.md`), fast-flow rule, and GemVM-aware `convergence-queue` CI gate |
+| #22 | `0a24fcd` | Formalized orchestrator ledger ownership and mutual exclusion with `convergence-queue` |
+| #23 | `72a108c` | Resolved all 35/35 S1 review backlog hardening findings and synced docs |
+| #24 | `43195a1` | Enforced `REQUIRE_LINT=1` and GemVM `golangci-lint` auto-bootstrap in CI |
 
 *(Note: `charness.json` currently configures 11 suites: `cine-replay` through `cine-replay-v6`, `cine-fx`, `cine-fx-v2`, and `cine-greenfield-v3`–`v5`.)*
 
@@ -57,7 +68,7 @@
 
 ## 3. Verification Baseline
 
-- **Go build & race tests:** `go test -race ./...` passes across all packages (60.9% total statement coverage at `9829794`).
+- **Go build & race tests:** `go test -race ./...` passes across all packages (68.7% total statement coverage; `cmd/charness2go` 57.9%, `internal/core/eval` 84.8%, `internal/web` 62.5%).
 - **Dafny differential oracles:** `go test -tags oracle ./...` passes across all packages.
 - **Formal spec gates:** `python3 spec/quint/check_answer_free_lint.py` passes (7 refinement modules + `answer_free.qnt` verified score-free); Lean 4 `lake build` passes (13/13 jobs, zero escape hatches); Dafny spec hygiene audit passes across all 6 `.dfy` files.
 - **Linter config:** `.golangci.yml` (v2) enforces `depguard` (`stdlib_first`), `errcheck`, `govet`, `ineffassign`, `misspell`, `revive`, `staticcheck`, `unused`, and `gofmt -s` (excluding `internal/oracle` and `runs`).
@@ -66,9 +77,6 @@
 
 ## 4. Roadmap & Next Steps
 
-1. **Completed Milestones (PR #14 – PR #22):**
-   - Landed `scripts/ci.sh`, Go-port doc & legacy Python cleanup, Loops 1–3 (`docs/PLAN.md`, `AGENTS.md`, `docs/REVIEW_LEDGER.md`, `docs/S1_REVIEW_SWEEP.md`, `docs/REVIEW_BACKLOG.md`), GemVM CI diagnostics (#19), unified Workflow v3 + SQLite SpannerCG rule (#20), 14-track `convergence-queue` CI verification (#21), and orchestrator ledger ownership (#22).
-2. **S2 Review Backlog Hardening (`fix/s1-review-backlog-hardening`):**
-   - Resolved all **35/35** S1 findings (`S1-1`–`S1-35`): web CSRF/Host/Origin/Content-Type middleware, path/flag containment, `MaxBytesReader`, `JobManager` >1 MiB line & graceful shutdown & SSE terminal status, SQLite WAL/sidecar/atomic-dispatch/pruning hardening, recursion retry taint guard, fail-closed promotion gates & tamper/rollback checks, `.go`/`.ts` verdict scanning, `library`/`evidence` path containment, `selection.json` metadata ordering, `_fence` stdin cap/trim/fail-closed JSONL, `verifyEnv` scrub + `GOPROXY=off` dedupe, fail-closed `quota.ParseUsageJSON`, MCP overflow/UTF-8/scanner hardening, streaming bundle pack/extract, `procx`/`godev`/`judge`/`eval` edge fixes, `spec/TRACEABILITY.md` test names, and targeted regression tests.
-3. **Next Focus:**
-   - Continue raising coverage on lower-coverage CLI/eval packages as new workloads are added, and track future sweeps in `docs/REVIEW_LEDGER.md`.
+1. **Coverage Lift (`cmd/charness2go`, `internal/core/eval`):** Expand hermetic CLI and evaluation tests to raise total statement coverage above 70%.
+2. **S3 14-Track Review Sweep:** Run the full 14-track review catalog (`docs/review-tracks.json`) post-PR #23/#24 in Fast-Flow Token Saver mode and record results in `docs/REVIEW_LEDGER.md`.
+3. **Ongoing Hardening:** Continue raising coverage on secondary operational packages (`internal/web`, `internal/core/selection`, `internal/core/store`) as new workloads are added.

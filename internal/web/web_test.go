@@ -310,3 +310,121 @@ func TestWebAPIEvalUtility(t *testing.T) {
 		t.Fatalf("unexpected components in utility response: %+v", doc.Report.Components)
 	}
 }
+
+func TestWebAPIRoutesAndReadEndpoints(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	surf := tree.AgySurface()
+
+	hDir := filepath.Join(tmp, "harnesses", "demo-base")
+	if err := tree.WriteTree(surf, tree.Tree{
+		"system.md":        "# System\n",
+		"guardrails.md":    "# Guardrails\n",
+		"memory.md":        "# Memory\n",
+		"tool_guidance.md": "# Tools\n",
+	}, hDir, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a work run directory so /api/runs, /api/runs/{kind}/{id}, findings, diagnose, and compare work.
+	runDir := filepath.Join(tmp, "runs", "work-demo-1")
+	if err := os.MkdirAll(filepath.Join(runDir, "t1", "rollout"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "t1", "rollout", "patch.diff"), []byte("diff --git a/a.go b/a.go\n+func A() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	workSummary := `{"suite":"demo","mode":"fast","results":[{"id":"t1","domain":"core","mode":"fast","duration_sec":12}]}`
+	if err := os.WriteFile(filepath.Join(runDir, "work_summary.json"), []byte(workSummary), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	judged := `[{"task_id":"t1","mode":"work","label":"fast","n_passed":4,"n_criteria":5,"all_pass":false,"raw":{"failed_tests":["TestX"]}}]`
+	if err := os.WriteFile(filepath.Join(runDir, "judged.json"), []byte(judged), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultProjectConfig()
+	cfg.Runtime.BaseHarness = "./harnesses/demo-base"
+	cfg.Promote.TargetHarness = "./harnesses/demo-base"
+	cfg.Suites = map[string]config.SuiteConfig{
+		"demo": {Manifest: "./tasks.json", BaseHarness: "./harnesses/demo-base"},
+	}
+	cfgPath := filepath.Join(tmp, "charness.json")
+	if err := config.SaveProjectConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := web.NewServer(web.Options{
+		ConfigPath: cfgPath,
+		BaseDir:    tmp,
+		DBPath:     filepath.Join(tmp, "charness.db"),
+		Addr:       "127.0.0.1:0",
+		Dispatch: func(_ context.Context, args []string, stdout, _ io.Writer) int {
+			_, _ = fmt.Fprintf(stdout, "ok %s\n", strings.Join(args, " "))
+			return 0
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+	if srv.Addr() != "127.0.0.1:0" {
+		t.Fatalf("unexpected Addr: %q", srv.Addr())
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	getExpect := func(path string, wantStatus int) {
+		t.Helper()
+		resp, gErr := http.Get(ts.URL + path)
+		if gErr != nil {
+			t.Fatalf("GET %s: %v", path, gErr)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != wantStatus {
+			t.Fatalf("GET %s: status=%d want=%d body=%s", path, resp.StatusCode, wantStatus, string(b))
+		}
+	}
+
+	getExpect("/api/config", http.StatusOK)
+	getExpect("/api/config/schema", http.StatusOK)
+	getExpect("/api/suites", http.StatusOK)
+	getExpect("/api/suites/demo", http.StatusOK)
+	getExpect("/api/suites/missing", http.StatusNotFound)
+	getExpect("/api/runs", http.StatusOK)
+	getExpect("/api/runs/work/work-demo-1", http.StatusOK)
+	getExpect("/api/runs/work/work-demo-1/findings", http.StatusOK)
+	getExpect("/api/runs/work/work-demo-1/diagnose", http.StatusOK)
+	getExpect("/api/runs/work/work-demo-1/patch/t1", http.StatusOK)
+	getExpect("/api/jobs", http.StatusOK)
+	getExpect("/api/jobs/nonexistent", http.StatusNotFound)
+	getExpect("/api/evals", http.StatusOK)
+	getExpect("/api/evals/nonexistent", http.StatusNotFound)
+	getExpect("/api/promotions", http.StatusOK)
+	getExpect("/api/promotions/ledger", http.StatusOK)
+	getExpect("/api/promotions/nonexistent", http.StatusNotFound)
+	getExpect("/api/harnesses/demo-base", http.StatusOK)
+	getExpect("/api/gemvm/repos", http.StatusOK)
+
+	// POST /api/config/validate and POST /api/evals/compare.
+	postJSON := func(path string, body string, wantStatus int) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, pErr := http.DefaultClient.Do(req)
+		if pErr != nil {
+			t.Fatalf("POST %s: %v", path, pErr)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != wantStatus {
+			t.Fatalf("POST %s: status=%d want=%d body=%s", path, resp.StatusCode, wantStatus, string(b))
+		}
+	}
+	cfgRaw, _ := os.ReadFile(cfgPath)
+	postJSON("/api/config/validate", string(cfgRaw), http.StatusOK)
+	postJSON("/api/evals/compare", fmt.Sprintf(`{"runs":[{"path":%q,"label":"r1"},{"path":%q,"label":"r2"}]}`, runDir, runDir), http.StatusOK)
+}
