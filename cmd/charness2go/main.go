@@ -6,6 +6,7 @@
 //   - `work`:   run single or parallel daily-driver Go issue workers sharing a domain library
 //   - `check`:  verify `agy`, `git`, `go`, base harness, and manifest bundles
 //   - `_fence`: internal pure-Go PreToolUse tool-fence handler
+//   - `_mcp-cine`: internal cine-mcp stdio server (plan/backlog ledgers, summarised CI, domain glossary)
 package main
 
 import (
@@ -70,6 +71,8 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 			return 2
 		}
 		return fence.RunFenceCLI(args[1], stdin, stdout)
+	case "_mcp-cine":
+		return runMCPCineCmd(ctx, args[1:], stdin, stdout, stderr)
 	case "_mcp-spannercg":
 		if len(args) < 3 {
 			_, _ = fmt.Fprintln(stderr, "charness2go _mcp-spannercg: <maxFiles> <spannercgBin> [sqliteProjectPath] required")

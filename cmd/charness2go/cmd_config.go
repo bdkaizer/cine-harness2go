@@ -112,13 +112,15 @@ func applyCellConfig(
 
 func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: charness2go config <init|install|validate|show|schema> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: charness2go config <init|install|validate|show|schema|mcp-snippet> [flags]")
 		return 0
 	}
 	sub := args[0]
 	rest := args[1:]
 
 	switch sub {
+	case "mcp-snippet":
+		return runConfigMCPSnippet(rest, stdout, stderr)
 	case "init":
 		fs := flag.NewFlagSet("charness2go config init", flag.ContinueOnError)
 		fs.SetOutput(stderr)
