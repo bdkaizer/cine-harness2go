@@ -53,3 +53,17 @@ Append-only history of code-review sessions for `cine-harness2go`. Live deferred
   - `S3-1` (Track #13 — CI/Build): Routed `dafny test` build outputs in `scripts/ci.sh` into a trap-cleaned temp directory (`--output "$DAFNY_OUT/KernelsTest"`) so running CI leaves zero untracked C# artifacts in `spec/dafny/`.
   - `S3-2` (Track #3 — Security): Extended loopback `Host` enforcement in `internal/web/server.go` (`securityMiddleware`) to all HTTP methods (including `GET`/`HEAD`) when `!allowRemote`, blocking DNS-rebinding exfiltration of local config, runs, patches, and SQLite endpoints, with regression tests in `internal/web/hardening_test.go` and loopback `Host` updates in `internal/web/gemvm_db_test.go`.
 - **Open Backlog:** 0 open findings in `docs/REVIEW_BACKLOG.md`.
+
+### S4 — Mainline Development Extension (Phases 1–4) & `cine-tools` Pilot (`feat/mainline-mode`)
+- **Baseline:** `main @ f2e3f3d` (after PR #27 `cine-mcp`, PR #28 ATIF v2.0 + `broker` + `mailbox`/`node` + `broker.qnt`, PR #29 SpannerCG `preflight`) · **Date:** 2026-12-29
+- **Delivered (`internal/mainline`, `cmd/charness2go/cmd_mainline.go`, `workloads/mainline-pilot/cine-tools-pilot.json`):**
+  - `charness2go mainline candidates|run|reconcile`, fail-closed restricted to `--repo cine-tools` (`mainline.AllowedRepos`).
+  - Worker-scoped `_mcp-cine --role worker --repo-override cine-tools=<wsDir>` (`ledgerdoc.Registry.WithOverride`, `agy.CineMCPOptions`) so mainline workers query `domain.vocab` and run `ci.run` inside their own isolated checkout while never mutating project ledgers or leaking into replay benchmarks.
+  - Star-topology `broker.Broker` dispatch across SpannerCG-disjoint lanes (`orch` ↔ `lane-1..L` ↔ `judge`), persisted to both ATIF v2.0 (`session.atif-e.jsonl` → `trajectories.atif.jsonl`) and SQLite `broker_messages`, gated on `scripts/ci.sh` + blocking static AST audit + fail-first LLM judge (`gemini-4-neon-high` with SpannerCG `JudgeContext`).
+  - Human-merge-gated lesson promotion (`mainline reconcile`): stages candidate lessons/harness trees under `<run-dir>/pending_promotions/` with zero writes to the live library or SQLite `lessons` table until `DetectMergedCommit` (`git patch-id --stable` + squash-PR subject check on `main`) confirms human merge.
+- **Live `cine-tools` Pilot Outcome (`67c3159`):**
+  - Dispatched 2 tasks (`ct-pilot-applier-rollback-tests` on `rollbackBranch`/`restorePreviousRef`/`cloneURL` and `ct-pilot-gemexport-clean-tests` on `restoreCleanTree`/`pruneEmptyParents`).
+  - SpannerCG pre-flight (`~/.local/share/cine-graph-all`) sized both as `S` and scheduled 2 disjoint parallel lanes; during bring-up, the pilot caught and fixed a `defaultWorker` bundle-path mismatch (`work_issues/` segment) and normalized auto-harvested `Subject: [PATCH]` headers to task titles.
+  - Both tasks passed `scripts/ci.sh` + blocking AST audit + fail-first LLM judge (`2/2` exported, `0` failed, 10 broker envelopes logged, 9 consolidated ATIF trajectory records), lifting `cine-tools/internal/applier` statement coverage **55.9% → 66.3%** and `cmd/gem-export` **70.2% → 71.7%** with zero merge conflicts.
+  - Verified `mainline reconcile` pre-merge held `2 pending_merge, 0 promoted`, and post-`git am` onto an isolated `main` clone transitioned `2/2` to `promoted` via `git patch-id --stable`.
+- **Open Backlog:** 0 open findings in `docs/REVIEW_BACKLOG.md`.

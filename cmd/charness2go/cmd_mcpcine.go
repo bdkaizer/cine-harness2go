@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/bdkaizer/cine-harness2go/internal/config"
 	"github.com/bdkaizer/cine-harness2go/internal/ledgerdoc"
@@ -23,6 +24,7 @@ func runMCPCineCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	fs.SetOutput(stderr)
 	role := fs.String("role", string(mcpcine.RoleWorker), "Tool role: worker (read-only ledgers) | orchestrator (ledger writes)")
 	reposRoot := fs.String("repos-root", defaultReposRoot, "Parent directory of the cine-family checkouts")
+	repoOverride := fs.String("repo-override", "", "Optional <repo>=<dir> mapping overriding one repository checkout path")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -38,6 +40,18 @@ func runMCPCineCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-cine: %v\n", err)
 		return 2
+	}
+	if ov := strings.TrimSpace(*repoOverride); ov != "" {
+		repoName, dirPath, ok := strings.Cut(ov, "=")
+		if !ok || strings.TrimSpace(repoName) == "" || strings.TrimSpace(dirPath) == "" {
+			_, _ = fmt.Fprintln(stderr, "charness2go _mcp-cine: --repo-override requires <repo>=<dir>")
+			return 2
+		}
+		reg, err = reg.WithOverride(strings.TrimSpace(repoName), config.ResolveHomeOrConfigPath("", dirPath))
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "charness2go _mcp-cine: %v\n", err)
+			return 2
+		}
 	}
 	srv, err := mcpcine.New(reg, r, nil)
 	if err != nil {
