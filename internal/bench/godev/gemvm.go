@@ -230,7 +230,7 @@ func ReadWorkspaceManifest(tarPath string) (WorkspaceManifest, string, error) {
 }
 
 // PackVMDispatch creates a single flat `vm-<id>.md` brief in `opts.InDir`
-// compatible with `github-vm-sync` (`connect` / `connect <repo>+`) and records
+// compatible with `h2go-connect` (`connect` / `connect <repo>`) and records
 // the dispatch in SQLite.
 func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (PackVMResult, error) {
 	repo := strings.TrimSpace(opts.Repo)
@@ -459,7 +459,7 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, w
 	fmt.Fprintf(&b, "- **Target branch:** `%s`\n", branch)
 	fmt.Fprintf(&b, "- **Domain:** `%s` | **Workflow:** `%s`\n", domain, workflow)
 	if useSpannerCG {
-		fmt.Fprintf(&b, "- **Code graph & Go MCP tools (`/tmp/h2go/bin`):** Use `connect %s+` (`spannercg-omni-boot-gemvm.sh` → `/tmp/h2go/bin/cg-explore /tmp/cine-graph-all \"<query>\"` for cross-repo blast radius, and `/tmp/h2go/bin/gopls-mcp <api|diag|refs|context|search|rename> ...` for live Go compiler diagnostics & package APIs) before broad file reads.\n", repo)
+		fmt.Fprintf(&b, "- **Code graph, Go MCP & `h2go-mcp` tools (`/tmp/h2go/bin`):** Use `connect` (`spannercg-omni-boot-gemvm.sh` → `/tmp/h2go/bin/cg-explore /tmp/cine-graph-all \"<query>\"` for cross-repo blast radius, `/tmp/h2go/bin/gopls-mcp <api|diag|refs|context|search|rename> ...` for live Go compiler diagnostics & package APIs, and `/tmp/h2go/bin/h2go-mcp <vocab|impact|plan|backlog|audit|ci|export> ...` for `cine-mcp` worker tools and CI-receipt-verified patch export) before broad file reads.\n")
 	}
 	fmt.Fprintf(&b, "\n## Task Specification\n\n%s\n", prompt)
 

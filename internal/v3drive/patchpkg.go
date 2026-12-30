@@ -52,6 +52,8 @@ type Metadata struct {
 	PRBody       string    `json:"pr_body,omitempty"`
 	CIPassed     bool      `json:"ci_passed"`
 	CreatedAtUTC time.Time `json:"created_at_utc,omitempty"`
+	DispatchID   string    `json:"dispatch_id,omitempty"`
+	Origin       string    `json:"origin,omitempty"`
 }
 
 // Package describes a validated patch file waiting in the `gem/git/out` outbox.
@@ -152,6 +154,12 @@ func LoadMetadata(metaPath string) (*Metadata, error) {
 	}
 	if m.BaseSHA != "" && !shaPattern.MatchString(m.BaseSHA) {
 		return nil, fmt.Errorf("invalid base_sha %q in %q", m.BaseSHA, metaPath)
+	}
+	if m.DispatchID != "" && (!repoPattern.MatchString(m.DispatchID) || strings.Contains(m.DispatchID, "..")) {
+		return nil, fmt.Errorf("invalid dispatch_id %q in %q", m.DispatchID, metaPath)
+	}
+	if m.Origin != "" && (!repoPattern.MatchString(m.Origin) || strings.Contains(m.Origin, "..")) {
+		return nil, fmt.Errorf("invalid origin %q in %q", m.Origin, metaPath)
 	}
 	return &m, nil
 }

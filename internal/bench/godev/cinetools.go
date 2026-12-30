@@ -53,6 +53,8 @@ type GemMetadata struct {
 	PRBody       string    `json:"pr_body,omitempty"`
 	CIPassed     bool      `json:"ci_passed"`
 	CreatedAtUTC time.Time `json:"created_at_utc,omitempty"`
+	DispatchID   string    `json:"dispatch_id,omitempty"`
+	Origin       string    `json:"origin,omitempty"`
 }
 
 // GemExportOptions configures exporting a finished rollout to a `gem-apply`
@@ -66,6 +68,8 @@ type GemExportOptions struct {
 	PRTitle         string
 	PRBody          string
 	CIPassed        bool
+	DispatchID      string
+	Origin          string
 	Timestamp       time.Time // 0 defaults to time.Now().UTC()
 }
 
@@ -122,6 +126,8 @@ func ExportGemPatch(opts GemExportOptions) (string, string, error) {
 		PRBody:       strings.TrimSpace(opts.PRBody),
 		CIPassed:     opts.CIPassed,
 		CreatedAtUTC: ts,
+		DispatchID:   strings.TrimSpace(opts.DispatchID),
+		Origin:       strings.TrimSpace(opts.Origin),
 	}
 	metaBytes, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {

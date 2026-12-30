@@ -5,7 +5,7 @@
 # Go language server MCP (`gopls` + `gopls-mcp` CLI wrapper), `convergence-queue`,
 # and `golangci-lint` v2.15.0 — unified into `/tmp/h2go/bin/`.
 #
-# Designed to run after `connect <repo>+` (`github-vm-sync`) hydrates repositories
+# Designed to run during `connect` (`h2go-connect.md`) after hydrating repositories
 # from cine-workspace.tar.gz into the VM.
 #
 # Features:
@@ -30,7 +30,7 @@
 #   bash spannercg-omni-boot-gemvm.sh [options]
 #
 # Examples:
-#   # After github-vm-sync hydrates repos into $WORKDIR and extracts /tmp/cine-bundles:
+#   # After h2go-connect hydrates repos into $WORKDIR and extracts /tmp/cine-bundles:
 #   bash spannercg-omni-boot-gemvm.sh --repos-dir "$WORKDIR" --scip-tar downloads/cine-scip.tar.xz
 #
 #   # Standalone directly from cine-workspace.tar.gz:
@@ -45,6 +45,11 @@
 #   # Query compiler-exact Go package APIs or live workspace diagnostics via gopls MCP:
 #   /tmp/h2go/bin/gopls-mcp api "$WORKDIR/cine-fx" github.com/bdkaizer/cine-domain/pkg/cine
 #   /tmp/h2go/bin/gopls-mcp diag "$WORKDIR/cine-fx"
+#
+#   # Query cine-mcp worker tools (AST diff audit, CI receipt, verified patch export, vocab, impact):
+#   /tmp/h2go/bin/h2go-mcp audit "$STAGE_DIR" --base main
+#   /tmp/h2go/bin/h2go-mcp ci "$STAGE_DIR"
+#   /tmp/h2go/bin/h2go-mcp export "$STAGE_DIR" --branch feat/my-change --title "feat: ..."
 #
 # Options:
 #   --repos-dir PATH              Directory containing hydrated repo folders (e.g., cine-domain/)
@@ -63,6 +68,7 @@
 #   --gopls-version VER           Pin gopls version (default: v0.25.0)
 #   --skip-golangci-lint          Skip installing golangci-lint into /tmp/h2go/bin
 #   --skip-gopls                  Skip installing gopls + gopls-mcp into /tmp/h2go/bin
+#   --skip-h2go                   Skip building h2go + h2go-mcp worker wrapper into /tmp/h2go/bin
 #   -h, --help                    Show this help message
 
 set -euo pipefail
@@ -94,6 +100,7 @@ GOLANGCI_LINT_VERSION="${GOLANGCI_LINT_VERSION:-v2.15.0}"
 GOPLS_VERSION="${GOPLS_VERSION:-v0.25.0}"
 SKIP_GOLANGCI_LINT=0
 SKIP_GOPLS=0
+SKIP_H2GO=0
 PER_REPO=0
 REFRESH=0
 
@@ -102,7 +109,7 @@ warn() { printf '[h2go-gemvm] WARN: %s\n' "$*" >&2; }
 die()  { printf '[h2go-gemvm] ERROR: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,72p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -124,6 +131,7 @@ while [[ $# -gt 0 ]]; do
     --gopls-version)          GOPLS_VERSION="$2"; shift 2 ;;
     --skip-golangci-lint)     SKIP_GOLANGCI_LINT=1; shift ;;
     --skip-gopls)             SKIP_GOPLS=1; shift ;;
+    --skip-h2go)              SKIP_H2GO=1; shift ;;
     -h|--help)                usage ;;
     *)                        die "Unknown option: $1 (use --help)" ;;
   esac
@@ -879,6 +887,550 @@ PY_EOF
 GOPLS_MCP_EOF
   chmod 0755 "${H2GO_BIN_DIR}/gopls-mcp"
   log "Installed gopls-mcp CLI wrapper: ${H2GO_BIN_DIR}/gopls-mcp"
+fi
+
+# ---------------------------------------------------------------------------
+# Step 8: Build `h2go` + `h2go-mcp` (`_mcp-cine --role worker`) into /tmp/h2go/bin
+# ---------------------------------------------------------------------------
+if [[ "$SKIP_H2GO" -eq 0 ]]; then
+  H2GO_TARGET="${H2GO_BIN_DIR}/h2go"
+  if [[ ! -x "$H2GO_TARGET" ]] && command -v go >/dev/null 2>&1; then
+    H2GO_SRC=""
+    H2GO_TMP=""
+    if [[ -n "${REPO_PATHS[cine-harness2go]:-}" && -d "${REPO_PATHS[cine-harness2go]}/cmd/h2go" ]]; then
+      H2GO_SRC="${REPO_PATHS[cine-harness2go]}"
+    elif [[ -d "/tmp/cine-gemvm-repos/cine-harness2go/cmd/h2go" ]]; then
+      H2GO_SRC="/tmp/cine-gemvm-repos/cine-harness2go"
+    elif [[ -f "/tmp/cine-bundles/cine-harness2go.bundle" ]]; then
+      H2GO_TMP="$(mktemp -d /tmp/cine-h2go-src.XXXXXX)"
+      if git clone -q /tmp/cine-bundles/cine-harness2go.bundle "$H2GO_TMP" >/dev/null 2>&1; then
+        H2GO_SRC="$H2GO_TMP"
+      fi
+    fi
+    if [[ -n "$H2GO_SRC" && -d "${H2GO_SRC}/cmd/h2go" ]]; then
+      log "Building h2go CLI + cine-mcp server into ${H2GO_TARGET}..."
+      if ( cd "$H2GO_SRC" && GOWORK=off go build -o "$H2GO_TARGET" ./cmd/h2go ); then
+        log "Built h2go CLI: ${H2GO_TARGET}"
+      else
+        warn "Failed to build h2go from ${H2GO_SRC} (check Go version / GOPROXY)"
+      fi
+    fi
+    [[ -n "$H2GO_TMP" ]] && rm -rf "$H2GO_TMP"
+  fi
+
+  cat << 'H2GO_MCP_EOF' > "${H2GO_BIN_DIR}/h2go-mcp"
+#!/usr/bin/env bash
+# h2go-mcp — One-shot CLI wrapper around `h2go _mcp-cine --role worker`.
+# Installed in /tmp/h2go/bin/h2go-mcp by spannercg-omni-boot-gemvm.sh.
+#
+# Usage:
+#   h2go-mcp audit <repo-or-dir> [--base main] [--mode blocking|advisory]
+#   h2go-mcp ci <repo-or-dir> [./pkg/...] [--timeout-sec N]
+#   h2go-mcp export <repo-or-dir> --branch <prefix/slug> --title "<pr-title>" [--base main] [--dispatch-id <vm-id>] [--body "..."] [--out-dir /tmp/gem-out]
+#   h2go-mcp vocab [term]
+#   h2go-mcp impact <repo-or-dir> <Symbol...> [--depth 2]
+#   h2go-mcp plan <repo-or-dir> [section]
+#   h2go-mcp backlog <repo-or-dir> [deferred|resolved] [--bodies]
+#   h2go-mcp tools
+#   h2go-mcp call <tool-name> ['<json-args>'] [--dir <stage-dir>] [--repo <name>]
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PATH="${SELF_DIR}:/tmp/h2go/bin:/tmp/spannercg-runtime/node/bin:/tmp/spannercg-runtime/spannercg/node_modules/.bin:${HOME:-/root}/go/bin:/usr/local/go/bin:${PATH}"
+
+if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" || "$1" == "help" ]]; then
+  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+
+if ! command -v h2go >/dev/null 2>&1; then
+  echo "h2go-mcp: h2go binary not found on PATH (${PATH})" >&2
+  exit 1
+fi
+
+python3 - "$@" << 'PY_EOF'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+
+CANONICAL_REPOS = {
+    "cine-dock",
+    "cine-domain",
+    "cine-fx",
+    "cine-harness2go",
+    "cine-tools",
+    "staged",
+    "staged-tools",
+}
+
+args = sys.argv[1:]
+raw_mode = False
+if args and args[0] == "--raw":
+    raw_mode = True
+    args = args[1:]
+elif len(args) >= 2 and args[-1] == "--raw":
+    raw_mode = True
+    args = args[:-1]
+
+if not args:
+    sys.stderr.write("Usage: h2go-mcp <audit|ci|export|vocab|impact|plan|backlog|tools|call> [args...] [--raw]\n")
+    sys.exit(2)
+
+sub = args[0]
+rest = args[1:]
+
+def infer_repo_from_dir(d: str) -> str:
+    gomod = os.path.join(d, "go.mod")
+    if os.path.isfile(gomod):
+        try:
+            with open(gomod, "r", encoding="utf-8", errors="replace") as fh:
+                for ln in fh:
+                    ln = ln.strip()
+                    if ln.startswith("module "):
+                        mod = ln[len("module "):].strip().strip('"')
+                        parts = mod.split("/")
+                        if len(parts) >= 3 and parts[-1] in CANONICAL_REPOS:
+                            return parts[-1]
+        except OSError:
+            pass
+    base = os.path.basename(os.path.normpath(d))
+    if base in CANONICAL_REPOS:
+        return base
+    return ""
+
+def resolve_target(target: str, explicit_repo: str):
+    if os.path.isdir(target):
+        abs_dir = os.path.abspath(target)
+        rname = explicit_repo or infer_repo_from_dir(abs_dir)
+        if not rname:
+            sys.stderr.write(f"h2go-mcp: cannot infer cine-family repo name from {abs_dir}; pass --repo <name>\n")
+            sys.exit(2)
+        return rname, f"{rname}={abs_dir}"
+    if target in CANONICAL_REPOS:
+        return target, ""
+    sys.stderr.write(f"h2go-mcp: {target!r} is neither an existing directory nor a canonical repo ({sorted(CANONICAL_REPOS)})\n")
+    sys.exit(2)
+
+explicit_repo = ""
+out_dir = os.environ.get("H2GO_MCP_OUT_DIR", "/tmp/gem-out")
+repo_override = ""
+tool_name = ""
+tool_args = {}
+timeout_sec = 90.0
+
+# Extract common `--repo <name>` and `--out-dir <dir>` flags when present.
+cleaned = []
+i = 0
+while i < len(rest):
+    a = rest[i]
+    if a == "--repo" and i + 1 < len(rest):
+        explicit_repo = rest[i + 1].strip()
+        i += 2
+    elif a.startswith("--repo="):
+        explicit_repo = a.split("=", 1)[1].strip()
+        i += 1
+    elif a == "--out-dir" and i + 1 < len(rest):
+        out_dir = os.path.abspath(rest[i + 1].strip())
+        i += 2
+    elif a.startswith("--out-dir="):
+        out_dir = os.path.abspath(a.split("=", 1)[1].strip())
+        i += 1
+    else:
+        cleaned.append(a)
+        i += 1
+rest = cleaned
+
+if sub == "tools":
+    tool_name = "__list__"
+elif sub == "vocab":
+    tool_name = "domain.vocab"
+    if rest:
+        tool_args = {"term": rest[0]}
+elif sub == "audit":
+    if not rest:
+        sys.stderr.write("Usage: h2go-mcp audit <repo-or-dir> [--base main] [--mode blocking|advisory]\n")
+        sys.exit(2)
+    rname, repo_override = resolve_target(rest[0], explicit_repo)
+    base_ref = "main"
+    mode = "blocking"
+    j = 1
+    while j < len(rest):
+        if rest[j] in ("--base", "--base-ref") and j + 1 < len(rest):
+            base_ref = rest[j + 1]
+            j += 2
+        elif rest[j] == "--mode" and j + 1 < len(rest):
+            mode = rest[j + 1]
+            j += 2
+        else:
+            sys.stderr.write(f"h2go-mcp audit: unknown argument {rest[j]!r}\n")
+            sys.exit(2)
+    tool_name = "workspace.diff_audit"
+    tool_args = {"repo": rname, "base_ref": base_ref, "mode": mode}
+elif sub == "ci":
+    if not rest:
+        sys.stderr.write("Usage: h2go-mcp ci <repo-or-dir> [./pkg/...] [--timeout-sec N]\n")
+        sys.exit(2)
+    rname, repo_override = resolve_target(rest[0], explicit_repo)
+    pkgs = []
+    ci_tsec = 0
+    j = 1
+    while j < len(rest):
+        if rest[j] == "--timeout-sec":
+            if j + 1 >= len(rest):
+                sys.stderr.write("h2go-mcp ci: --timeout-sec requires an integer value\n")
+                sys.exit(2)
+            try:
+                ci_tsec = int(rest[j + 1])
+            except ValueError:
+                sys.stderr.write(f"h2go-mcp ci: invalid --timeout-sec {rest[j + 1]!r}\n")
+                sys.exit(2)
+            if ci_tsec <= 0:
+                sys.stderr.write("h2go-mcp ci: --timeout-sec must be > 0\n")
+                sys.exit(2)
+            j += 2
+        else:
+            pkgs.append(rest[j])
+            j += 1
+    tool_name = "ci.run"
+    tool_args = {"repo": rname}
+    if pkgs:
+        tool_args["pkgs"] = pkgs
+    if ci_tsec > 0:
+        tool_args["timeout_sec"] = ci_tsec
+    timeout_sec = max(1900.0, float(ci_tsec) + 60.0)
+elif sub == "export":
+    if not rest:
+        sys.stderr.write("Usage: h2go-mcp export <repo-or-dir> --branch <prefix/slug> --title \"<pr-title>\" [--base main] [--dispatch-id <vm-id>] [--body \"...\"]\n")
+        sys.exit(2)
+    rname, repo_override = resolve_target(rest[0], explicit_repo)
+    base_ref = "main"
+    branch = ""
+    title = ""
+    body = ""
+    dispatch_id = ""
+    origin = "gemvm"
+    j = 1
+    while j < len(rest):
+        flag = rest[j]
+        if flag in ("--base", "--base-ref") and j + 1 < len(rest):
+            base_ref = rest[j + 1]; j += 2
+        elif flag == "--branch" and j + 1 < len(rest):
+            branch = rest[j + 1]; j += 2
+        elif flag in ("--title", "--pr-title") and j + 1 < len(rest):
+            title = rest[j + 1]; j += 2
+        elif flag == "--body" and j + 1 < len(rest):
+            body = rest[j + 1]; j += 2
+        elif flag == "--dispatch-id" and j + 1 < len(rest):
+            dispatch_id = rest[j + 1]; j += 2
+        elif flag == "--origin" and j + 1 < len(rest):
+            origin = rest[j + 1]; j += 2
+        else:
+            sys.stderr.write(f"h2go-mcp export: unknown or incomplete flag {flag!r}\n")
+            sys.exit(2)
+    if not branch or not title:
+        sys.stderr.write("h2go-mcp export: --branch and --title are required\n")
+        sys.exit(2)
+    tool_name = "patch.export"
+    tool_args = {
+        "repo": rname,
+        "base_ref": base_ref,
+        "branch": branch,
+        "title": title,
+        "origin": origin,
+    }
+    if body:
+        tool_args["body"] = body
+    if dispatch_id:
+        tool_args["dispatch_id"] = dispatch_id
+elif sub == "impact":
+    if len(rest) < 2:
+        sys.stderr.write("Usage: h2go-mcp impact <repo-or-dir> <Symbol...> [--depth 2]\n")
+        sys.exit(2)
+    rname, repo_override = resolve_target(rest[0], explicit_repo)
+    seeds = []
+    depth = 0
+    j = 1
+    while j < len(rest):
+        if rest[j] == "--depth":
+            if j + 1 >= len(rest):
+                sys.stderr.write("h2go-mcp impact: --depth requires an integer value (1..4)\n")
+                sys.exit(2)
+            try:
+                depth = int(rest[j + 1])
+            except ValueError:
+                sys.stderr.write(f"h2go-mcp impact: invalid --depth {rest[j + 1]!r}\n")
+                sys.exit(2)
+            if depth < 1 or depth > 4:
+                sys.stderr.write("h2go-mcp impact: --depth must be in 1..4\n")
+                sys.exit(2)
+            j += 2
+        else:
+            seeds.append(rest[j]); j += 1
+    if not seeds:
+        sys.stderr.write("Usage: h2go-mcp impact <repo-or-dir> <Symbol...> [--depth 2]\n")
+        sys.exit(2)
+    tool_name = "preflight.impact"
+    tool_args = {"repo": rname, "seeds": seeds}
+    if depth > 0:
+        tool_args["depth"] = depth
+elif sub == "plan":
+    if not rest:
+        sys.stderr.write("Usage: h2go-mcp plan <repo-or-dir> [section]\n")
+        sys.exit(2)
+    rname, repo_override = resolve_target(rest[0], explicit_repo)
+    tool_name = "plan.read"
+    tool_args = {"repo": rname}
+    if len(rest) >= 2:
+        tool_args["section"] = rest[1]
+elif sub == "backlog":
+    if not rest:
+        sys.stderr.write("Usage: h2go-mcp backlog <repo-or-dir> [deferred|resolved] [--bodies]\n")
+        sys.exit(2)
+    rname, repo_override = resolve_target(rest[0], explicit_repo)
+    section = "deferred"
+    bodies = False
+    for tok in rest[1:]:
+        if tok == "--bodies":
+            bodies = True
+        elif tok in ("deferred", "resolved"):
+            section = tok
+        else:
+            sys.stderr.write(f"h2go-mcp backlog: unknown argument {tok!r}\n")
+            sys.exit(2)
+    tool_name = "backlog.list"
+    tool_args = {"repo": rname, "section": section, "bodies": bodies}
+elif sub == "call":
+    dir_override = ""
+    pos = []
+    j = 0
+    while j < len(rest):
+        if rest[j] == "--dir" and j + 1 < len(rest):
+            dir_override = rest[j + 1]; j += 2
+        else:
+            pos.append(rest[j]); j += 1
+    if not pos:
+        sys.stderr.write("Usage: h2go-mcp call <tool-name> ['{\"json\":\"args\"}'] [--dir <stage-dir>] [--repo <name>]\n")
+        sys.exit(2)
+    tool_name = pos[0]
+    if tool_name == "ci.run":
+        timeout_sec = 1900.0
+    if len(pos) >= 2 and pos[1].strip():
+        try:
+            parsed = json.loads(pos[1])
+        except json.JSONDecodeError as exc:
+            sys.stderr.write(f"h2go-mcp: invalid JSON arguments: {exc}\n")
+            sys.exit(2)
+        if not isinstance(parsed, dict):
+            sys.stderr.write("h2go-mcp: tool arguments must decode to a JSON object\n")
+            sys.exit(2)
+        tool_args = parsed
+    if dir_override:
+        rname, repo_override = resolve_target(dir_override, explicit_repo or str(tool_args.get("repo", "")))
+        tool_args.setdefault("repo", rname)
+else:
+    sys.stderr.write(f"h2go-mcp: unknown subcommand {sub!r}\n")
+    sys.exit(2)
+
+repos_root = os.environ.get("H2GO_MCP_REPOS_ROOT", "")
+if not repos_root:
+    if os.path.isdir("/tmp/cine-gemvm-repos"):
+        repos_root = "/tmp/cine-gemvm-repos"
+    elif os.path.isdir(os.path.expanduser("~/cine")):
+        repos_root = os.path.expanduser("~/cine")
+    else:
+        repos_root = "/tmp/cine-gemvm-repos"
+        os.makedirs(repos_root, exist_ok=True)
+
+graph_dir = os.environ.get("H2GO_MCP_GRAPH", "")
+if not graph_dir:
+    if os.path.isdir("/tmp/cine-graph-all"):
+        graph_dir = "/tmp/cine-graph-all"
+    elif os.path.isdir(os.path.expanduser("~/.local/share/cine-graph-all")):
+        graph_dir = os.path.expanduser("~/.local/share/cine-graph-all")
+
+state_dir = os.environ.get("H2GO_MCP_STATE_DIR", "/tmp/h2go/state")
+os.makedirs(state_dir, mode=0o700, exist_ok=True)
+try:
+    os.chmod(state_dir, 0o700)
+except OSError:
+    pass
+os.makedirs(out_dir, exist_ok=True)
+
+cmd = [
+    "h2go", "_mcp-cine",
+    "--role", "worker",
+    "--repos-root", repos_root,
+    "--out-dir", out_dir,
+    "--state-dir", state_dir,
+    "--bundles-dir", os.environ.get("H2GO_MCP_BUNDLES_DIR", "/tmp/cine-bundles"),
+]
+if graph_dir:
+    cmd.extend(["--graph", graph_dir])
+if repo_override:
+    cmd.extend(["--repo-override", repo_override])
+
+env = os.environ.copy()
+env.setdefault("GOWORK", "off")
+env.setdefault("REQUIRE_LINT", "1")
+
+stderr_tmp = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+proc = subprocess.Popen(
+    cmd,
+    env=env,
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=stderr_tmp,
+    text=True,
+)
+
+timed_out = False
+def watchdog():
+    global timed_out
+    timed_out = True
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+timer = threading.Timer(timeout_sec, watchdog)
+timer.daemon = True
+timer.start()
+
+def read_stderr_tail() -> str:
+    try:
+        stderr_tmp.flush()
+        stderr_tmp.seek(0)
+        data = stderr_tmp.read()
+        return data[-4096:] if len(data) > 4096 else data
+    except Exception:
+        return ""
+
+def send(msg):
+    try:
+        proc.stdin.write(json.dumps(msg) + "\n")
+        proc.stdin.flush()
+    except (BrokenPipeError, OSError):
+        pass
+
+def recv_id(want_id):
+    while True:
+        line = proc.stdout.readline()
+        if not line:
+            err_tail = read_stderr_tail()
+            if timed_out:
+                sys.stderr.write(f"h2go-mcp: timed out after {int(timeout_sec)}s\n")
+                sys.exit(124)
+            sys.stderr.write(f"h2go _mcp-cine exited before replying to id={want_id}: {err_tail}\n")
+            sys.exit(1)
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("id") == want_id:
+            return msg
+
+try:
+    send({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2026-07-28",
+            "capabilities": {},
+            "clientInfo": {"name": "h2go-mcp-cli", "version": "1.0.0"},
+        },
+    })
+    recv_id(1)
+    send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    if tool_name == "__list__":
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        resp = recv_id(2)
+        if raw_mode:
+            print(json.dumps(resp.get("result") if resp.get("result") is not None else resp, indent=2))
+            if "error" in resp:
+                sys.exit(1)
+        elif "error" in resp:
+            sys.stderr.write("h2go-mcp error: " + json.dumps(resp["error"]) + "\n")
+            sys.exit(1)
+        else:
+            for t in (resp.get("result") or {}).get("tools") or []:
+                desc = (t.get("description") or "").strip().splitlines()[0] if t.get("description") else ""
+                print(f"{t.get('name'):24s}  {desc}")
+    else:
+        send({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": tool_name, "arguments": tool_args},
+        })
+        resp = recv_id(3)
+        res_obj = resp.get("result") if isinstance(resp.get("result"), dict) else {}
+        sc = res_obj.get("structuredContent") if isinstance(res_obj.get("structuredContent"), dict) else {}
+
+        domain_failed = False
+        if tool_name == "ci.run" and sc.get("passed") is False:
+            domain_failed = True
+        if tool_name == "workspace.diff_audit":
+            if sc.get("verdict_clean") is False:
+                domain_failed = True
+            elif tool_args.get("mode", "blocking") != "advisory" and sc.get("blocking_count", 0) > 0:
+                domain_failed = True
+
+        if raw_mode:
+            payload = resp.get("result") if resp.get("result") is not None else resp.get("error")
+            print(json.dumps(payload, indent=2))
+            if "error" in resp or res_obj.get("isError") or domain_failed:
+                sys.exit(1)
+        elif "error" in resp:
+            sys.stderr.write("h2go-mcp error: " + json.dumps(resp["error"]) + "\n")
+            sys.exit(1)
+        else:
+            printed = False
+            for item in res_obj.get("content") or []:
+                if item.get("type") == "text":
+                    txt = item.get("text", "")
+                    if txt:
+                        printed = True
+                        print(txt, end="" if txt.endswith("\n") else "\n")
+                else:
+                    printed = True
+                    print(json.dumps(item, indent=2))
+            if not printed and sc:
+                print(json.dumps(sc, indent=2))
+            if res_obj.get("isError") or domain_failed:
+                sys.exit(1)
+finally:
+    timer.cancel()
+    try:
+        if proc.stdin:
+            proc.stdin.close()
+    except Exception:
+        pass
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=1.0)
+    except Exception:
+        pass
+    try:
+        stderr_tmp.close()
+    except Exception:
+        pass
+PY_EOF
+H2GO_MCP_EOF
+  chmod 0755 "${H2GO_BIN_DIR}/h2go-mcp"
+  log "Installed h2go-mcp CLI wrapper: ${H2GO_BIN_DIR}/h2go-mcp"
 fi
 
 log "GemVM toolchain ready in ${H2GO_BIN_DIR}:"

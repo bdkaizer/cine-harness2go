@@ -18,7 +18,10 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/procx"
 )
 
-var safeGitRefRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/~^-]{0,127}$`)
+var (
+	safeGitRefRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/~^-]{0,127}$`)
+	safeTagIDRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+)
 
 func validGitRef(ref string) bool {
 	return safeGitRefRe.MatchString(ref) && !strings.Contains(ref, "..")
@@ -186,6 +189,8 @@ func runPatchExport(ctx context.Context, s *Server, args json.RawMessage, _ *Tas
 		Branch       string `json:"branch"`
 		Title        string `json:"title"`
 		Body         string `json:"body"`
+		DispatchID   string `json:"dispatch_id"`
+		Origin       string `json:"origin"`
 		CIReceipt    string `json:"ci_receipt"`
 		RequireCI    *bool  `json:"require_ci"`
 		ApprovalID   string `json:"approval_id"`
@@ -205,6 +210,14 @@ func runPatchExport(ctx context.Context, s *Server, args json.RawMessage, _ *Tas
 	}
 	if title == "" {
 		return toolOutput{}, fmt.Errorf("title is required")
+	}
+	dispatchID := strings.TrimSpace(a.DispatchID)
+	if dispatchID != "" && (!safeTagIDRe.MatchString(dispatchID) || strings.Contains(dispatchID, "..")) {
+		return toolOutput{}, fmt.Errorf("invalid dispatch_id %q", a.DispatchID)
+	}
+	origin := strings.TrimSpace(a.Origin)
+	if origin != "" && (!safeTagIDRe.MatchString(origin) || strings.Contains(origin, "..")) {
+		return toolOutput{}, fmt.Errorf("invalid origin %q", a.Origin)
 	}
 
 	baseRef := strings.TrimSpace(a.BaseRef)
@@ -259,12 +272,14 @@ func runPatchExport(ctx context.Context, s *Server, args json.RawMessage, _ *Tas
 	// Tier 2 Hard Human Gate: unverified orchestrator export (`require_ci: false` without green receipt).
 	if !requireCI && !hasReceipt && !s.opts.AutoApproveRisky {
 		digest := CanonicalArgsDigest("patch.export", map[string]any{
-			"repo":       a.Repo,
-			"base_sha":   baseSHA,
-			"head_sha":   headSHA,
-			"branch":     branch,
-			"title":      title,
-			"require_ci": false,
+			"repo":        a.Repo,
+			"base_sha":    baseSHA,
+			"head_sha":    headSHA,
+			"branch":      branch,
+			"title":       title,
+			"dispatch_id": dispatchID,
+			"origin":      origin,
+			"require_ci":  false,
 		})
 		if strings.TrimSpace(a.ApprovalID) == "" {
 			preview := map[string]any{
@@ -274,6 +289,12 @@ func runPatchExport(ctx context.Context, s *Server, args json.RawMessage, _ *Tas
 				"base_sha": baseSHA,
 				"head_sha": headSHA,
 				"title":    title,
+			}
+			if dispatchID != "" {
+				preview["dispatch_id"] = dispatchID
+			}
+			if origin != "" {
+				preview["origin"] = origin
 			}
 			return s.stageHumanApproval("patch.export", a.Repo, fmt.Sprintf("Export unverified patch on %s (%s) without green CI receipt", a.Repo, branch), digest, preview)
 		}
@@ -331,6 +352,8 @@ func runPatchExport(ctx context.Context, s *Server, args json.RawMessage, _ *Tas
 		PRTitle:         title,
 		PRBody:          strings.TrimSpace(a.Body),
 		CIPassed:        hasReceipt,
+		DispatchID:      dispatchID,
+		Origin:          origin,
 		Timestamp:       s.now().UTC(),
 	})
 	if err != nil {
@@ -353,6 +376,12 @@ func runPatchExport(ctx context.Context, s *Server, args json.RawMessage, _ *Tas
 	}
 	if receiptTok != "" {
 		data["ci_receipt"] = receiptTok
+	}
+	if dispatchID != "" {
+		data["dispatch_id"] = dispatchID
+	}
+	if origin != "" {
+		data["origin"] = origin
 	}
 	summary := fmt.Sprintf("Exported `%s` + `%s` (`ci_passed=%v`).", filepath.Base(patchPath), filepath.Base(metaPath), hasReceipt)
 	return toolOutput{Summary: summary, Data: data}, nil

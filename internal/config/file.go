@@ -78,7 +78,7 @@ type GoplsConfig struct {
 }
 
 // GemVMConfig configures `h2go gemvm` pack/ingest/integrate defaults for
-// the Google Drive (`gdrive/gem/git/{in,out}`) + `github-vm-sync` workflow.
+// the Google Drive (`gdrive/gem/git/{in,out}`) + `h2go-connect` workflow.
 type GemVMConfig struct {
 	InDir            string `json:"in_dir,omitempty"`
 	OutDir           string `json:"out_dir,omitempty"`

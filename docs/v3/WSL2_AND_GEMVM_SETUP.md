@@ -53,7 +53,7 @@ Legacy Docker / Spanner Omni (`127.0.0.1:15000` and per-repo `spannercg.json`) i
 - **Prerequisites on Gram:** Node 22+ (`@google-cloud/spannercg` installed globally via `npm i -g @google-cloud/spannercg`), `scip-go` (`go install github.com/scip-code/scip-go/cmd/scip-go@latest`), and `xz-utils`.
 
 ### On Gemini Sandbox VM (`gemvm`)
-- **Bootstrap:** Handled automatically by `connect <repo>+` (`github-vm-sync/SKILL.md`), which invokes `gdrive/gem/git/spannercg-omni-boot-gemvm.sh`:
+- **Bootstrap:** Handled automatically by `connect` (`h2go-connect.md`), which invokes `gdrive/gem/git/spannercg-omni-boot-gemvm.sh`:
   ```bash
   bash spannercg-omni-boot-gemvm.sh \
     --bundle /tmp/cine-in/cine-workspace.tar.gz \
@@ -66,12 +66,16 @@ Legacy Docker / Spanner Omni (`127.0.0.1:15000` and per-repo `spannercg.json`) i
   4. Offline-compiled `/tmp/h2go/bin/convergence-queue` (from `cine-tools.bundle` in `< 1s`)
   5. Verified `/tmp/h2go/bin/golangci-lint` `v2.15.0`
   6. Official Go language MCP server `/tmp/h2go/bin/gopls` + `/tmp/h2go/bin/gopls-mcp` (`diag`, `api`, `refs`, `context`, `search`, `rename`, `workspace`, `vulncheck`)
-- **Querying SpannerCG & `gopls-mcp` on GemVM:**
+  7. Native `/tmp/h2go/bin/h2go` + `/tmp/h2go/bin/h2go-mcp` worker-role `cine-mcp` wrapper (`audit`, `ci`, `export`, `vocab`, `impact`, `plan`, `backlog`)
+- **Querying SpannerCG, `gopls-mcp`, & `h2go-mcp` on GemVM:**
   ```bash
   export PATH="/tmp/h2go/bin:$PATH"
   cg-explore /tmp/cine-graph-all "Mailbox.Renew Supervisor"
   gopls-mcp api "$WORKDIR/cine-fx" github.com/bdkaizer/cine-domain/pkg/cine
   gopls-mcp diag "$WORKDIR/cine-fx"
+  h2go-mcp audit "$WORKDIR/cine-fx" --base main
+  h2go-mcp ci "$WORKDIR/cine-fx"
+  h2go-mcp export "$WORKDIR/cine-fx" --branch feat/my-change --title "feat: ..."
   ```
 - **Refreshing After Edits in `$WORKDIR`:**
   ```bash
