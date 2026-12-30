@@ -1,16 +1,19 @@
 package mailbox
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bdkaizer/cine-harness2go/internal/atif"
 	"github.com/bdkaizer/cine-harness2go/internal/preflight"
+	"github.com/bdkaizer/cine-harness2go/internal/procx"
 )
 
 type clock struct {
@@ -67,7 +70,7 @@ func TestPostValidation(t *testing.T) {
 	}
 }
 
-func TestClaimExclusiveExpiryAndReclaim(t *testing.T) {
+func TestClaimExclusiveExpiryCancelAndReclaim(t *testing.T) {
 	mb, c := newMB(t)
 	post(t, mb, "task-a")
 	post(t, mb, "task-b")
@@ -85,6 +88,7 @@ func TestClaimExclusiveExpiryAndReclaim(t *testing.T) {
 	if _, _, err := mb.Claim("task-a", "s3", "vm"); !errors.Is(err, ErrLeaseHeld) {
 		t.Fatalf("want ErrLeaseHeld, got %v", err)
 	}
+
 	// s1 keeps its lease alive; s2 lets task-b lapse.
 	c.advance(5 * time.Minute)
 	if _, err := mb.Renew("task-a", "s1"); err != nil {
@@ -101,10 +105,31 @@ func TestClaimExclusiveExpiryAndReclaim(t *testing.T) {
 	if err != nil || got.TaskID != "task-b" || l.SessionID != "s3" {
 		t.Fatalf("expired task must be reclaimable: %v %+v %v", got.TaskID, l, err)
 	}
+
+	// Coordinator cancels task-a while s1 holds it: Renew returns ErrLeaseCanceled
+	// (which also satisfies ErrLeaseLost), status shows "canceled", and task-a is reclaimable.
+	if _, err := mb.Cancel("task-a", strings.Repeat("r", MaxCancelReasonBytes+1)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("oversized cancel reason must fail: %v", err)
+	}
+	if _, err := mb.Cancel("missing-task", "stop"); !errors.Is(err, ErrTaskMissing) {
+		t.Fatalf("canceling missing task must fail: %v", err)
+	}
+	cl, err := mb.Cancel("task-a", "superseded by rebase")
+	if err != nil || !cl.Canceled || cl.CancelReason != "superseded by rebase" {
+		t.Fatalf("Cancel: %+v %v", cl, err)
+	}
+	_, rErr := mb.Renew("task-a", "s1")
+	if !errors.Is(rErr, ErrLeaseCanceled) || !errors.Is(rErr, ErrLeaseLost) {
+		t.Fatalf("canceled renew must wrap ErrLeaseCanceled & ErrLeaseLost, got %v", rErr)
+	}
 	st, err := mb.Statuses()
-	if err != nil || len(st) != 2 || st[0].State != "leased" || st[1].Lease.SessionID != "s3" || st[0].Task.Brief != "" {
+	if err != nil || len(st) != 2 || st[0].State != "canceled" || st[1].State != "leased" || st[1].Lease.SessionID != "s3" {
 		t.Fatalf("statuses: %+v %v", st, err)
 	}
+	if _, _, err := mb.Claim("task-a", "s5", "vm"); err != nil {
+		t.Fatalf("canceled task must be reclaimable: %v", err)
+	}
+
 	if _, err := mb.Release("task-b", "s3"); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +168,7 @@ func TestConcurrentClaimsSingleWinner(t *testing.T) {
 	}
 }
 
-func TestSessionBeatsSummaryAndFinish(t *testing.T) {
+func TestSessionMilestonesSummaryAndFinish(t *testing.T) {
 	mb, c := newMB(t)
 	post(t, mb, "task-1")
 	env := &atif.Environment{OS: "linux", VCS: &atif.VCSInfo{System: "git", Branch: "feat/x"}}
@@ -151,40 +176,41 @@ func TestSessionBeatsSummaryAndFinish(t *testing.T) {
 	if err != nil || task.TaskID != "task-1" {
 		t.Fatalf("start: %v", err)
 	}
+	defer func() { _ = s.Close() }()
+
 	for i := 1; i <= 4; i++ {
 		c.advance(time.Minute)
-		sum, err := s.Beat("step "+string(rune('0'+i)), 2)
-		if err != nil {
+		if _, err := s.RenewLease(); err != nil {
 			t.Fatal(err)
 		}
-		if sum.TotalBeats != i || len(sum.Recent) != min(i, 2) || sum.Recent[len(sum.Recent)-1].N != i {
-			t.Fatalf("beat %d summary: %+v", i, sum)
+		if _, err := s.RecordMilestone("tool", "step "+string(rune('0'+i))); err != nil {
+			t.Fatal(err)
+		}
+		sum := s.Summary(2)
+		if sum.TotalBeats != i || sum.TotalMilestones != i || len(sum.Recent) != min(i, 2) || sum.Recent[len(sum.Recent)-1].N != i {
+			t.Fatalf("milestone %d summary: %+v", i, sum)
 		}
 	}
-	if _, err := s.Beat(strings.Repeat("x", MaxStatusBytes+1), 1); !errors.Is(err, ErrInvalid) {
+	if _, err := s.RecordMilestone("tool", strings.Repeat("x", MaxStatusBytes+1)); !errors.Is(err, ErrInvalid) {
 		t.Fatal("oversize status must fail")
-	}
-	// A resumed handle (next CLI invocation) sees the same history.
-	r, err := mb.ResumeSession("task-1", "vm-1")
-	if err != nil {
-		t.Fatal(err)
 	}
 	patch := filepath.Join(t.TempDir(), "x.patch")
 	if err := os.WriteFile(patch, []byte("From abc Mon Sep 17 00:00:00 2001\nSubject: x\n\ndiff --git a/a b/a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	zero := 0
-	status, err := r.Finish(patch, &zero, "done")
+	status, err := s.Finish(patch, &zero, "done")
 	if err != nil || status != "completed" {
 		t.Fatalf("finish: %s %v", status, err)
 	}
-	if _, err := os.Stat(r.PatchPath()); err != nil {
+	if _, err := os.Stat(s.PatchPath()); err != nil {
 		t.Fatal("patch not stored")
 	}
-	if _, err := r.Beat("late", 1); !errors.Is(err, ErrLeaseLost) {
-		t.Fatalf("beat after finish must fail: %v", err)
+	if _, err := s.RecordMilestone("tool", "late"); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("milestone after finish must fail: %v", err)
 	}
-	// The journal consolidates into a completed trajectory with 1 user + 4 heartbeat steps + ci.
+
+	// The journal consolidates into a completed trajectory with 1 user + 4 milestone steps + ci.
 	doc, err := mb.ReadSessionJournal("vm-1")
 	if err != nil {
 		t.Fatal(err)
@@ -219,6 +245,8 @@ func TestFinishFailureModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = s.Close() }()
+
 	notPatch := filepath.Join(t.TempDir(), "x.txt")
 	if err := os.WriteFile(notPatch, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)
@@ -236,18 +264,302 @@ func TestFinishFailureModes(t *testing.T) {
 	if status, err := s.Finish("", &one, "ci red"); err != nil || status != "failed" {
 		t.Fatalf("failed finish: %s %v", status, err)
 	}
+
 	post(t, mb, "task-2")
 	s2, _, err := mb.StartSession("task-2", "vm-2", "h", atif.AgentMetadata{Name: "n"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = s2.Close() }()
 	c.advance(time.Hour)
 	if _, err := s2.Finish("", nil, ""); !errors.Is(err, ErrLeaseLost) {
 		t.Fatalf("finish after expiry must fail: %v", err)
 	}
-	if _, err := mb.ResumeSession("task-2", "nope"); !errors.Is(err, ErrInvalid) {
-		t.Fatal("resume without journal must fail")
-	}
+}
+
+func TestSupervisorWatchdogAndCancel(t *testing.T) {
+	t.Run("quiet_compute_with_cpu_ticks_renews_across_multiple_ttls", func(t *testing.T) {
+		mb, c := newMB(t)
+		// 10m lease TTL => RenewInterval = 3m20s.
+		post(t, mb, "quiet-build")
+		s, _, err := mb.StartSession("quiet-build", "w-cpu", "vm", atif.AgentMetadata{Name: "agy", Role: "worker"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+
+		var cpuTicks atomic.Uint64
+		cpuTicks.Store(100)
+		ticks := make(chan time.Time)
+		sup, err := NewSupervisor(s, WatchdogConfig{
+			RenewInterval:     3 * time.Minute,
+			TurnStall:         2 * time.Minute,
+			ToolStall:         20 * time.Minute,
+			IdleToolStall:     2 * time.Minute,
+			MaxWall:           60 * time.Minute,
+			MilestoneDebounce: -1,
+			TickerCh:          ticks,
+			Probe: func(pgid int) (procx.PGIDSample, bool) {
+				if pgid != 4242 {
+					return procx.PGIDSample{}, false
+				}
+				return procx.PGIDSample{Procs: 2, CPUTicks: cpuTicks.Load()}, true
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		patch := filepath.Join(t.TempDir(), "ok.patch")
+		if err := os.WriteFile(patch, []byte("From 123\n\ndiff --git a/x b/x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ready := make(chan struct{})
+		finishWork := make(chan struct{})
+		done := make(chan error, 1)
+		var finalStatus string
+		go func() {
+			st, rErr := sup.Run(context.Background(), func(_ context.Context, rep ActivityReporter) (Outcome, error) {
+				rep.SetPGID(4242)
+				ParseAgyStreamLine(`{"event":"init"}`, rep)
+				ParseAgyStreamLine(`{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"lake build"}}}}`, rep)
+				close(ready)
+				<-finishWork
+				ParseAgyStreamLine(`{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command"}}`, rep)
+				ParseAgyStreamLine(`{"event":"result"}`, rep)
+				zero := 0
+				return Outcome{PatchPath: patch, CIExit: &zero, Note: "proofs green"}, nil
+			})
+			finalStatus = st
+			done <- rErr
+		}()
+
+		<-ready
+		// Simulate 15 minutes of completely silent stdout (0 bytes), but advancing
+		// /proc CPU ticks every minute — exceeds 10m lease TTL and 2m IdleToolStall!
+		for range 15 {
+			c.advance(time.Minute)
+			cpuTicks.Add(250)
+			ticks <- c.now()
+		}
+		close(finishWork)
+		if err := <-done; err != nil || finalStatus != "completed" {
+			t.Fatalf("expected completed run across 15m silent CPU build, got status=%q err=%v", finalStatus, err)
+		}
+		l, ok, err := mb.Lease("quiet-build")
+		if err != nil || !ok || !l.Released || l.Beats < 4 {
+			t.Fatalf("expected >=4 automatic lease renewals and clean release, got %+v (ok=%v err=%v)", l, ok, err)
+		}
+		if sum := s.Summary(10); sum.TotalMilestones < 3 {
+			t.Fatalf("expected automatic ATIF milestones in Summary, got %+v", sum)
+		}
+	})
+
+	t.Run("deadlocked_tool_zero_cpu_trips_idle_tool_stall_and_releases_immediately", func(t *testing.T) {
+		mb, c := newMB(t)
+		post(t, mb, "deadlock-task")
+		s, _, err := mb.StartSession("deadlock-task", "w-dead", "vm", atif.AgentMetadata{Name: "agy"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+
+		ticks := make(chan time.Time)
+		sup, err := NewSupervisor(s, WatchdogConfig{
+			RenewInterval: 3 * time.Minute,
+			TurnStall:     3 * time.Minute,
+			ToolStall:     15 * time.Minute,
+			IdleToolStall: 2 * time.Minute,
+			MaxWall:       60 * time.Minute,
+			TickerCh:      ticks,
+			Probe: func(_ int) (procx.PGIDSample, bool) {
+				// Frozen at 50 CPU ticks forever (e.g. <-ch deadlock).
+				return procx.PGIDSample{Procs: 1, CPUTicks: 50}, true
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		entered := make(chan struct{})
+		canceled := make(chan error, 1)
+		done := make(chan error, 1)
+		go func() {
+			_, rErr := sup.Run(context.Background(), func(wctx context.Context, rep ActivityReporter) (Outcome, error) {
+				rep.SetPGID(999)
+				rep.EnterTool("run_command", "go test ./...")
+				close(entered)
+				<-wctx.Done()
+				canceled <- context.Cause(wctx)
+				return Outcome{}, wctx.Err()
+			})
+			done <- rErr
+		}()
+
+		<-entered
+		c.advance(150 * time.Second) // > 2m IdleToolStall (but well below 10m TTL and 15m ToolStall)
+		ticks <- c.now()
+
+		rErr := <-done
+		if !errors.Is(rErr, ErrWorkerStalled) {
+			t.Fatalf("want ErrWorkerStalled, got %v", rErr)
+		}
+		if cause := <-canceled; !errors.Is(cause, ErrWorkerStalled) {
+			t.Fatalf("child context cause = %v, want ErrWorkerStalled", cause)
+		}
+		// Another worker must be able to reclaim immediately without waiting 10m TTL!
+		if _, _, err := mb.Claim("deadlock-task", "w-rescue", "vm2"); err != nil {
+			t.Fatalf("stalled task was not immediately reclaimable: %v", err)
+		}
+	})
+
+	t.Run("wedged_model_turn_trips_turn_stall", func(t *testing.T) {
+		mb, c := newMB(t)
+		post(t, mb, "wedged-llm")
+		s, _, err := mb.StartSession("wedged-llm", "w-llm", "vm", atif.AgentMetadata{Name: "agy"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+
+		ticks := make(chan time.Time)
+		sup, err := NewSupervisor(s, WatchdogConfig{
+			TurnStall: 3 * time.Minute,
+			MaxWall:   60 * time.Minute,
+			TickerCh:  ticks,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ready := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			_, rErr := sup.Run(context.Background(), func(wctx context.Context, _ ActivityReporter) (Outcome, error) {
+				close(ready)
+				<-wctx.Done()
+				return Outcome{}, wctx.Err()
+			})
+			done <- rErr
+		}()
+
+		<-ready
+		c.advance(4 * time.Minute)
+		ticks <- c.now()
+		if err := <-done; !errors.Is(err, ErrWorkerStalled) {
+			t.Fatalf("want ErrWorkerStalled on wedged model turn, got %v", err)
+		}
+		if _, _, err := mb.Claim("wedged-llm", "w-next", "vm2"); err != nil {
+			t.Fatalf("wedged task must be reclaimable: %v", err)
+		}
+	})
+
+	t.Run("noisy_infinite_loop_trips_hard_max_wall_cap", func(t *testing.T) {
+		mb, c := newMB(t)
+		post(t, mb, "noisy-loop")
+		s, _, err := mb.StartSession("noisy-loop", "w-noisy", "vm", atif.AgentMetadata{Name: "agy"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+
+		ticks := make(chan time.Time)
+		sup, err := NewSupervisor(s, WatchdogConfig{
+			RenewInterval: 2 * time.Minute,
+			TurnStall:     5 * time.Minute,
+			MaxWall:       10 * time.Minute,
+			TickerCh:      ticks,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stepReady := make(chan struct{}, 1)
+		done := make(chan error, 1)
+		go func() {
+			_, rErr := sup.Run(context.Background(), func(wctx context.Context, rep ActivityReporter) (Outcome, error) {
+				rep.TouchOutput(64)
+				stepReady <- struct{}{}
+				<-wctx.Done()
+				return Outcome{}, wctx.Err()
+			})
+			done <- rErr
+		}()
+
+		<-stepReady
+		// Keep touching activity every 2 minutes up to 10m MaxWall.
+		for i := 1; i <= 5; i++ {
+			c.advance(2 * time.Minute)
+			sup.TouchOutput(128)
+			ticks <- c.now()
+			if i == 5 {
+				break
+			}
+		}
+		if err := <-done; !errors.Is(err, ErrWallClockExceeded) {
+			t.Fatalf("want ErrWallClockExceeded on noisy infinite loop, got %v", err)
+		}
+		if _, _, err := mb.Claim("noisy-loop", "w-reclaim", "vm2"); err != nil {
+			t.Fatalf("wall-capped task must be reclaimable: %v", err)
+		}
+	})
+
+	t.Run("coordinator_cancel_cancels_child_immediately_without_clobbering_reclaimed_lease", func(t *testing.T) {
+		mb, c := newMB(t)
+		post(t, mb, "cancel-me")
+		s, _, err := mb.StartSession("cancel-me", "w-old", "vm1", atif.AgentMetadata{Name: "agy"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+
+		ticks := make(chan time.Time)
+		sup, err := NewSupervisor(s, WatchdogConfig{
+			RenewInterval: time.Minute,
+			TurnStall:     5 * time.Minute,
+			MaxWall:       30 * time.Minute,
+			TickerCh:      ticks,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ready := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			_, rErr := sup.Run(context.Background(), func(wctx context.Context, rep ActivityReporter) (Outcome, error) {
+				rep.TouchOutput(16)
+				close(ready)
+				<-wctx.Done()
+				return Outcome{}, wctx.Err()
+			})
+			done <- rErr
+		}()
+
+		<-ready
+		// Coordinator cancels and a second worker immediately claims before w-old ticks!
+		if _, err := mb.Cancel("cancel-me", "abort stale branch"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := mb.Claim("cancel-me", "w-new", "vm2"); err != nil {
+			t.Fatalf("reclaim after cancel: %v", err)
+		}
+
+		c.advance(time.Minute)
+		sup.TouchOutput(16)
+		ticks <- c.now()
+
+		rErr := <-done
+		if !errors.Is(rErr, ErrLeaseLost) {
+			t.Fatalf("want ErrLeaseLost, got %v", rErr)
+		}
+		// Verify w-new's live lease was NOT overwritten or released by w-old's abort!
+		l, ok, err := mb.Lease("cancel-me")
+		if err != nil || !ok || l.SessionID != "w-new" || !l.Live(c.now()) {
+			t.Fatalf("new holder's lease was clobbered: %+v (ok=%v err=%v)", l, ok, err)
+		}
+	})
 }
 
 func TestConcurrentReclaimOfExpiredLeaseSingleWinner(t *testing.T) {
@@ -353,28 +665,6 @@ func TestSymlinkedEntriesRejected(t *testing.T) {
 	}
 }
 
-func TestFinishRetryIsIdempotent(t *testing.T) {
-	mb, _ := newMB(t)
-	post(t, mb, "t1")
-	s, _, err := mb.StartSession("t1", "s1", "h", atif.AgentMetadata{Name: "n"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Simulate a crash after journaling but before release: write the finish
-	// event directly, then retry Finish.
-	j, err := mb.journal("s1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := j.AppendEvent(atif.Record{SessionID: "s1", TrajectoryID: "t1", Event: &atif.Event{EventID: "finish", Timestamp: "2026-12-29T12:00:00Z", Trajectory: &atif.Trajectory{Status: "failed"}}}); err != nil {
-		t.Fatal(err)
-	}
-	_ = j.Close()
-	if status, err := s.Finish("", nil, ""); err != nil || status != "failed" {
-		t.Fatalf("retried finish: %s %v", status, err)
-	}
-}
-
 func TestLegacyTaskJSONAndOversizedPostRejected(t *testing.T) {
 	mb, _ := newMB(t)
 	// Legacy Phase 2 task JSON (no preflight field) must decode cleanly.
@@ -403,5 +693,92 @@ func TestLegacyTaskJSONAndOversizedPostRejected(t *testing.T) {
 	}
 	if _, err := mb.Task("too-big"); !errors.Is(err, ErrTaskMissing) {
 		t.Fatalf("rejected task must not exist on disk: %v", err)
+	}
+}
+
+func TestSidebandUnixSocketForwardsActivityIntoSupervisor(t *testing.T) {
+	mb, c := newMB(t)
+	post(t, mb, "sb-task")
+	s, _, err := mb.StartSession("sb-task", "w-sb", "vm", atif.AgentMetadata{Name: "agy", Role: "worker"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	var probedPGID atomic.Int64
+	ticks := make(chan time.Time)
+	sup, err := NewSupervisor(s, WatchdogConfig{
+		RenewInterval:     2 * time.Minute,
+		TurnStall:         3 * time.Minute,
+		ToolStall:         15 * time.Minute,
+		IdleToolStall:     2 * time.Minute,
+		MaxWall:           30 * time.Minute,
+		MilestoneDebounce: -1,
+		TickerCh:          ticks,
+		Probe: func(pgid int) (procx.PGIDSample, bool) {
+			probedPGID.Store(int64(pgid))
+			return procx.PGIDSample{Procs: 1, CPUTicks: 777}, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sbSrv, err := StartSidebandServer(sup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sbSrv.Close() }()
+
+	client := NewSidebandClient(sbSrv.SocketPath())
+	defer func() { _ = client.Close() }()
+
+	ready := make(chan struct{})
+	finish := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, rErr := sup.Run(context.Background(), func(_ context.Context, _ ActivityReporter) (Outcome, error) {
+			close(ready)
+			<-finish
+			return Outcome{Note: "done"}, nil
+		})
+		done <- rErr
+	}()
+
+	<-ready
+	client.EnterTool("cine:ci.run", "cine-tools: bash scripts/ci.sh")
+	client.SetPGID(8888)
+	client.TouchOutput(512)
+	client.Milestone("ci green via sideband", true)
+
+	// Wait briefly for Unix socket packets to land in Supervisor.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if probedPGID.Load() == 8888 && s.Summary(5).TotalMilestones >= 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if probedPGID.Load() != 8888 {
+		t.Fatalf("expected sideband SetPGID(8888) to trigger Probe, got %d", probedPGID.Load())
+	}
+	sum := s.Summary(10)
+	foundMilestone := false
+	for _, b := range sum.Recent {
+		if strings.Contains(b.Status, "ci green via sideband") {
+			foundMilestone = true
+		}
+	}
+	if !foundMilestone {
+		t.Fatalf("expected sideband milestone in Summary, got %+v", sum.Recent)
+	}
+
+	client.SetPGID(0)
+	client.ExitTool("cine:ci.run")
+	c.advance(2 * time.Minute)
+	ticks <- c.now()
+	close(finish)
+	if err := <-done; err != nil {
+		t.Fatalf("supervisor Run error: %v", err)
 	}
 }

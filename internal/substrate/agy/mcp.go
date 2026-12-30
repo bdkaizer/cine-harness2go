@@ -255,11 +255,20 @@ func buildCineMCPServer(wsDir string, cfg CineMCPOptions, goCache, goModCache, g
 	if hostPath := os.Getenv("PATH"); hostPath != "" {
 		envMap["PATH"] = hostPath
 	}
+	if sock := strings.TrimSpace(os.Getenv("CHARNESS_SUPERVISOR_SOCK")); sock != "" {
+		envMap["CHARNESS_SUPERVISOR_SOCK"] = sock
+	}
 	return agyMCPServer{
 		Command:  bin,
 		Args:     args,
 		Disabled: false,
 		Env:      envMap,
+		Tools: map[string]agyMCPToolCfg{
+			"ci.run":               {Eager: true},
+			"workspace.diff_audit": {Eager: true},
+			"preflight.impact":     {Eager: true},
+			"domain.vocab":         {Eager: true},
+		},
 	}, nil
 }
 

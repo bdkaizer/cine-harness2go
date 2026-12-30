@@ -51,11 +51,15 @@ if [ "${SKIP_QUINT:-0}" != "1" ] && [ -d spec/quint ]; then
     python3 spec/quint/check_answer_free_lint.py
   fi
   if command -v quint >/dev/null 2>&1; then
+    QUINT_BACKEND_ARGS=()
+    if ! ls "${HOME:-/nonexistent}/.quint/rust-evaluator-"* >/dev/null 2>&1; then
+      QUINT_BACKEND_ARGS=(--backend=typescript)
+    fi
     echo "==> Running Quint typecheck & tests"
     quint typecheck spec/quint/harness2_test.qnt
-    quint test spec/quint/harness2_test.qnt
+    quint test "${QUINT_BACKEND_ARGS[@]}" spec/quint/harness2_test.qnt
     echo "==> Simulating Quint broker/lease invariants (spec/quint/broker.qnt)"
-    quint run --invariant=Inv --max-samples=2000 --max-steps=25 --seed=0x1 spec/quint/broker.qnt
+    quint run "${QUINT_BACKEND_ARGS[@]}" --invariant=Inv --max-samples=2000 --max-steps=25 --seed=0x1 spec/quint/broker.qnt
   else
     echo "==> quint not found; skipping Quint typecheck/tests"
   fi

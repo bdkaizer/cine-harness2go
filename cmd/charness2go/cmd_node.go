@@ -22,14 +22,17 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 	"github.com/bdkaizer/cine-harness2go/internal/mailbox"
 	"github.com/bdkaizer/cine-harness2go/internal/preflight"
+	"github.com/bdkaizer/cine-harness2go/internal/procx"
 	"github.com/bdkaizer/cine-harness2go/internal/substrate/agy"
 )
 
-const nodeUsage = "Usage: charness2go node <post|plan|claim|beat|finish|status|ingest|messages> [flags]"
+const nodeUsage = "Usage: charness2go node <post|plan|run|cancel|status|ingest|messages> [flags]"
 
 // runNodeCmd implements the remote work-session runner (`node`) and its
-// coordinator helpers. Nodes call claim → beat (repeatedly, between work
-// steps) → finish; the coordinator calls post, status, ingest, and messages.
+// coordinator helpers. Workers execute tasks under client-context supervision
+// via `node run` (activity-gated lease renewal + immediate context teardown on
+// lease loss/cancel/stall); the coordinator calls `post`, `plan`, `cancel`,
+// `status`, `ingest`, and `messages`.
 func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, nodeUsage)
@@ -74,55 +77,47 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 	case "plan":
 		run = func(mb *mailbox.Mailbox) (any, error) { return planMailbox(mb) }
-	case "claim":
+	case "cancel":
+		id := fs.String("task-id", "", "Task ID to cancel (required)")
+		reason := fs.String("reason", "", "Optional cancellation reason")
+		run = func(mb *mailbox.Mailbox) (any, error) {
+			l, err := mb.Cancel(*id, *reason)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"canceled": l.TaskID, "lease": l}, nil
+		}
+	case "run":
 		id := fs.String("task-id", "", "Task to claim (default: first claimable)")
 		agentName := fs.String("agent", "gemini-vm", "Agent name recorded in the journal")
-		repoDir := fs.String("repo-dir", "", "Optional checkout directory recorded as the session environment")
+		repoDir := fs.String("repo-dir", "", "Optional checkout directory (working dir for worker command, git harvest, and CI)")
+		patchFile := fs.String("patch-file", "", "Optional path where worker writes git format-patch (auto-harvested from --repo-dir HEAD when omitted)")
+		runCI := fs.Bool("run-ci", false, "Run `GOWORK=off BASH_ENV= bash scripts/ci.sh` inside --repo-dir under supervision before finishing")
+		agyBin := fs.String("agy-bin", "agy", "Antigravity CLI binary when no explicit `-- <cmd> [args...]` worker command is given")
+		model := fs.String("model", config.DefaultSolverModel, "Solver model ID when invoking default agy worker")
+		turnStall := fs.Duration("turn-stall", mailbox.DefaultTurnStall, "Max silent model-turn wait before stall abort")
+		toolStall := fs.Duration("tool-stall", mailbox.DefaultToolStall, "Max active tool duration before stall abort")
+		idleToolStall := fs.Duration("idle-tool-stall", mailbox.DefaultIdleToolStall, "Max 0-output / 0-CPU-IO tool idle duration before stall abort")
+		maxWall := fs.Duration("max-wall", mailbox.DefaultMaxWall, "Hard total wall-clock cap for the session")
+		renewEvery := fs.Duration("renew-interval", 0, "Optional explicit lease renewal interval (default LeaseTTL/3)")
+		note := fs.String("note", "", "Optional outcome note")
 		run = func(mb *mailbox.Mailbox) (any, error) {
-			sid := newSessionID()
-			host, _ := os.Hostname()
-			var env *atif.Environment
-			if *repoDir != "" {
-				env = &atif.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, Cwd: *repoDir}
-			}
-			s, t, err := mb.StartSession(*id, sid, host, atif.AgentMetadata{Name: *agentName, Role: "worker"}, env)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]any{"session_id": s.SessionID, "task": t}, nil
-		}
-	case "beat":
-		sid := fs.String("session", "", "Session ID from claim")
-		id := fs.String("task-id", "", "Claimed task ID")
-		status := fs.String("status", "", "Short progress message")
-		window := fs.Int("window", 5, "Number of recent beats to summarise")
-		run = func(mb *mailbox.Mailbox) (any, error) {
-			s, err := mb.ResumeSession(*id, *sid)
-			if err != nil {
-				return nil, err
-			}
-			return s.Beat(*status, *window)
-		}
-	case "finish":
-		sid := fs.String("session", "", "Session ID from claim")
-		id := fs.String("task-id", "", "Claimed task ID")
-		patch := fs.String("patch", "", "git format-patch file to deliver (omit to record failure)")
-		ciExit := fs.Int("ci-exit", -1, "Exit status of scripts/ci.sh (-1 = not run)")
-		note := fs.String("note", "", "Short outcome note")
-		run = func(mb *mailbox.Mailbox) (any, error) {
-			s, err := mb.ResumeSession(*id, *sid)
-			if err != nil {
-				return nil, err
-			}
-			var ci *int
-			if *ciExit >= 0 {
-				ci = ciExit
-			}
-			st, err := s.Finish(*patch, ci, *note)
-			if err != nil {
-				return nil, err
-			}
-			return map[string]string{"status": st, "patch": s.PatchPath()}, nil
+			return runSupervisedNode(ctx, mb, nodeRunOptions{
+				taskID:        *id,
+				agentName:     *agentName,
+				repoDir:       *repoDir,
+				patchFile:     *patchFile,
+				runCI:         *runCI,
+				agyBin:        *agyBin,
+				model:         *model,
+				cmdArgs:       fs.Args(),
+				note:          *note,
+				turnStall:     *turnStall,
+				toolStall:     *toolStall,
+				idleToolStall: *idleToolStall,
+				maxWall:       *maxWall,
+				renewInterval: *renewEvery,
+			})
 		}
 	case "status":
 		run = func(mb *mailbox.Mailbox) (any, error) { return mb.Statuses() }
@@ -169,7 +164,7 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "charness2go node %s: %v\n", sub, err)
 		if errors.Is(err, mailbox.ErrLeaseLost) {
-			return 3 // distinct code so agents stop working on a lost task
+			return 3 // distinct code so supervisors/wrappers stop retrying a lost or canceled task
 		}
 		return 1
 	}
@@ -180,6 +175,289 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	_, _ = fmt.Fprintln(stdout, string(raw))
 	return 0
+}
+
+type nodeRunOptions struct {
+	taskID        string
+	agentName     string
+	repoDir       string
+	patchFile     string
+	runCI         bool
+	agyBin        string
+	model         string
+	cmdArgs       []string
+	note          string
+	turnStall     time.Duration
+	toolStall     time.Duration
+	idleToolStall time.Duration
+	maxWall       time.Duration
+	renewInterval time.Duration
+}
+
+type nodeRunResult struct {
+	SessionID string          `json:"session_id"`
+	TaskID    string          `json:"task_id"`
+	Status    string          `json:"status"`
+	Patch     string          `json:"patch,omitempty"`
+	Summary   mailbox.Summary `json:"summary"`
+}
+
+func runSupervisedNode(ctx context.Context, mb *mailbox.Mailbox, opts nodeRunOptions) (nodeRunResult, error) {
+	sid := newSessionID()
+	host, _ := os.Hostname()
+	workDir := strings.TrimSpace(opts.repoDir)
+	var env *atif.Environment
+	if workDir != "" {
+		absDir, err := filepath.Abs(workDir)
+		if err != nil {
+			return nodeRunResult{}, fmt.Errorf("resolve --repo-dir: %w", err)
+		}
+		workDir = absDir
+		env = &atif.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, Cwd: workDir}
+	}
+
+	sess, task, err := mb.StartSession(
+		opts.taskID,
+		sid,
+		host,
+		atif.AgentMetadata{Name: opts.agentName, Role: "worker"},
+		env,
+	)
+	if err != nil {
+		return nodeRunResult{}, err
+	}
+	defer func() { _ = sess.Close() }()
+
+	sup, err := mailbox.NewSupervisor(sess, mailbox.WatchdogConfig{
+		RenewInterval: opts.renewInterval,
+		TurnStall:     opts.turnStall,
+		ToolStall:     opts.toolStall,
+		IdleToolStall: opts.idleToolStall,
+		MaxWall:       opts.maxWall,
+	})
+	if err != nil {
+		_ = sess.Abort("supervisor_init", err.Error(), true)
+		return nodeRunResult{}, err
+	}
+
+	var tempHarvestPatch string
+	defer func() {
+		if tempHarvestPatch != "" {
+			_ = os.Remove(tempHarvestPatch)
+		}
+	}()
+
+	status, runErr := sup.Run(ctx, func(wctx context.Context, rep mailbox.ActivityReporter) (mailbox.Outcome, error) {
+		sb, _ := mailbox.StartSidebandServer(rep)
+		if sb != nil {
+			defer func() { _ = sb.Close() }()
+		}
+		var baseSHA string
+		if workDir != "" && opts.patchFile == "" {
+			baseSHA = gitRevParseHEAD(wctx, workDir)
+		}
+
+		isCustomCmd := len(opts.cmdArgs) > 0
+		var bin string
+		var args []string
+		if isCustomCmd {
+			bin = opts.cmdArgs[0]
+			args = opts.cmdArgs[1:]
+		} else {
+			bin = opts.agyBin
+			if strings.TrimSpace(bin) == "" {
+				bin = "agy"
+			}
+			wallSec := max(60, int(opts.maxWall.Seconds()))
+			args = []string{
+				"-p", task.Brief,
+				"--output-format", "stream-json",
+				"--model", opts.model,
+				"--dangerously-skip-permissions",
+				"--print-timeout", fmt.Sprintf("%ds", wallSec),
+			}
+		}
+
+		childEnv := append(os.Environ(),
+			"CHARNESS_TASK_ID="+task.TaskID,
+			"CHARNESS_SESSION_ID="+sess.SessionID,
+			"CHARNESS_TASK_REPO="+task.Repo,
+			"CHARNESS_TASK_BRANCH="+task.Branch,
+		)
+		if opts.patchFile != "" {
+			childEnv = append(childEnv, "CHARNESS_PATCH_FILE="+opts.patchFile)
+		}
+		if sb != nil {
+			childEnv = append(childEnv, mailbox.SidebandEnvVar+"="+sb.SocketPath())
+		}
+
+		if isCustomCmd {
+			rep.EnterTool(filepath.Base(bin), strings.Join(args, " "))
+		}
+		res, execErr := procx.Run(wctx, procx.Spec{
+			Bin:  bin,
+			Args: args,
+			Dir:  workDir,
+			Env:  childEnv,
+			OnStart: func(pgid int) {
+				rep.SetPGID(pgid)
+			},
+			OnOutput: func(n int) {
+				rep.TouchOutput(n)
+			},
+			OnStdoutLine: func(line string) {
+				mailbox.ParseAgyStreamLine(line, rep)
+			},
+		})
+		rep.SetPGID(0)
+		if isCustomCmd {
+			rep.ExitTool(filepath.Base(bin))
+		}
+		if wctx.Err() != nil {
+			return mailbox.Outcome{}, wctx.Err()
+		}
+		if execErr != nil {
+			return mailbox.Outcome{}, execErr
+		}
+		if res.ExitCode != 0 {
+			msg := strings.TrimSpace(res.Stderr)
+			if msg == "" {
+				msg = fmt.Sprintf("worker command %s exited %d", filepath.Base(bin), res.ExitCode)
+			}
+			return mailbox.Outcome{Note: msg}, fmt.Errorf("worker exited with code %d: %s", res.ExitCode, msg)
+		}
+
+		var ciExit *int
+		if opts.runCI && workDir != "" {
+			rep.EnterTool("scripts/ci.sh", "GOWORK=off BASH_ENV= bash scripts/ci.sh")
+			ciEnv := append(config.ScrubEnv(nil), "GOWORK=off", "BASH_ENV=")
+			ciRes, ciErr := procx.Run(wctx, procx.Spec{
+				Bin:  "bash",
+				Args: []string{"scripts/ci.sh"},
+				Dir:  workDir,
+				Env:  ciEnv,
+				OnStart: func(pgid int) {
+					rep.SetPGID(pgid)
+				},
+				OnOutput: func(n int) {
+					rep.TouchOutput(n)
+				},
+			})
+			rep.SetPGID(0)
+			rep.ExitTool("scripts/ci.sh")
+			if wctx.Err() != nil {
+				return mailbox.Outcome{}, wctx.Err()
+			}
+			if ciErr != nil {
+				return mailbox.Outcome{}, ciErr
+			}
+			code := ciRes.ExitCode
+			ciExit = &code
+			rep.Milestone(fmt.Sprintf("scripts/ci.sh exited %d", code), true)
+		}
+
+		patchPath := strings.TrimSpace(opts.patchFile)
+		if patchPath != "" {
+			if _, stErr := os.Stat(patchPath); stErr != nil {
+				patchPath = ""
+			}
+		} else if workDir != "" && baseSHA != "" {
+			if harvested, hErr := harvestRepoFormatPatch(wctx, workDir, baseSHA); hErr == nil && harvested != "" {
+				patchPath = harvested
+				tempHarvestPatch = harvested
+			}
+		}
+
+		note := strings.TrimSpace(opts.note)
+		if note == "" {
+			if patchPath != "" {
+				note = "patch delivered"
+			} else {
+				note = "no patch produced"
+			}
+		}
+		return mailbox.Outcome{
+			PatchPath: patchPath,
+			CIExit:    ciExit,
+			Note:      note,
+		}, nil
+	})
+
+	out := nodeRunResult{
+		SessionID: sid,
+		TaskID:    task.TaskID,
+		Status:    status,
+		Summary:   sess.Summary(5),
+	}
+	if status == "completed" {
+		out.Patch = sess.PatchPath()
+	}
+	if runErr != nil {
+		return out, runErr
+	}
+	return out, nil
+}
+
+func gitRevParseHEAD(ctx context.Context, repoDir string) string {
+	res, err := procx.Run(ctx, procx.Spec{
+		Bin:     "git",
+		Args:    []string{"rev-parse", "HEAD"},
+		Dir:     repoDir,
+		Timeout: 10 * time.Second,
+	})
+	if err != nil || res.ExitCode != 0 {
+		return ""
+	}
+	return strings.TrimSpace(res.Stdout)
+}
+
+func harvestRepoFormatPatch(ctx context.Context, repoDir, baseSHA string) (string, error) {
+	headSHA := gitRevParseHEAD(ctx, repoDir)
+	if headSHA == "" {
+		return "", nil
+	}
+	var patchBytes []byte
+	if headSHA != baseSHA {
+		res, err := procx.Run(ctx, procx.Spec{
+			Bin:     "git",
+			Args:    []string{"format-patch", "--stdout", "--binary", baseSHA + "..HEAD"},
+			Dir:     repoDir,
+			Timeout: 30 * time.Second,
+		})
+		if err != nil || res.ExitCode != 0 {
+			return "", fmt.Errorf("git format-patch: %v", err)
+		}
+		patchBytes = []byte(res.Stdout)
+	} else {
+		res, err := procx.Run(ctx, procx.Spec{
+			Bin:     "git",
+			Args:    []string{"diff", "--binary", "HEAD"},
+			Dir:     repoDir,
+			Timeout: 30 * time.Second,
+		})
+		if err != nil || res.ExitCode != 0 {
+			return "", fmt.Errorf("git diff: %v", err)
+		}
+		patchBytes = []byte(res.Stdout)
+	}
+	if len(bytes.TrimSpace(patchBytes)) == 0 {
+		return "", nil
+	}
+	f, err := os.CreateTemp("", "charness-node-patch-*.patch")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	if _, err := f.Write(patchBytes); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
 }
 
 var sessionSanitize = regexp.MustCompile(`[^a-z0-9-]+`)

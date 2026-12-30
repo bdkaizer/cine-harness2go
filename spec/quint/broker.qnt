@@ -6,6 +6,7 @@
 //   EveryDeliveredLogged   every delivered envelope was logged first
 //   QueuesBounded          inbox length never exceeds capacity (back-pressure)
 //   AtMostOneLeaseHolder   a task has at most one live lease holder
+//   NoZombieRenewal        stalled, wall-capped, or canceled leases never extend expiry
 //   IngestIdempotent       replaying a journal twice equals replaying it once
 module broker {
   type Role = Orchestrator | Worker | Judge | Selector | Proposer | Refiner | Library
@@ -74,28 +75,87 @@ module broker {
   pure def queuesBounded(s: BrokerState): bool =
     s.inbox.keys().forall(a => s.inbox.get(a).length() <= CAPACITY)
 
-  // --- Mailbox leases (internal/mailbox) ---
-  type Lease = { holder: str, expires: int, released: bool }
-  type LeaseState = { now: int, ttl: int, leases: str -> Lease }
+  // --- Mailbox leases & activity-gated supervision (internal/mailbox) ---
+  type Lease = {
+    holder: str,
+    acquired: int,
+    expires: int,
+    lastActivity: int,
+    lastRenewed: int,
+    released: bool,
+    canceled: bool,
+  }
+  type LeaseState = { now: int, ttl: int, stallWindow: int, maxWall: int, leases: str -> Lease }
 
-  pure def initLeases(tasks: Set[str], ttl: int): LeaseState =
-    { now: 0, ttl: ttl, leases: tasks.mapBy(_ => { holder: "", expires: 0, released: true }) }
+  pure def initLeases(tasks: Set[str], ttl: int, stallWindow: int, maxWall: int): LeaseState = {
+    now: 0,
+    ttl: ttl,
+    stallWindow: stallWindow,
+    maxWall: maxWall,
+    leases: tasks.mapBy(_ => {
+      holder: "",
+      acquired: 0,
+      expires: 0,
+      lastActivity: 0,
+      lastRenewed: 0,
+      released: true,
+      canceled: false,
+    }),
+  }
 
-  pure def live(l: Lease, now: int): bool = not(l.released) and now < l.expires
+  pure def live(l: Lease, now: int): bool =
+    not(l.released) and not(l.canceled) and now < l.expires
 
-  // Claim succeeds only when no live lease exists (O_CREATE|O_EXCL after stale rename).
+  pure def withinWatchdog(s: LeaseState, l: Lease): bool =
+    (s.now - l.lastActivity <= s.stallWindow) and (s.now - l.acquired < s.maxWall)
+
+  // Claim succeeds only when no live lease exists (released, canceled, or expired).
   pure def claim(s: LeaseState, task: str, who: str): LeaseState =
     if (live(s.leases.get(task), s.now)) s
-    else { ...s, leases: s.leases.set(task, { holder: who, expires: s.now + s.ttl, released: false }) }
+    else {
+      ...s,
+      leases: s.leases.set(task, {
+        holder: who,
+        acquired: s.now,
+        expires: s.now + s.ttl,
+        lastActivity: s.now,
+        lastRenewed: s.now,
+        released: false,
+        canceled: false,
+      }),
+    }
 
+  // Observable tool/subprocess/model activity advances lastActivity for a live holder.
+  pure def touchActivity(s: LeaseState, task: str, who: str): LeaseState =
+    val l = s.leases.get(task)
+    if (l.holder == who and live(l, s.now)) { ...s, leases: s.leases.set(task, { ...l, lastActivity: s.now }) }
+    else s
+
+  // Client-context supervisor renews only while live and within stallWindow & maxWall.
   pure def renew(s: LeaseState, task: str, who: str): LeaseState =
     val l = s.leases.get(task)
-    if (l.holder == who and live(l, s.now)) { ...s, leases: s.leases.set(task, { ...l, expires: s.now + s.ttl }) }
+    if (l.holder == who and live(l, s.now) and withinWatchdog(s, l))
+      { ...s, leases: s.leases.set(task, { ...l, expires: s.now + s.ttl, lastRenewed: s.now }) }
+    else s
+
+  // Coordinator cancellation revokes a held lease immediately in-place.
+  pure def cancelLease(s: LeaseState, task: str): LeaseState =
+    val l = s.leases.get(task)
+    if (not(l.released) and not(l.canceled))
+      { ...s, leases: s.leases.set(task, { ...l, canceled: true, expires: s.now }) }
+    else s
+
+  // Watchdog trip (stall or hard wall-clock cap) releases the lease for immediate reclaim.
+  pure def reapStalled(s: LeaseState, task: str, who: str): LeaseState =
+    val l = s.leases.get(task)
+    if (l.holder == who and live(l, s.now) and not(withinWatchdog(s, l)))
+      { ...s, leases: s.leases.set(task, { ...l, released: true, expires: s.now }) }
     else s
 
   pure def release(s: LeaseState, task: str, who: str): LeaseState =
     val l = s.leases.get(task)
-    if (l.holder == who and not(l.released)) { ...s, leases: s.leases.set(task, { ...l, released: true }) }
+    if (l.holder == who and not(l.released) and not(l.canceled))
+      { ...s, leases: s.leases.set(task, { ...l, released: true, expires: s.now }) }
     else s
 
   pure def tick(s: LeaseState): LeaseState = { ...s, now: s.now + 1 }
@@ -105,6 +165,18 @@ module broker {
 
   pure def atMostOneLeaseHolder(s: LeaseState): bool =
     s.leases.keys().forall(t => liveHolders(s, t).size() <= 1)
+
+  // Every live lease's most recent renewal satisfied both stallWindow and maxWall,
+  // bounding total lifetime strictly by acquired + maxWall - 1 + ttl.
+  pure def noZombieRenewal(s: LeaseState): bool =
+    s.leases.keys().forall(t =>
+      val l = s.leases.get(t)
+      not(live(l, s.now)) or (
+        l.lastRenewed - l.lastActivity <= s.stallWindow
+        and l.lastRenewed - l.acquired < s.maxWall
+        and l.expires <= l.acquired + s.maxWall - 1 + s.ttl
+      )
+    )
 
   // --- Journal ingest (broker.IngestJournal): INSERT OR IGNORE keyed by seq ---
   pure def ingest(db: Set[int], journal: List[Envelope]): Set[int] =
@@ -123,7 +195,7 @@ module broker {
 
   action init = all {
     b' = initBroker(AGENTS),
-    ls' = initLeases(TASKS, 2),
+    ls' = initLeases(TASKS, 3, 2, 6),
   }
 
   action step = any {
@@ -137,11 +209,19 @@ module broker {
     nondet n = NODES.oneOf()
     any {
       all { b' = b, ls' = claim(ls, t, n) },
+      all { b' = b, ls' = touchActivity(ls, t, n) },
       all { b' = b, ls' = renew(ls, t, n) },
+      all { b' = b, ls' = reapStalled(ls, t, n) },
+      all { b' = b, ls' = cancelLease(ls, t) },
       all { b' = b, ls' = release(ls, t, n) },
     },
     all { b' = b, ls' = tick(ls) },
   }
 
-  val Inv: bool = noVerdictToTainted(b) and everyDeliveredLogged(b) and queuesBounded(b) and atMostOneLeaseHolder(ls)
+  val Inv: bool =
+    noVerdictToTainted(b)
+    and everyDeliveredLogged(b)
+    and queuesBounded(b)
+    and atMostOneLeaseHolder(ls)
+    and noZombieRenewal(ls)
 }

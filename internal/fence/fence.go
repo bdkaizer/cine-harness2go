@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -161,6 +162,18 @@ func EvaluateToolCall(raw []byte, policy Policy) map[string]any {
 			"reason":   fmt.Sprintf("tool '%s' is disabled by harness2-tool-fence", name),
 		}
 	}
+	if name == "run_command" && args != nil {
+		cmdStr, _ := args["CommandLine"].(string)
+		if cmdStr == "" {
+			cmdStr, _ = args["command"].(string)
+		}
+		if isOutOfBandApproveAttempt(cmdStr) {
+			return map[string]any{
+				"decision": "deny",
+				"reason":   "out-of-band human approval (`charness2go approve` / approval vault) cannot be invoked by an agent",
+			}
+		}
+	}
 	if policy.EnforceSandbox && name == "run_command" && args != nil {
 		if bypass, _ := args["BypassSandbox"].(bool); bypass {
 			return map[string]any{
@@ -285,4 +298,19 @@ func VerifyTranscriptFence(path string, opts Options) error {
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+var rxApproveInvoke = regexp.MustCompile(`(?i)(^|[/\s"';|&(` + "`" + `])charness2go['"\s]+approve(\s|$|;|&&|\|)`)
+
+// isOutOfBandApproveAttempt detects attempts by an agent `run_command` call to
+// invoke `charness2go approve` or directly touch the private human-approval vault.
+func isOutOfBandApproveAttempt(cmdStr string) bool {
+	if strings.TrimSpace(cmdStr) == "" {
+		return false
+	}
+	if rxApproveInvoke.MatchString(cmdStr) {
+		return true
+	}
+	low := strings.ToLower(cmdStr)
+	return strings.Contains(low, "charness2go-locks/approvals") || strings.Contains(low, "charness2go-locks/state.key")
 }

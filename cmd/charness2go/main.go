@@ -117,6 +117,8 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runGemVMCmd(ctx, args[1:], stdout, stderr)
 	case "node":
 		return runNodeCmd(ctx, args[1:], stdout, stderr)
+	case "approve":
+		return runApproveCmd(args[1:], stdout, stderr)
 	case "mainline":
 		return runMainlineCmd(ctx, args[1:], stdout, stderr)
 	case "web":
@@ -146,7 +148,8 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  pack-workspace  Run gem-pack (bundles + SCIP) and refresh local SQLite SpannerCG graph")
 	_, _ = fmt.Fprintln(w, "  db              Manage SQLite source-of-truth DB (migrate, status, backup, restore, lessons)")
 	_, _ = fmt.Fprintln(w, "  gemvm           Pack, ingest/verify, land (ingest+merge+pack), inspect, and integrate Gemini VM runs")
-	_, _ = fmt.Fprintln(w, "  node            Remote work sessions: post/claim/beat/finish tasks via a mailbox, ingest ATIF journals")
+	_, _ = fmt.Fprintln(w, "  node            Remote work sessions: post/plan/run/cancel tasks via a mailbox, ingest ATIF journals")
+	_, _ = fmt.Fprintln(w, "  approve         Grant, list, or reject out-of-band Tier 2 human approvals for cine-mcp")
 	_, _ = fmt.Fprintln(w, "  mainline        Mainline pilot (cine-tools): discover ledger tasks, pre-flight, broker dispatch, and merge-gated lesson reconcile")
 	_, _ = fmt.Fprintln(w, "  web             Launch local web UI for config, jobs, eval comparison, and promotion")
 }

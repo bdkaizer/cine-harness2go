@@ -195,22 +195,38 @@ module harness2_test {
       and assert(queuesBounded(s7))
   }
 
-  // 11. Mailbox leases: exclusive claim, renewal keeps ownership, expiry and
-  //     release allow reclaim, and journal ingest is idempotent.
+  // 11. Mailbox leases: exclusive claim, activity-gated renewal keeps ownership,
+  //     stalled or wall-capped workers stop renewing and reap cleanly, coordinator
+  //     cancel revokes immediately, and journal ingest is idempotent.
   run mailboxLeaseAndIngestTest = {
-    val l0 = initLeases(TASKS, 2)
+    val l0 = initLeases(TASKS, 3, 1, 5)
     val l1 = claim(l0, "t1", "n1")
     val l2 = claim(l1, "t1", "n2")
+    // Within stallWindow=1: renew succeeds at now=1 (expires=4).
     val l3 = renew(tick(l2), "t1", "n1")
-    val l4 = tick(tick(tick(l3)))
-    val l5 = claim(l4, "t1", "n2")
-    val l6 = claim(release(l5, "t1", "n2"), "t1", "n1")
+    // Without touchActivity, at now=2 (now - lastActivity == 2 > stallWindow): renew is blocked!
+    val lStalled = tick(l3)
+    val lNoZombie = renew(lStalled, "t1", "n1")
+    // Watchdog reaps stalled holder immediately so n2 reclaims without waiting until expires=4.
+    val lReaped = reapStalled(lNoZombie, "t1", "n1")
+    val l4 = claim(lReaped, "t1", "n2")
+    // Active worker touches and renews, then hits maxWall=5 from acquired=2 (at now=7).
+    val l5 = renew(touchActivity(tick(tick(l4)), "t1", "n2"), "t1", "n2")
+    val l6 = touchActivity(tick(tick(tick(l5))), "t1", "n2")
+    val lWallBlocked = renew(l6, "t1", "n2")
+    // Coordinator cancel on t2 revokes immediately and makes t2 reclaimable.
+    val c1 = cancelLease(claim(lWallBlocked, "t2", "n1"), "t2")
+    val c2 = claim(c1, "t2", "n2")
     val j = [{ seq: 1, src: "orch", dst: "w1", kind: KTask }, { seq: 2, src: "w1", dst: "orch", kind: KPatch }]
     assert(l2.leases.get("t1").holder == "n1")
-      and assert(renew(l4, "t1", "n1") == l4)
-      and assert(l5.leases.get("t1").holder == "n2")
-      and assert(l6.leases.get("t1").holder == "n1")
-      and assert(atMostOneLeaseHolder(l6))
+      and assert(l3.leases.get("t1").expires == 4)
+      and assert(lNoZombie == lStalled)
+      and assert(l4.leases.get("t1").holder == "n2")
+      and assert(lWallBlocked == l6)
+      and assert(not(live(c1.leases.get("t2"), c1.now)))
+      and assert(c2.leases.get("t2").holder == "n2")
+      and assert(atMostOneLeaseHolder(c2))
+      and assert(noZombieRenewal(c2))
       and assert(ingestIdempotent(Set(), j))
       and assert(ingest(Set(), j).size() == 2)
   }

@@ -52,22 +52,31 @@ func setup(t *testing.T, role Role, ci CIRunner) *Server {
 	return s
 }
 
-// exchange sends newline-delimited requests and returns decoded responses.
+// exchange sends newline-delimited requests and returns decoded responses
+// sorted by request order (ignoring server push notifications; see liveSession
+// tests for streaming notification & multiplexed task assertions).
 func exchange(t *testing.T, s *Server, reqs ...string) []map[string]any {
 	t.Helper()
-	var out strings.Builder
-	if err := s.Serve(context.Background(), strings.NewReader(strings.Join(reqs, "\n")+"\n"), &out); err != nil {
-		t.Fatal(err)
-	}
+	// Ensure sequential requests in table tests have unique IDs when using call()
+	// and execute in deterministic order for stateful ledger tests.
 	var resps []map[string]any
-	sc := bufio.NewScanner(strings.NewReader(out.String()))
-	sc.Buffer(nil, 1<<20)
-	for sc.Scan() {
-		var m map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
-			t.Fatalf("bad response %q: %v", sc.Text(), err)
+	for _, req := range reqs {
+		var out strings.Builder
+		if err := s.Serve(context.Background(), strings.NewReader(req+"\n"), &out); err != nil {
+			t.Fatal(err)
 		}
-		resps = append(resps, m)
+		sc := bufio.NewScanner(strings.NewReader(out.String()))
+		sc.Buffer(nil, 1<<20)
+		for sc.Scan() {
+			var m map[string]any
+			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+				t.Fatalf("bad response %q: %v", sc.Text(), err)
+			}
+			if _, hasMethod := m["method"]; hasMethod && m["id"] == nil {
+				continue // skip push notifications in synchronous helper
+			}
+			resps = append(resps, m)
+		}
 	}
 	return resps
 }
