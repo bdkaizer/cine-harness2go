@@ -44,7 +44,7 @@ var approvalIDRe = regexp.MustCompile(`^apr-[a-f0-9]{12}$`)
 // (`<vaultDir>/approvals/<approval_id>.json`). The raw 6-char human code is
 // NEVER stored in plaintext or returned over MCP; only its SHA-256 digest is
 // stored, and the code is printed exclusively to the human terminal when
-// `charness2go approve <id>` is executed out-of-band.
+// `h2go approve <id>` is executed out-of-band.
 type ApprovalRecord struct {
 	ApprovalID string         `json:"approval_id"`
 	Tool       string         `json:"tool"`
@@ -70,8 +70,8 @@ type ApprovalVault struct {
 }
 
 // DefaultStateDir returns the private per-user `0700` state directory
-// (`$CHARNESS_STATE_DIR` when set, else `$XDG_RUNTIME_DIR/charness2go-locks`,
-// else `<UserCacheDir>/charness2go-locks`).
+// (`$CHARNESS_STATE_DIR` when set, else `$XDG_RUNTIME_DIR/h2go-locks`,
+// else `<UserCacheDir>/h2go-locks`).
 func DefaultStateDir() (string, error) {
 	if explicit := strings.TrimSpace(os.Getenv("CHARNESS_STATE_DIR")); explicit != "" {
 		return ensurePrivateDir(explicit)
@@ -85,7 +85,7 @@ func DefaultStateDir() (string, error) {
 			base = c
 		}
 	}
-	return ensurePrivateDir(filepath.Join(base, "charness2go-locks"))
+	return ensurePrivateDir(filepath.Join(base, "h2go-locks"))
 }
 
 func ensurePrivateDir(dir string) (string, error) {

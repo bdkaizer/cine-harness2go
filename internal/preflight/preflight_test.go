@@ -39,7 +39,7 @@ func graph() *fakeGraph {
 		}},
 		"Beat": {Affected: []Node{
 			n("Beat", "cine-harness2go/internal/mailbox/node.go"),
-			n("runNodeCmd", "cine-harness2go/cmd/charness2go/cmd_node.go"),
+			n("runNodeCmd", "cine-harness2go/cmd/h2go/cmd_node.go"),
 		}},
 		"Attitude.Validate": {Affected: []Node{
 			n("Validate", "cine-domain/pkg/cine/attitude.go"),

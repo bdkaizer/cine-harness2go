@@ -19,13 +19,13 @@ import (
 // database directly on a Google Drive / FUSE mount.
 var ErrDriveMountPath = errors.New("store: refusing to open live SQLite database on Google Drive mount (use local SSD + BackupTo)")
 
-// Store wraps an open WAL-mode SQLite connection managing all charness2go state.
+// Store wraps an open WAL-mode SQLite connection managing all h2go state.
 type Store struct {
 	path string
 	db   *sql.DB
 }
 
-// Stats summarizes table row counts and file sizes for `charness2go db status`.
+// Stats summarizes table row counts and file sizes for `h2go db status`.
 type Stats struct {
 	Path            string `json:"path"`
 	SchemaVersion   int    `json:"schema_version"`

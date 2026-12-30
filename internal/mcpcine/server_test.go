@@ -229,7 +229,7 @@ func TestCIRunRejectsBadPkgs(t *testing.T) {
 			t.Errorf("pkg %q accepted", p)
 		}
 	}
-	for _, p := range []string{"./...", "./internal/x/...", "./cmd/charness2go"} {
+	for _, p := range []string{"./...", "./internal/x/...", "./cmd/h2go"} {
 		if !validPkg(p) {
 			t.Errorf("pkg %q rejected", p)
 		}

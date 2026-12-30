@@ -13,12 +13,12 @@ import (
 )
 
 const approveUsage = `Usage:
-  charness2go approve <approval-id> [--state-dir <dir>] [--json]
-  charness2go approve list [--all] [--state-dir <dir>] [--json]
-  charness2go approve reject <approval-id> [--state-dir <dir>] [--json]`
+  h2go approve <approval-id> [--state-dir <dir>] [--json]
+  h2go approve list [--all] [--state-dir <dir>] [--json]
+  h2go approve reject <approval-id> [--state-dir <dir>] [--json]`
 
 // runApproveCmd implements the out-of-band human operator CLI for Tier 2
-// cine-mcp approvals (`charness2go approve`). Agents running inside `agy`
+// cine-mcp approvals (`h2go approve`). Agents running inside `agy`
 // cannot invoke this command because `harness2-tool-fence` blocks it inside
 // `run_command`.
 func runApproveCmd(args []string, stdout, stderr io.Writer) int {
@@ -48,7 +48,7 @@ func runApproveCmd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Extract flags vs positional <approval-id> in any order so
-	// `charness2go approve reject <id> --state-dir <dir>` works naturally.
+	// `h2go approve reject <id> --state-dir <dir>` works naturally.
 	var flagArgs []string
 	for i := 0; i < len(rest); i++ {
 		tok := rest[i]
@@ -68,7 +68,7 @@ func runApproveCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	fs := flag.NewFlagSet("charness2go approve", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go approve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	stateDir := fs.String("state-dir", "", "Optional 0700 state/approval vault directory override")
 	includeAll := fs.Bool("all", false, "Include consumed, rejected, and expired records in `approve list`")
@@ -89,7 +89,7 @@ func runApproveCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	vault, err := mcpcine.OpenApprovalVault(resolvedDir, nil)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go approve: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go approve: %v\n", err)
 		return 1
 	}
 
@@ -97,7 +97,7 @@ func runApproveCmd(args []string, stdout, stderr io.Writer) int {
 	case "list":
 		items, lErr := vault.List(*includeAll)
 		if lErr != nil {
-			_, _ = fmt.Fprintf(stderr, "charness2go approve list: %v\n", lErr)
+			_, _ = fmt.Fprintf(stderr, "h2go approve list: %v\n", lErr)
 			return 1
 		}
 		if *asJSON {
@@ -117,12 +117,12 @@ func runApproveCmd(args []string, stdout, stderr io.Writer) int {
 
 	case "reject":
 		if strings.TrimSpace(targetID) == "" {
-			_, _ = fmt.Fprintln(stderr, "charness2go approve reject: <approval-id> is required")
+			_, _ = fmt.Fprintln(stderr, "h2go approve reject: <approval-id> is required")
 			return 2
 		}
 		rec, rErr := vault.Reject(targetID)
 		if rErr != nil {
-			_, _ = fmt.Fprintf(stderr, "charness2go approve reject: %v\n", rErr)
+			_, _ = fmt.Fprintf(stderr, "h2go approve reject: %v\n", rErr)
 			return 1
 		}
 		if *asJSON {
@@ -135,12 +135,12 @@ func runApproveCmd(args []string, stdout, stderr io.Writer) int {
 
 	default: // grant
 		if strings.TrimSpace(targetID) == "" {
-			_, _ = fmt.Fprintf(stderr, "charness2go approve: <approval-id> is required\n%s\n", approveUsage)
+			_, _ = fmt.Fprintf(stderr, "h2go approve: <approval-id> is required\n%s\n", approveUsage)
 			return 2
 		}
 		rec, code, aErr := vault.Approve(targetID)
 		if aErr != nil {
-			_, _ = fmt.Fprintf(stderr, "charness2go approve: %v\n", aErr)
+			_, _ = fmt.Fprintf(stderr, "h2go approve: %v\n", aErr)
 			return 1
 		}
 		if *asJSON {

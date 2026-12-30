@@ -99,7 +99,7 @@ type VMResultReport struct {
 	Lessons     []VMResultLesson `json:"lessons,omitempty"`
 }
 
-// PackVMOptions configures `charness2go gemvm pack`.
+// PackVMOptions configures `h2go gemvm pack`.
 type PackVMOptions struct {
 	DispatchID   string // optional override; auto-allocated as vm-YYYYMMDD-NNN
 	Repo         string
@@ -129,7 +129,7 @@ type PackVMResult struct {
 	StaleWorkspaceWarning string                 `json:"stale_workspace_warning,omitempty"`
 }
 
-// IngestVMOptions configures `charness2go gemvm ingest`.
+// IngestVMOptions configures `h2go gemvm ingest`.
 type IngestVMOptions struct {
 	OutDir          string
 	WorkspaceTar    string
@@ -161,7 +161,7 @@ type IngestVMItem struct {
 	Error        string         `json:"error,omitempty"`
 }
 
-// IntegrateVMOptions configures `charness2go gemvm integrate`.
+// IntegrateVMOptions configures `h2go gemvm integrate`.
 type IntegrateVMOptions struct {
 	DispatchID string
 	OutDir     string
@@ -171,7 +171,7 @@ type IntegrateVMOptions struct {
 	KeepBrief  bool
 }
 
-// LandVMOptions configures the single-step `charness2go gemvm land` workflow:
+// LandVMOptions configures the single-step `h2go gemvm land` workflow:
 // ingest + verify all pending VM patches into SQLite, run `gem-apply --merge --pack`
 // once across the batch, mark all landed dispatches integrated, and clean up
 // ingested `.result.json` sidecars.
@@ -182,7 +182,7 @@ type LandVMOptions struct {
 	KeepResultSidecars bool
 }
 
-// LandVMResult summarizes one `charness2go gemvm land` run.
+// LandVMResult summarizes one `h2go gemvm land` run.
 type LandVMResult struct {
 	Items          []IngestVMItem `json:"items"`
 	Warnings       []string       `json:"warnings,omitempty"`
@@ -276,7 +276,7 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 			if baseSHA == "" {
 				baseSHA = localHead
 			} else if !strings.HasPrefix(localHead, baseSHA) && !strings.HasPrefix(baseSHA, localHead) {
-				staleWarn = fmt.Sprintf("local %s HEAD (%s) differs from cine-workspace.tar.gz (%s); consider running `charness2go pack-workspace` first",
+				staleWarn = fmt.Sprintf("local %s HEAD (%s) differs from cine-workspace.tar.gz (%s); consider running `h2go pack-workspace` first",
 					repo, shortSHA(localHead), shortSHA(baseSHA))
 			}
 		}

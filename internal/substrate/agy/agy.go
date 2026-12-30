@@ -373,7 +373,7 @@ func IsToolDenied(toolName string, opts FenceOptions) bool {
 	return fence.IsToolDenied(toolName, opts)
 }
 
-// InstallGlobalToolFence installs the pure-Go PreToolUse tool-fence hook (`charness2go _fence`)
+// InstallGlobalToolFence installs the pure-Go PreToolUse tool-fence hook (`h2go _fence`)
 // and `<isolatedHome>/.gemini/config/hooks.json` under reserved name `"harness2-tool-fence"` (§2.5).
 func InstallGlobalToolFence(isolatedHome string, opts FenceOptions) error {
 	return fence.InstallGlobalToolFence(isolatedHome, opts)

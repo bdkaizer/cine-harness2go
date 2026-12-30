@@ -257,8 +257,8 @@ func (s *Server) allTools() []tool {
 				"body":          strProp,
 				"ci_receipt":    map[string]any{"type": "string", "description": "optional SEP-2567 ci_receipt token returned by ci.run (auto-loaded from disk when omitted)"},
 				"require_ci":    map[string]any{"type": "boolean", "description": "require matching tree-hash full-CI receipt (default true; false in orchestrator mode triggers Tier 2 human approval)"},
-				"approval_id":   map[string]any{"type": "string", "description": "Tier 2 human approval ID (`apr-...`) granted via `charness2go approve`"},
-				"approval_code": map[string]any{"type": "string", "description": "optional 6-char human approval code printed by `charness2go approve`"},
+				"approval_id":   map[string]any{"type": "string", "description": "Tier 2 human approval ID (`apr-...`) granted via `h2go approve`"},
+				"approval_code": map[string]any{"type": "string", "description": "optional 6-char human approval code printed by `h2go approve`"},
 			}, "repo", "branch", "title"),
 			outputSchema: openObj(map[string]any{
 				"status":      strProp,
@@ -288,7 +288,7 @@ func (s *Server) allTools() []tool {
 				"run_ci":          boolProp,
 				"max_wall_sec":    map[string]any{"type": "integer", "minimum": 10, "maximum": 21600},
 				"preview_token":   map[string]any{"type": "string", "description": "Tier 1 2-phase preview_token (`prv1...`) confirming a non-trivial single-repo blast radius"},
-				"approval_id":     map[string]any{"type": "string", "description": "Tier 2 human approval ID (`apr-...`) granted via `charness2go approve` for cross-repo blast radius"},
+				"approval_id":     map[string]any{"type": "string", "description": "Tier 2 human approval ID (`apr-...`) granted via `h2go approve` for cross-repo blast radius"},
 				"approval_code":   map[string]any{"type": "string", "description": "optional 6-char human approval code"},
 			}),
 			outputSchema: openObj(map[string]any{

@@ -1,6 +1,6 @@
 // Package atif implements the subset of the Agent Trajectory Interchange
 // Format v2.0 (Harbor RFC 0004, `ATIF-v2.0`, status Draft; pinned copy under
-// `spec/atif/`) that charness2go uses as its internal trajectory model.
+// `spec/atif/`) that h2go uses as its internal trajectory model.
 //
 // Supported:
 //   - "events" documents (`.atif-e.jsonl`): an append-only NDJSON journal
@@ -13,7 +13,7 @@
 // Not supported (rejected or dropped): branch/rewind events
 // ([ErrBranchUnsupported]), Delta Mode, context compaction, blob offloading,
 // `.atif.tar.zst` archives, and Proto/SQL projections. Fields outside the
-// modelled subset are dropped on decode; charness2go is the only producer and
+// modelled subset are dropped on decode; h2go is the only producer and
 // consumer of these journals, so this is a deliberate, documented loss.
 //
 // All optional fields follow the RFC's omitted-as-unknown rule: pointer and

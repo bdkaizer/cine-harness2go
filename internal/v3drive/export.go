@@ -19,7 +19,7 @@ import (
 
 var nonSlugChar = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
-// ExportOptions configures [ExportWorkingTree] (`gem-export` / `charness2go gdrive export`)
+// ExportOptions configures [ExportWorkingTree] (`gem-export` / `h2go gdrive export`)
 // for packaging uncommitted local changes into a Workflow v3 `.patch` + `.meta.json`
 // pair without mutating the source repository's `.git` directory.
 type ExportOptions struct {
@@ -155,10 +155,10 @@ func ExportWorkingTree(ctx context.Context, opts ExportOptions) (ExportResult, e
 	authorName := strings.TrimSpace(authorNameOut)
 	authorEmail := strings.TrimSpace(authorEmailOut)
 	if authorName == "" {
-		authorName = "charness2go"
+		authorName = "h2go"
 	}
 	if authorEmail == "" {
-		authorEmail = "charness2go@local"
+		authorEmail = "h2go@local"
 	}
 
 	tmpDir, err := os.MkdirTemp("", "v3drive-export-*")

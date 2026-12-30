@@ -79,7 +79,7 @@ type SyncedAssetFile struct {
 	SizeBytes int64  `json:"size_bytes"`
 }
 
-// AssetSyncOptions configures [SyncAssets] (`charness2go gdrive sync`).
+// AssetSyncOptions configures [SyncAssets] (`h2go gdrive sync`).
 type AssetSyncOptions struct {
 	GemRoot        string    // Target Google Drive `gem` directory (default ~/gdrive/gem)
 	SourceRepoRoot string    // Optional live cine-harness2go checkout root (falls back to embedded assets)
@@ -116,7 +116,7 @@ type AssetSyncResult struct {
 
 // LoadSyncManifest loads and validates the declarative Workflow v3 sync manifest
 // from `sourceRepoRoot` when present on disk, falling back to the embedded copy
-// compiled into `charness2go`.
+// compiled into `h2go`.
 func LoadSyncManifest(sourceRepoRoot string) (SyncManifestSchema, string, error) {
 	var raw []byte
 	mode := "embedded"
@@ -484,7 +484,7 @@ func findLegacyClutter(gemRoot string, globs []string) ([]string, error) {
 	return out, nil
 }
 
-// GraphSyncOptions configures [RunGraphSync] (`cine-graph-sync` / `charness2go gdrive graph-sync`).
+// GraphSyncOptions configures [RunGraphSync] (`cine-graph-sync` / `h2go gdrive graph-sync`).
 type GraphSyncOptions struct {
 	Bin            string // optional external script/binary override; empty executes embedded cine-graph-sync.sh
 	SourceRepoRoot string // optional cine-harness2go repo root override when using embedded script
@@ -571,7 +571,7 @@ func RunGraphSync(ctx context.Context, opts GraphSyncOptions) error {
 	return nil
 }
 
-// DriveStatusOptions configures [InspectStatus] (`charness2go gdrive status` and
+// DriveStatusOptions configures [InspectStatus] (`h2go gdrive status` and
 // `cine-mcp` `gdrive.status`).
 type DriveStatusOptions struct {
 	GemRoot        string

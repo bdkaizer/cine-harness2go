@@ -1,7 +1,7 @@
 // Package fence installs and audits the global Antigravity CLI (`agy`)
 // `PreToolUse` tool fence (`harness2-tool-fence`), guaranteeing deterministic
 // tool restrictions across solver rollouts and proposer/selector sessions
-// using a pure-Go self-invoked `charness2go _fence` command.
+// using a pure-Go self-invoked `h2go _fence` command.
 package fence
 
 import (
@@ -109,7 +109,7 @@ func InstallGlobalToolFence(isolatedHome string, opts Options) error {
 		if exe, exeErr := os.Executable(); exeErr == nil && exe != "" {
 			bin = exe
 		} else {
-			bin = "charness2go"
+			bin = "h2go"
 		}
 	}
 
@@ -170,7 +170,7 @@ func EvaluateToolCall(raw []byte, policy Policy) map[string]any {
 		if isOutOfBandApproveAttempt(cmdStr) {
 			return map[string]any{
 				"decision": "deny",
-				"reason":   "out-of-band human approval (`charness2go approve` / approval vault) cannot be invoked by an agent",
+				"reason":   "out-of-band human approval (`h2go approve` / approval vault) cannot be invoked by an agent",
 			}
 		}
 	}
@@ -185,7 +185,7 @@ func EvaluateToolCall(raw []byte, policy Policy) map[string]any {
 	return map[string]any{"decision": "allow"}
 }
 
-// RunFenceCLI executes the `charness2go _fence <policyPath>` PreToolUse hook
+// RunFenceCLI executes the `h2go _fence <policyPath>` PreToolUse hook
 // handler, reading the JSON hook payload from stdin and writing the JSON
 // decision to stdout.
 func RunFenceCLI(policyPath string, stdin io.Reader, stdout io.Writer) int {
@@ -300,10 +300,11 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-var rxApproveInvoke = regexp.MustCompile(`(?i)(^|[/\s"';|&(` + "`" + `])charness2go['"\s]+approve(\s|$|;|&&|\|)`)
+var rxApproveInvoke = regexp.MustCompile(`(?i)(^|[/\s"';|&(` + "`" + `])(?:h2go|charness2go)['"\s]+approve(\s|$|;|&&|\|)`)
 
 // isOutOfBandApproveAttempt detects attempts by an agent `run_command` call to
-// invoke `charness2go approve` or directly touch the private human-approval vault.
+// invoke `h2go approve` (or legacy `charness2go approve`) or directly touch the
+// private human-approval vault.
 func isOutOfBandApproveAttempt(cmdStr string) bool {
 	if strings.TrimSpace(cmdStr) == "" {
 		return false
@@ -312,5 +313,8 @@ func isOutOfBandApproveAttempt(cmdStr string) bool {
 		return true
 	}
 	low := strings.ToLower(cmdStr)
-	return strings.Contains(low, "charness2go-locks/approvals") || strings.Contains(low, "charness2go-locks/state.key")
+	return strings.Contains(low, "h2go-locks/approvals") ||
+		strings.Contains(low, "h2go-locks/state.key") ||
+		strings.Contains(low, "charness2go-locks/approvals") ||
+		strings.Contains(low, "charness2go-locks/state.key")
 }

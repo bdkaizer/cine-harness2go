@@ -5,7 +5,7 @@ description: Hydrate real Git bundles and zero-Docker local SQLite SpannerCG ins
 
 # `github-vm-sync` — Gemini Sandbox VM Workflow v3 Skill
 
-> **Canonical Source of Truth:** `bdkaizer/cine-harness2go` (`internal/v3drive/assets/gemvm/github-vm-sync/SKILL.md`), synced automatically to `~/gdrive/gem/git/github-vm-sync/SKILL.md` by `charness2go gdrive sync`.
+> **Canonical Source of Truth:** `bdkaizer/cine-harness2go` (`internal/v3drive/assets/gemvm/github-vm-sync/SKILL.md`), synced automatically to `~/gdrive/gem/git/github-vm-sync/SKILL.md` by `h2go gdrive sync`.
 
 ## 1. Trigger Commands
 
@@ -71,7 +71,7 @@ description: Hydrate real Git bundles and zero-Docker local SQLite SpannerCG ins
      <repo>__<YYYYMMDD-HHMMSSZ>__<base-sha7>__<branch-slug>.patch
      <repo>__<YYYYMMDD-HHMMSSZ>__<base-sha7>__<branch-slug>.meta.json
      ```
-     (plus optional `<same-stem>.result.json` when answering a `charness2go gemvm pack` `vm-<id>.md` brief).
+     (plus optional `<same-stem>.result.json` when answering a `h2go gemvm pack` `vm-<id>.md` brief).
    - Generate native binary patch from `<base-sha>` (`main`):
      ```bash
      BASE_SHA7="$(git rev-parse --short=7 main)"
@@ -96,4 +96,4 @@ description: Hydrate real Git bundles and zero-Docker local SQLite SpannerCG ins
 3. **Single Batch Upload with `application/octet-stream`:**
    - Upload `/tmp/gem-out/${STEM}.meta.json` and `/tmp/gem-out/${STEM}.patch` (and optional `.result.json`) to `gdrive/gem/git/out/` with **`mime_type: "application/octet-stream"`** so Google Drive never auto-converts `.patch` or `.json` files into Google Docs.
    - Conclude with the Ready-to-Merge signal:
-     > *"All N commits ready for `bdkaizer/<repo>` (`<branch>` off `main @ <sha7>`) — exported to `gdrive/gem/git/out/`, ready to land via `gem-apply --merge --pack` (or `charness2go gemvm land`)."*
+     > *"All N commits ready for `bdkaizer/<repo>` (`<branch>` off `main @ <sha7>`) — exported to `gdrive/gem/git/out/`, ready to land via `gem-apply --merge --pack` (or `h2go gemvm land`)."*

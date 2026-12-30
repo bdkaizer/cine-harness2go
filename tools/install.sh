@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build charness2go, install its binary (~/cine/.bin/charness2go), central
-# config (~/cine/.config/charness.json), and Workflow v3 CLI shims
+# Build h2go, install its binary (~/cine/.bin/h2go), central config
+# (~/cine/.config/charness.json), and Workflow v3 CLI shims
 # (~/cine/.bin/{gem-pack,gem-export,gem-apply,cine-graph-sync}), and push any
 # updated Workflow v3 scripts/skills/docs to Google Drive (~/gdrive/gem/).
 #
@@ -55,20 +55,22 @@ while [[ $# -gt 0 ]]; do
 done
 
 cd "$REPO_ROOT"
-echo "[install] building ./charness2go ..."
-TMP_BIN="${REPO_ROOT}/.charness2go.tmp.$$"
+echo "[install] building ./h2go ..."
+TMP_BIN="${REPO_ROOT}/.h2go.tmp.$$"
 trap 'rm -f "$TMP_BIN"' EXIT
-GOWORK=off go build -o "$TMP_BIN" ./cmd/charness2go
+GOWORK=off go build -o "$TMP_BIN" ./cmd/h2go
 chmod 0755 "$TMP_BIN"
-mv -f "$TMP_BIN" "$REPO_ROOT/charness2go"
+mv -f "$TMP_BIN" "$REPO_ROOT/h2go"
+rm -f "$REPO_ROOT/charness2go"
 
 echo "[install] installing config + binary symlinks ..."
-"$REPO_ROOT/charness2go" config install \
+"$REPO_ROOT/h2go" config install \
   --src "$REPO_ROOT/charness.json" \
   --dest "$CONFIG_DIR/charness.json" \
   --with-bin \
   --bin-dir "$BIN_DIR" \
   "${COPY_FLAG[@]}"
+rm -f "${BIN_DIR}/charness2go"
 
 if [[ "$INSTALL_SHIMS" -eq 1 ]]; then
   mkdir -p "$BIN_DIR"
@@ -79,12 +81,12 @@ if [[ "$INSTALL_SHIMS" -eq 1 ]]; then
     local tmp="${target}.tmp.$$"
     cat > "$tmp" <<EOF
 #!/usr/bin/env bash
-# Managed by cine-harness2go/tools/install.sh — delegates to charness2go gdrive ${subcmd}
-exec "${BIN_DIR}/charness2go" gdrive ${subcmd} "\$@"
+# Managed by cine-harness2go/tools/install.sh — delegates to h2go gdrive ${subcmd}
+exec "${BIN_DIR}/h2go" gdrive ${subcmd} "\$@"
 EOF
     chmod 0755 "$tmp"
     mv -f "$tmp" "$target"
-    echo "[install] installed v3 shim: ${target} -> charness2go gdrive ${subcmd}"
+    echo "[install] installed v3 shim: ${target} -> h2go gdrive ${subcmd}"
   }
   install_shim "gem-pack" "pack"
   install_shim "gem-export" "export"
@@ -95,7 +97,7 @@ fi
 if [[ "$SYNC_GDRIVE" -eq 1 ]]; then
   if [[ -d "$(dirname "$GEM_ROOT")" ]]; then
     echo "[install] syncing Workflow v3 assets & docs -> ${GEM_ROOT} ..."
-    "$BIN_DIR/charness2go" gdrive sync --gem-root "$GEM_ROOT" --source-repo "$REPO_ROOT"
+    "$BIN_DIR/h2go" gdrive sync --gem-root "$GEM_ROOT" --source-repo "$REPO_ROOT"
   else
     echo "[install] skipping Google Drive sync (mount parent $(dirname "$GEM_ROOT") not present)"
   fi
@@ -106,4 +108,4 @@ VERIFY_CWD="$(dirname "$REPO_ROOT")"
 if [[ ! -d "$VERIFY_CWD" ]]; then
   VERIFY_CWD="/tmp"
 fi
-(cd "$VERIFY_CWD" && "$BIN_DIR/charness2go" config validate --config "$CONFIG_DIR/charness.json")
+(cd "$VERIFY_CWD" && "$BIN_DIR/h2go" config validate --config "$CONFIG_DIR/charness.json")

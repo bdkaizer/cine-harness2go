@@ -689,7 +689,7 @@ func RenderUtilityMarkdown(rep UtilityReport) string {
 
 	b.WriteString("## 1. Harness Component Usage & Usefulness\n\n")
 	if len(rep.Components) == 0 {
-		b.WriteString("_No component usage records found. Run `charness2go db migrate` to backfill existing trajectories._\n\n")
+		b.WriteString("_No component usage records found. Run `h2go db migrate` to backfill existing trajectories._\n\n")
 	} else {
 		b.WriteString("| Component | Kind | Tag | Activated / Eligible | Rate | Calls | Pass % | Delta vs Base | Defect % | Bytes |\n")
 		b.WriteString("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")

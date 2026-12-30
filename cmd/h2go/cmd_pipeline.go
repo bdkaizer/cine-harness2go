@@ -23,7 +23,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
-// PipelineRecord captures the end-to-end execution of `charness2go pipeline`.
+// PipelineRecord captures the end-to-end execution of `h2go pipeline`.
 type PipelineRecord struct {
 	ID             string            `json:"id"`
 	Suite          string            `json:"suite"`
@@ -53,7 +53,7 @@ type PipelineStep struct {
 }
 
 func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go pipeline", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go pipeline", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
 	cfgPath := fs.String("config", "", "Path to charness.json")

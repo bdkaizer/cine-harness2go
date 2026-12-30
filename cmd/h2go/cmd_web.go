@@ -13,7 +13,7 @@ import (
 )
 
 func runWebCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go web", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go web", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
 	cfgPath := fs.String("config", "", "Path to charness.json (defaults to ./charness.json)")
@@ -48,7 +48,7 @@ func runWebCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 1
 	}
 
-	_, _ = fmt.Fprintf(stdout, "charness2go web console listening on http://%s\nPress Ctrl+C to stop.\n", srv.Addr())
+	_, _ = fmt.Fprintf(stdout, "h2go web console listening on http://%s\nPress Ctrl+C to stop.\n", srv.Addr())
 	if err := srv.ListenAndServe(ctx); err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1

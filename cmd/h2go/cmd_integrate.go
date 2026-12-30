@@ -14,7 +14,7 @@ import (
 )
 
 func runIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go integrate", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go integrate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
 	cfgPath := fs.String("config", "", "Path to charness.json")
@@ -115,7 +115,7 @@ func runIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.Write
 }
 
 func runPackWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go pack-workspace", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go pack-workspace", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
 	cfgPath := fs.String("config", "", "Path to charness.json")

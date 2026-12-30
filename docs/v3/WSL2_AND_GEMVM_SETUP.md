@@ -23,7 +23,7 @@
      ```bash
      bash tools/install.sh
      ```
-   - This builds `charness2go`, links `~/cine/.bin/charness2go` and `~/cine/.config/charness.json`, installs the Workflow v3 CLI shims (`gem-pack`, `gem-export`, `gem-apply`, `cine-graph-sync`) into `~/cine/.bin/`, and runs `charness2go gdrive sync` to push all version-controlled scripts, skills, and Markdown guides to `~/gdrive/gem/`.
+   - This builds `h2go`, links `~/cine/.bin/h2go` and `~/cine/.config/charness.json`, installs the Workflow v3 CLI shims (`gem-pack`, `gem-export`, `gem-apply`, `cine-graph-sync`) into `~/cine/.bin/`, and runs `h2go gdrive sync` to push all version-controlled scripts, skills, and Markdown guides to `~/gdrive/gem/`.
    - Also build `convergence-queue` once from `~/cine/cine-tools`:
      ```bash
      (cd ~/cine/cine-tools && GOWORK=off go build -o ~/cine/.bin/convergence-queue ./cmd/convergence-queue)
@@ -36,9 +36,9 @@
 Legacy Docker / Spanner Omni (`127.0.0.1:15000` and per-repo `spannercg.json`) is **retired**. Both LG Gram and Gemini Sandbox VM use a unified 7-repo SCIP-overlaid local SQLite code graph:
 
 ### On LG Gram (`agv`)
-- **Build / Refresh:** Runs automatically on `gem-apply --merge --pack`, `charness2go gemvm land`, and `charness2go pack-workspace`, or manually via:
+- **Build / Refresh:** Runs automatically on `gem-apply --merge --pack`, `h2go gemvm land`, and `h2go pack-workspace`, or manually via:
   ```bash
-  charness2go gdrive graph-sync
+  h2go gdrive graph-sync
   # (or ~/cine/.bin/cine-graph-sync)
   ```
 - **Graph Location:** `/home/wdk/.local/share/cine-graph-all` (`.spannercg/spannercg.db`).
@@ -80,14 +80,14 @@ Legacy Docker / Spanner Omni (`127.0.0.1:15000` and per-repo `spannercg.json`) i
 
 - **Inspect Full Drive Status & Checksum Drift:**
   ```bash
-  charness2go gdrive status
+  h2go gdrive status
   ```
 - **Push Any Updated Assets/Docs & Quarantine Legacy Clutter into `~/gdrive/gem/_archive/<YYYYMMDD>/`:**
   ```bash
-  charness2go gdrive sync --archive-legacy
+  h2go gdrive sync --archive-legacy
   ```
 - **Back Up or Restore the `charness.db` SQLite Experience Store:**
   ```bash
-  charness2go db backup
-  charness2go db restore
+  h2go db backup
+  h2go db restore
   ```

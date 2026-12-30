@@ -81,7 +81,7 @@ type Reply struct {
 }
 
 // Channel is the pluggable improver/selector execution interface (`AgyChannel`
-// in production, `DemoProposer` in `charness2go demo`, `MockChannel` in tests).
+// in production, `DemoProposer` in `h2go demo`, `MockChannel` in tests).
 type Channel interface {
 	Call(ctx context.Context, req CallRequest) (Reply, error)
 	Calls() []Reply

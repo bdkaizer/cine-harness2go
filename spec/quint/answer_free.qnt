@@ -88,7 +88,7 @@ module answer_free {
       }
     }
 
-  // Post-hoc judging (charness2go judge): strictly gated on persisted ok selection for current generation.
+  // Post-hoc judging (h2go judge): strictly gated on persisted ok selection for current generation.
   pure def canRunJudge(ts: TaintState): bool =
     ts.selectionDone and ts.selectionOk and (ts.judgedGen != ts.selectionGen)
 

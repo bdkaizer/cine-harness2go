@@ -1,5 +1,5 @@
 // Package web provides a self-contained, loopback-only local HTTP server and
-// embedded single-page management console (`charness2go web`) for configuring
+// embedded single-page management console (`h2go web`) for configuring
 // `charness.json`, launching/streaming workflow jobs, comparing eval reports,
 // curating and applying lesson promotions, and inspecting base harnesses.
 package web
@@ -29,7 +29,7 @@ import (
 //go:embed ui/*
 var embeddedUI embed.FS
 
-// DispatchFunc invokes a `charness2go` CLI subcommand in-process for background jobs.
+// DispatchFunc invokes a `h2go` CLI subcommand in-process for background jobs.
 type DispatchFunc func(ctx context.Context, args []string, stdout, stderr io.Writer) int
 
 // Options configures a local web management Server.

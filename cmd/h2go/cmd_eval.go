@@ -39,7 +39,7 @@ func (m *multiStringFlag) Set(val string) error {
 
 func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: charness2go eval <inspect|compare|lessons|diagnose|utility|list> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: h2go eval <inspect|compare|lessons|diagnose|utility|list> [flags]")
 		return 0
 	}
 	sub := args[0]
@@ -47,7 +47,7 @@ func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 
 	switch sub {
 	case "list":
-		fs := flag.NewFlagSet("charness2go eval list", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go eval list", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "SQLite database path override")
@@ -104,7 +104,7 @@ func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	case "inspect":
-		fs := flag.NewFlagSet("charness2go eval inspect", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go eval inspect", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "SQLite database path override")
@@ -136,7 +136,7 @@ func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	case "compare":
-		fs := flag.NewFlagSet("charness2go eval compare", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go eval compare", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "SQLite database path override")
@@ -203,7 +203,7 @@ func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	case "lessons":
-		fs := flag.NewFlagSet("charness2go eval lessons", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go eval lessons", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		libRoot := fs.String("library", "", "Experience library root directory")
@@ -263,7 +263,7 @@ func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return printLessonCandidates(stdout, got, *asJSON)
 
 	case "diagnose":
-		fs := flag.NewFlagSet("charness2go eval diagnose", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go eval diagnose", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		runPath := fs.String("run", "", "Path to run namespace (runs/adapt/<ns>) or work batch (runs/work-*)")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -302,13 +302,13 @@ func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			}
 		}
 		if len(rerunIDs) > 0 && snap.Suite != "" {
-			_, _ = fmt.Fprintf(stdout, "Targeted rerun command:\n  charness2go pipeline --suite %s --only-tasks %s --stages run,judge,eval,diagnose\n",
+			_, _ = fmt.Fprintf(stdout, "Targeted rerun command:\n  h2go pipeline --suite %s --only-tasks %s --stages run,judge,eval,diagnose\n",
 				snap.Suite, strings.Join(rerunIDs, ","))
 		}
 		return 0
 
 	case "utility":
-		fs := flag.NewFlagSet("charness2go eval utility", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go eval utility", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "SQLite database path override")
@@ -357,7 +357,7 @@ func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go eval: unknown action %q (expected list|inspect|compare|lessons|diagnose|utility)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go eval: unknown action %q (expected list|inspect|compare|lessons|diagnose|utility)\n", sub)
 		return 2
 	}
 }
@@ -385,7 +385,7 @@ func printLessonCandidates(stdout io.Writer, cands []eval.LessonCandidate, asJSO
 	return 0
 }
 
-// judgeWorkBatchDir scores every completed issue under a `charness2go work` output
+// judgeWorkBatchDir scores every completed issue under a `h2go work` output
 // directory (using manifest tasks if `--manifest`/`--suite` is provided, or each
 // issue's own `base.bundle` + `rollout/patch.diff` otherwise) and writes `judged.json`.
 func judgeWorkBatchDir(
