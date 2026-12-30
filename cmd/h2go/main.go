@@ -247,8 +247,9 @@ func openGoDevCell(cf *cellFlags, rt config.Runtime, requireLiveAuth bool) (*ope
 			MaxFiles:    rt.SpannerCGMaxFiles,
 		},
 		Gopls: agy.GoplsOptions{
-			Enabled: cf.gopls,
-			Bin:     rt.GoplsBin,
+			Enabled:  cf.gopls,
+			Optional: !requireLiveAuth,
+			Bin:      rt.GoplsBin,
 		},
 		Sem:       sem,
 		OnSession: onSession,
@@ -1318,8 +1319,9 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			MaxFiles:    rt.SpannerCGMaxFiles,
 		},
 		Gopls: agy.GoplsOptions{
-			Enabled: *goplsEnabled,
-			Bin:     rt.GoplsBin,
+			Enabled:  *goplsEnabled,
+			Optional: *offline && !visited["gopls"],
+			Bin:      rt.GoplsBin,
 		},
 		Sem:       sem,
 		OnSession: onSession,

@@ -772,6 +772,17 @@ func (s *Substrate) Preflight(ctx context.Context) error {
 		}
 	}
 
+	if s.opts.Gopls.Enabled {
+		if _, gErr := ResolveGoplsBin(s.opts.Gopls.Bin); gErr != nil {
+			return fmt.Errorf("agy preflight: %w", gErr)
+		}
+	}
+	if s.opts.SpannerCG.Enabled {
+		if _, spErr := ResolveSpannerCGBin(s.opts.SpannerCG.Bin); spErr != nil {
+			return fmt.Errorf("agy preflight: %w", spErr)
+		}
+	}
+
 	mon := quota.NewMonitor(quota.MonitorOptions{
 		AgyBin:              s.opts.AgyBin,
 		Models:              reqModels,

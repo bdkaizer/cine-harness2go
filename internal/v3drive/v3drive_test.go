@@ -376,3 +376,151 @@ func TestPack10MBGuardExportReadOnlyGitAndBatchApplySelfRefresh(t *testing.T) {
 		t.Fatalf("expected clean final DriveStatusReport, got %+v", stFinal)
 	}
 }
+
+func TestGemVMBootScriptHelpAndGoplsMCPWrapper(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	ctx := context.Background()
+	tmp := t.TempDir()
+	gemRoot := filepath.Join(tmp, "gem")
+	if _, err := v3drive.SyncAssets(ctx, v3drive.AssetSyncOptions{GemRoot: gemRoot}); err != nil {
+		t.Fatalf("SyncAssets: %v", err)
+	}
+
+	bootPath := filepath.Join(gemRoot, "git", "spannercg-omni-boot-gemvm.sh")
+	bootHelp := exec.Command("bash", bootPath, "--help")
+	helpOut, err := bootHelp.CombinedOutput()
+	if err != nil {
+		t.Fatalf("boot --help failed: %v (%s)", err, string(helpOut))
+	}
+	for _, want := range []string{"/tmp/h2go/bin", "gopls-mcp", "--skip-gopls", "-h, --help"} {
+		if !strings.Contains(string(helpOut), want) {
+			t.Fatalf("boot --help missing %q:\n%s", want, string(helpOut))
+		}
+	}
+
+	// Extract the embedded gopls-mcp script block and verify every subcommand hermetically
+	// against a mock `gopls mcp` stdio server (no external toolchain or network required).
+	bootRaw, err := os.ReadFile(bootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const startMarker = "cat << 'GOPLS_MCP_EOF' > \"${H2GO_BIN_DIR}/gopls-mcp\"\n"
+	const endMarker = "\nGOPLS_MCP_EOF\n"
+	_, afterStart, ok1 := strings.Cut(string(bootRaw), startMarker)
+	wrapperBody, _, ok2 := strings.Cut(afterStart, endMarker)
+	if !ok1 || !ok2 || strings.TrimSpace(wrapperBody) == "" {
+		t.Fatalf("failed to extract GOPLS_MCP_EOF block from spannercg-omni-boot-gemvm.sh")
+	}
+
+	binDir := filepath.Join(tmp, "h2go-bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrapperPath := filepath.Join(binDir, "gopls-mcp")
+	if err := os.WriteFile(wrapperPath, []byte(wrapperBody+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeGopls := filepath.Join(binDir, "gopls")
+	fakeGoplsScript := `#!/usr/bin/env python3
+import json, sys
+
+if len(sys.argv) < 2 or sys.argv[1] != "mcp":
+    sys.exit(2)
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/list":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "tools": [
+                    {"name": "go_diagnostics", "description": "Workspace diagnostics"},
+                    {"name": "go_package_api", "description": "Package public API"},
+                    {"name": "go_symbol_references", "description": "Symbol references"},
+                ]
+            },
+        }
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/call":
+        params = msg.get("params") or {}
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "force_error":
+            resp = {"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": "boom"}]}}
+        else:
+            payload = f"called={name} args={json.dumps(args, sort_keys=True)}"
+            resp = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": payload}]}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+`
+	if err := os.WriteFile(fakeGopls, []byte(fakeGoplsScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	repoDir := filepath.Join(tmp, "sample-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sampleFile := filepath.Join(repoDir, "main.go")
+	if err := os.WriteFile(sampleFile, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runWrapper := func(args ...string) (string, error) {
+		cmd := exec.Command(wrapperPath, args...)
+		cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	if out, err := runWrapper("--help"); err != nil || !strings.Contains(out, "gopls-mcp diag") {
+		t.Fatalf("gopls-mcp --help failed: err=%v out=%q", err, out)
+	}
+	if out, err := runWrapper("tools", repoDir); err != nil || !strings.Contains(out, "go_package_api") {
+		t.Fatalf("gopls-mcp tools failed: err=%v out=%q", err, out)
+	}
+	if out, err := runWrapper("api", repoDir, "github.com/bdkaizer/cine-domain/pkg/cine"); err != nil ||
+		!strings.Contains(out, `called=go_package_api`) || !strings.Contains(out, `github.com/bdkaizer/cine-domain/pkg/cine`) {
+		t.Fatalf("gopls-mcp api failed: err=%v out=%q", err, out)
+	}
+	if out, err := runWrapper("diag", repoDir, "main.go"); err != nil ||
+		!strings.Contains(out, `called=go_diagnostics`) || !strings.Contains(out, sampleFile) {
+		t.Fatalf("gopls-mcp diag failed: err=%v out=%q", err, out)
+	}
+	if out, err := runWrapper("refs", repoDir, "main.go", "StageSpot"); err != nil ||
+		!strings.Contains(out, `called=go_symbol_references`) || !strings.Contains(out, `"symbol": "StageSpot"`) {
+		t.Fatalf("gopls-mcp refs failed: err=%v out=%q", err, out)
+	}
+	if out, err := runWrapper("search", repoDir, "Stage"); err != nil ||
+		!strings.Contains(out, `called=go_search`) || !strings.Contains(out, `"query": "Stage"`) {
+		t.Fatalf("gopls-mcp search failed: err=%v out=%q", err, out)
+	}
+	if out, err := runWrapper("call", repoDir, "force_error", `{}`); err == nil || !strings.Contains(out, "boom") {
+		t.Fatalf("expected non-zero exit on MCP isError=true, got err=%v out=%q", err, out)
+	}
+	if out, err := runWrapper("call", repoDir, "go_search", `{bad-json`); err == nil || !strings.Contains(out, "invalid JSON arguments") {
+		t.Fatalf("expected exit 2 on invalid JSON arguments, got err=%v out=%q", err, out)
+	}
+	if out, err := runWrapper("search", repoDir, "--raw"); err != nil || !strings.Contains(out, `"query": "--raw"`) {
+		t.Fatalf("expected literal --raw search query to be preserved, got err=%v out=%q", err, out)
+	}
+	if out, err := runWrapper("search", repoDir, "Stage", "--raw"); err != nil || !strings.Contains(out, `"content"`) {
+		t.Fatalf("expected trailing --raw to emit JSON result, got err=%v out=%q", err, out)
+	}
+}

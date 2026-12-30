@@ -397,14 +397,16 @@ PY
     CQ_BIN="convergence-queue"
   elif [ -n "${HOME:-}" ] && [ -x "${HOME}/cine/.bin/convergence-queue" ]; then
     CQ_BIN="${HOME}/cine/.bin/convergence-queue"
+  elif [ -x /tmp/h2go/bin/convergence-queue ]; then
+    CQ_BIN="/tmp/h2go/bin/convergence-queue"
   elif [ -x /tmp/cine-bin/convergence-queue ]; then
     CQ_BIN="/tmp/cine-bin/convergence-queue"
   elif [ -f /tmp/cine-bundles/cine-tools.bundle ] && command -v go >/dev/null 2>&1; then
     CQ_SRC="$(mktemp -d "${TMPDIR:-/tmp}/cine-tools-cq.XXXXXX")"
     if git clone -q /tmp/cine-bundles/cine-tools.bundle "$CQ_SRC" >/dev/null 2>&1 \
-       && mkdir -p /tmp/cine-bin \
-       && (cd "$CQ_SRC" && GOWORK=off go build -o /tmp/cine-bin/convergence-queue ./cmd/convergence-queue) >/dev/null 2>&1; then
-      CQ_BIN="/tmp/cine-bin/convergence-queue"
+       && mkdir -p /tmp/h2go/bin \
+       && (cd "$CQ_SRC" && GOWORK=off go build -o /tmp/h2go/bin/convergence-queue ./cmd/convergence-queue) >/dev/null 2>&1; then
+      CQ_BIN="/tmp/h2go/bin/convergence-queue"
     fi
     rm -rf "$CQ_SRC"
   fi
@@ -431,6 +433,8 @@ if [ "${SKIP_LINT:-0}" != "1" ]; then
     GL_BIN="${HOME}/.local/bin/golangci-lint"
   elif [ -n "${HOME:-}" ] && [ -x "${HOME}/go/bin/golangci-lint" ]; then
     GL_BIN="${HOME}/go/bin/golangci-lint"
+  elif [ -x /tmp/h2go/bin/golangci-lint ]; then
+    GL_BIN="/tmp/h2go/bin/golangci-lint"
   elif [ -x /tmp/cine-bin/golangci-lint ]; then
     GL_BIN="/tmp/cine-bin/golangci-lint"
   elif { [ -d /tmp/cine-bundles ] || [ "${AUTO_INSTALL_LINT:-0}" = "1" ]; } && [ "${GOPROXY:-}" != "off" ]; then
@@ -442,7 +446,7 @@ if [ "${SKIP_LINT:-0}" != "1" ]; then
       x86_64|amd64)  GL_ARCH="amd64" ;;
       aarch64|arm64) GL_ARCH="arm64" ;;
     esac
-    mkdir -p /tmp/cine-bin
+    mkdir -p /tmp/h2go/bin
     gl_compat() {
       local b="$1" out hm lm
       [ -x "$b" ] || return 1
@@ -461,7 +465,7 @@ if [ "${SKIP_LINT:-0}" != "1" ]; then
       GL_TMP="$(mktemp -d "${TMPDIR:-/tmp}/golangci-lint-dl.XXXXXX")"
       GL_TAR="${GL_TMP}/golangci-lint.tar.gz"
       GL_URL="https://github.com/golangci/golangci-lint/releases/download/${GL_VER}/golangci-lint-${GL_VER_NO_V}-linux-${GL_ARCH}.tar.gz"
-      echo "==> Installing golangci-lint ${GL_VER} (linux-${GL_ARCH}) into /tmp/cine-bin..."
+      echo "==> Installing golangci-lint ${GL_VER} (linux-${GL_ARCH}) into /tmp/h2go/bin..."
       if curl -fsSL --max-time 45 -A "$GL_UA" -o "$GL_TAR" "$GL_URL" 2>/dev/null; then
         GL_HASH_OK=1
         if [ "$GL_VER" = "v2.15.0" ] && [ "$GL_ARCH" = "amd64" ] && command -v sha256sum >/dev/null 2>&1; then
@@ -475,8 +479,8 @@ if [ "${SKIP_LINT:-0}" != "1" ]; then
           if [ -f "$GL_CAND" ]; then
             chmod 0755 "$GL_CAND"
             if gl_compat "$GL_CAND"; then
-              mv -f "$GL_CAND" /tmp/cine-bin/golangci-lint
-              GL_BIN="/tmp/cine-bin/golangci-lint"
+              mv -f "$GL_CAND" /tmp/h2go/bin/golangci-lint
+              GL_BIN="/tmp/h2go/bin/golangci-lint"
             fi
           fi
         fi
@@ -484,9 +488,9 @@ if [ "${SKIP_LINT:-0}" != "1" ]; then
       rm -rf "$GL_TMP"
     fi
     if [ -z "$GL_BIN" ] && command -v go >/dev/null 2>&1; then
-      echo "==> Falling back to go install golangci-lint@${GL_VER} into /tmp/cine-bin..."
-      if GOBIN=/tmp/cine-bin GOWORK=off go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GL_VER}" >/dev/null 2>&1 && gl_compat /tmp/cine-bin/golangci-lint; then
-        GL_BIN="/tmp/cine-bin/golangci-lint"
+      echo "==> Falling back to go install golangci-lint@${GL_VER} into /tmp/h2go/bin..."
+      if GOBIN=/tmp/h2go/bin GOWORK=off go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GL_VER}" >/dev/null 2>&1 && gl_compat /tmp/h2go/bin/golangci-lint; then
+        GL_BIN="/tmp/h2go/bin/golangci-lint"
       fi
     fi
   fi

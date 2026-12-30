@@ -28,10 +28,13 @@ func runGit(t *testing.T, dir string, args ...string) string {
 }
 
 func TestCLIPackCheckDryRunWorkAndFenceEndToEnd(t *testing.T) {
-	t.Parallel()
-
 	ctx := context.Background()
 	tmp := t.TempDir()
+	// Isolate HOME and CHARNESS_CONFIG so the end-to-end CLI test never depends on
+	// the developer's live ~/cine/.config/charness.json or ~/go/bin/gopls.
+	t.Setenv("HOME", filepath.Join(tmp, "isolated-home"))
+	t.Setenv("CHARNESS_CONFIG", "")
+	t.Setenv("CHARNESS_CONFIG_DIR", filepath.Join(tmp, "isolated-cine-config"))
 
 	runCLI := func(stdin string, args ...string) (int, string, string) {
 		t.Helper()

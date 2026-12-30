@@ -139,11 +139,19 @@ func TestProjectConfigRejectsUnknownFieldsAndBadValues(t *testing.T) {
 func TestDiscoverStarterConfigAndJSONSchema(t *testing.T) {
 	t.Parallel()
 
+	defCfg := config.DefaultProjectConfig()
+	if !defCfg.Runtime.Gopls.Enabled {
+		t.Fatalf("expected DefaultProjectConfig().Runtime.Gopls.Enabled = true")
+	}
+
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.DiscoverStarterConfig(repoRoot)
+	if !cfg.Runtime.Gopls.Enabled {
+		t.Fatalf("expected DiscoverStarterConfig().Runtime.Gopls.Enabled = true")
+	}
 	if err := config.ValidateProjectConfig(cfg); err != nil {
 		t.Fatalf("starter config invalid: %v", err)
 	}

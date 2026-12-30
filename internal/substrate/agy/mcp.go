@@ -54,11 +54,27 @@ type agyMCPToolCfg struct {
 	Eager bool `json:"eager,omitempty"`
 }
 
+var (
+	defaultFallbackGoplsPaths = []string{
+		"/tmp/h2go/bin/gopls",
+		"/tmp/cine-bin/gopls",
+	}
+	defaultFallbackSpannerCGPaths = []string{
+		"/tmp/h2go/bin/spannercg",
+		"/tmp/spannercg-runtime/spannercg/node_modules/.bin/spannercg",
+	}
+)
+
+func isExecutableFile(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0
+}
+
 // ResolveSpannerCGBin locates the local `spannercg` CLI binary so MCP servers
 // boot directly without `npx` network lookups.
 func ResolveSpannerCGBin(explicit string) (string, error) {
 	if p := strings.TrimSpace(explicit); p != "" {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		if isExecutableFile(p) {
 			abs, aErr := filepath.Abs(p)
 			if aErr == nil {
 				return abs, nil
@@ -74,24 +90,31 @@ func ResolveSpannerCGBin(explicit string) (string, error) {
 	if found, err := exec.LookPath("spannercg"); err == nil && found != "" {
 		return found, nil
 	}
+	for _, cand := range defaultFallbackSpannerCGPaths {
+		if isExecutableFile(cand) {
+			return cand, nil
+		}
+	}
 
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		matches, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "spannercg"))
-		if len(matches) > 0 {
-			slices.Sort(matches)
-			return matches[len(matches)-1], nil
+		slices.Sort(matches)
+		for i := len(matches) - 1; i >= 0; i-- {
+			if isExecutableFile(matches[i]) {
+				return matches[i], nil
+			}
 		}
 		for _, cand := range []string{
 			filepath.Join(home, ".local", "bin", "spannercg"),
 			filepath.Join(home, ".npm-global", "bin", "spannercg"),
 		} {
-			if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+			if isExecutableFile(cand) {
 				return cand, nil
 			}
 		}
 	}
 
-	return "", fmt.Errorf("agy: spannercg CLI not found on PATH or ~/.nvm; install with `npm i -g @google-cloud/spannercg` or set runtime.spannercg.bin")
+	return "", fmt.Errorf("agy: spannercg CLI not found on PATH, /tmp/h2go/bin, or ~/.nvm; install with `npm i -g @google-cloud/spannercg` or set runtime.spannercg.bin")
 }
 
 // GoplsOptions configures optional local workspace-scoped `gopls mcp` server
@@ -99,8 +122,9 @@ func ResolveSpannerCGBin(explicit string) (string, error) {
 // Leak-free even on time-travel replays because `gopls mcp` only indexes the
 // worker's own isolated checkout and pinned GOMODCACHE.
 type GoplsOptions struct {
-	Enabled bool
-	Bin     string // optional path to gopls binary; auto-detected from PATH or ~/go/bin/gopls
+	Enabled  bool
+	Optional bool   // when true and Bin == "", gracefully skip injection if gopls is not installed on the host
+	Bin      string // optional path to gopls binary; auto-detected from PATH, /tmp/h2go/bin, or ~/go/bin/gopls
 }
 
 // CineMCPOptions configures optional worker-scoped `h2go _mcp-cine`
@@ -114,11 +138,11 @@ type CineMCPOptions struct {
 	ProxyBin     string // optional path to h2go binary (defaults to os.Executable())
 }
 
-// ResolveGoplsBin locates the local `gopls` binary (PATH, ~/go/bin/gopls,
-// ~/.local/bin/gopls, or GOPATH/bin/gopls).
+// ResolveGoplsBin locates the local `gopls` binary (PATH, /tmp/h2go/bin/gopls,
+// ~/go/bin/gopls, ~/.local/bin/gopls, or GOPATH/bin/gopls).
 func ResolveGoplsBin(explicit string) (string, error) {
 	if p := strings.TrimSpace(explicit); p != "" {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		if isExecutableFile(p) {
 			abs, aErr := filepath.Abs(p)
 			if aErr == nil {
 				return abs, nil
@@ -134,7 +158,7 @@ func ResolveGoplsBin(explicit string) (string, error) {
 	if found, err := exec.LookPath("gopls"); err == nil && found != "" {
 		return found, nil
 	}
-	var cands []string
+	cands := slices.Clone(defaultFallbackGoplsPaths)
 	if gp := strings.TrimSpace(os.Getenv("GOPATH")); gp != "" {
 		cands = append(cands, filepath.Join(gp, "bin", "gopls"))
 	}
@@ -145,11 +169,11 @@ func ResolveGoplsBin(explicit string) (string, error) {
 		)
 	}
 	for _, cand := range cands {
-		if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+		if isExecutableFile(cand) {
 			return cand, nil
 		}
 	}
-	return "", fmt.Errorf("agy: gopls binary not found on PATH or ~/go/bin; install with `go install golang.org/x/tools/gopls@latest` or set runtime.gopls.bin")
+	return "", fmt.Errorf("agy: gopls binary not found on PATH, /tmp/h2go/bin, or ~/go/bin; install with `go install golang.org/x/tools/gopls@latest` or set runtime.gopls.bin")
 }
 
 // InstallSpannerCGMCP writes `<isolatedHome>/.gemini/config/mcp_config.json`
@@ -195,9 +219,12 @@ func InstallRolloutMCPsWithCine(
 	if goplsCfg.Enabled {
 		srv, err := buildGoplsServer(goplsCfg, goCache, goModCache, goPath, goProxyOff)
 		if err != nil {
-			return err
+			if !goplsCfg.Optional || strings.TrimSpace(goplsCfg.Bin) != "" {
+				return err
+			}
+		} else {
+			doc.MCPServers["gopls"] = srv
 		}
-		doc.MCPServers["gopls"] = srv
 	}
 
 	if cineCfg.Enabled {
@@ -206,6 +233,10 @@ func InstallRolloutMCPsWithCine(
 			return err
 		}
 		doc.MCPServers["cine"] = srv
+	}
+
+	if len(doc.MCPServers) == 0 {
+		return nil
 	}
 
 	raw, err := json.MarshalIndent(doc, "", "  ")
