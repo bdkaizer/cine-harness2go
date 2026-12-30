@@ -84,22 +84,20 @@ func runIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		if !*asJSON && out != "" {
 			_, _ = fmt.Fprintln(stdout, out)
 		}
-		if strings.TrimSpace(deliv.GraphSyncBin) != "" {
-			rt := projCfg.ToRuntime(baseDir)
-			gOut, gErr := godev.RunGraphSync(ctx, godev.GraphSyncOptions{
-				Bin:       deliv.GraphSyncBin,
-				ReposRoot: reposRoot,
-				ScipTar:   scipTar,
-				ReposList: deliv.GemPackReposList,
-				GraphDir:  rt.SpannerCGProjectPath,
-			})
-			if gErr != nil {
-				_, _ = fmt.Fprintf(stderr, "error: cine-graph-sync after integrate: %v\n", gErr)
-				return 1
-			}
-			if !*asJSON && gOut != "" {
-				_, _ = fmt.Fprintln(stdout, gOut)
-			}
+		rt := projCfg.ToRuntime(baseDir)
+		gOut, gErr := godev.RunGraphSync(ctx, godev.GraphSyncOptions{
+			Bin:       deliv.GraphSyncBin,
+			ReposRoot: reposRoot,
+			ScipTar:   scipTar,
+			ReposList: deliv.GemPackReposList,
+			GraphDir:  rt.SpannerCGProjectPath,
+		})
+		if gErr != nil {
+			_, _ = fmt.Fprintf(stderr, "error: cine-graph-sync after integrate: %v\n", gErr)
+			return 1
+		}
+		if !*asJSON && gOut != "" {
+			_, _ = fmt.Fprintln(stdout, gOut)
 		}
 	}
 
@@ -180,7 +178,7 @@ func runPackWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.W
 	if out != "" {
 		_, _ = fmt.Fprintln(stdout, out)
 	}
-	if !*noGraphSync && strings.TrimSpace(*graphSyncBin) != "" {
+	if !*noGraphSync {
 		rt := projCfg.ToRuntime(baseDir)
 		gOut, gErr := godev.RunGraphSync(ctx, godev.GraphSyncOptions{
 			Bin:       *graphSyncBin,

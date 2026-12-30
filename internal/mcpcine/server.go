@@ -120,6 +120,7 @@ type Options struct {
 	MailboxDir       string                   // optional mailbox root for `worker.dispatch` & `cine://session/*`
 	BundlesDir       string                   // optional `/tmp/cine-bundles` fallback when cloning isolated worker checkouts
 	OutDir           string                   // optional output directory for `patch.export` & `gem.patch_ready` events
+	GemRoot          string                   // optional Google Drive `gem` root for `gdrive.status` & `cine://gdrive/status`
 	StateDir         string                   // optional 0700 state/approval vault directory (defaults to DefaultStateDir)
 	AutoApproveRisky bool                     // optional CLI-only bypass of Tier 2 human approvals for unattended pipelines
 	AgyBin           string                   // optional `agy` binary path for `worker.dispatch`

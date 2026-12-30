@@ -457,7 +457,7 @@ func runPipelineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 				extraRes.ArtifactsBytes += fileSizeBytes(scipTar)
 			}
 			syncedGraph := false
-			if strings.TrimSpace(deliv.GraphSyncBin) != "" {
+			if strings.TrimSpace(deliv.GraphSyncBin) != "" || rt.SpannerCGProjectPath != "" {
 				gOut, gErr := godev.RunGraphSync(ctx, godev.GraphSyncOptions{
 					Bin:       deliv.GraphSyncBin,
 					ReposRoot: reposRoot,
