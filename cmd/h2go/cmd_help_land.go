@@ -100,6 +100,8 @@ func subcommandsForGroup(cmd string) []string {
 		return []string{"post", "plan", "run", "cancel", "status", "ingest", "messages"}
 	case "mainline":
 		return []string{"candidates", "run", "reconcile"}
+	case "crosscheck":
+		return []string{"record", "stats", "gaps", "list", "link", "resolve", "inspect-conv"}
 	case "approve":
 		return nil // runApproveCmd prints usage + flags in one FlagSet
 	default:

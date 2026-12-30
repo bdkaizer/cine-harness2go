@@ -128,6 +128,8 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runApproveCmd(args[1:], stdout, stderr)
 	case "mainline":
 		return runMainlineCmd(ctx, args[1:], stdout, stderr)
+	case "crosscheck":
+		return runCrossCheckCmd(ctx, args[1:], stdout, stderr)
 	case "web":
 		return runWebCmd(ctx, args[1:], stdout, stderr)
 	default:
@@ -160,6 +162,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  node            Remote work sessions: post/plan/run/cancel tasks via a mailbox, ingest ATIF journals")
 	_, _ = fmt.Fprintln(w, "  approve         Grant, list, or reject out-of-band Tier 2 human approvals for cine-mcp")
 	_, _ = fmt.Fprintln(w, "  mainline        Mainline pilot (cine-tools): discover ledger tasks, pre-flight, broker dispatch, and merge-gated lesson reconcile")
+	_, _ = fmt.Fprintln(w, "  crosscheck      Track multi-pass review cross-checks (token/time ROI & h2go verification gap telemetry)")
 	_, _ = fmt.Fprintln(w, "  web             Launch local web UI for config, jobs, eval comparison, and promotion")
 	_, _ = fmt.Fprintln(w, "  help            Show command list (`h2go help`) or parameter details (`h2go help <command> [subcommand]`)")
 }

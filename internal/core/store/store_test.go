@@ -243,8 +243,8 @@ func TestStoreV1ToV2MigrationBackupAndFindingsCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if stats.SchemaVersion != 4 || stats.Runs != 1 {
-		t.Fatalf("unexpected v3 stats: %+v", stats)
+	if stats.SchemaVersion != currentSchemaVersion || stats.Runs != 1 {
+		t.Fatalf("unexpected migrated stats: %+v", stats)
 	}
 
 	// Verify component_usage & lesson_usage CRUD.
@@ -348,7 +348,7 @@ func TestV3ToV4MigrationAddsBrokerMessages(t *testing.T) {
 	}
 	ctx := context.Background()
 	// Rewind to a v3 database.
-	if _, err := s.DB().ExecContext(ctx, `DROP TABLE broker_messages; DELETE FROM schema_migrations WHERE version = 4`); err != nil {
+	if _, err := s.DB().ExecContext(ctx, `DROP TABLE review_crosscheck_findings; DROP TABLE review_crosschecks; DROP TABLE broker_messages; DELETE FROM schema_migrations WHERE version >= 4`); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
@@ -363,5 +363,163 @@ func TestV3ToV4MigrationAddsBrokerMessages(t *testing.T) {
 	}
 	if _, err := s.InsertMessage(ctx, MessageRecord{EnvelopeID: "e", SessionID: "s", Sender: "a", Recipient: "b", Kind: "task"}); err != nil {
 		t.Fatalf("broker_messages missing after upgrade: %v", err)
+	}
+}
+
+func TestV4ToV5MigrationCrossChecksROIAndGaps(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "v4.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rewind to v4 and verify v4->v5 upgrade creates .v4.bak and review_crosschecks tables.
+	if _, err := s.DB().ExecContext(ctx, `
+		DROP TABLE review_crosscheck_findings;
+		DROP TABLE review_crosschecks;
+		DELETE FROM schema_migrations WHERE version = 5;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	if _, err := os.Stat(path + ".v4.bak"); err != nil {
+		t.Fatalf("expected .v4.bak pre-migration snapshot: %v", err)
+	}
+	st0, err := s.Stats(ctx)
+	if err != nil || st0.SchemaVersion != 5 {
+		t.Fatalf("expected schema v5, got (%+v, %v)", st0, err)
+	}
+
+	// 1. Clean Pass 2 early-termination run.
+	c1, err := s.UpsertCrossCheck(ctx, CrossCheckRecord{
+		Repo:             "cine-harness2go",
+		Branch:           "feat/clean-build",
+		BaseSHA:          "1111111",
+		Workflow:         "interactive_build",
+		CIPassedBeforeP2: true,
+		PassesRun:        2,
+		EarlyTerminated:  true,
+		InputTokens:      30000,
+		OutputTokens:     1000,
+		DurationSec:      45.0,
+		EstCostUSD:       0.05,
+	})
+	if err != nil || c1.Outcome != "clean_pass2" {
+		t.Fatalf("UpsertCrossCheck clean: (%+v, %v)", c1, err)
+	}
+
+	// 2. Pass 2 catch + Pass 3 verification with 2 findings + 1 false positive.
+	c2, err := s.UpsertCrossCheck(ctx, CrossCheckRecord{
+		Repo:             "cine-harness2go",
+		Branch:           "feat/gopls-gemvm",
+		BaseSHA:          "6042301",
+		Workflow:         "interactive_build",
+		CIPassedBeforeP2: true,
+		PassesRun:        3,
+		EarlyTerminated:  false,
+		Pass2Blocking:    1,
+		Pass2Minor:       1,
+		FalsePositives:   1,
+		FixedCount:       2,
+		InputTokens:      70000,
+		OutputTokens:     3000,
+		DurationSec:      95.0,
+		EstCostUSD:       0.15,
+		Findings: []CrossCheckFindingRecord{
+			{
+				PassNum:  2,
+				Severity: "blocking",
+				Axis:     "env_hermeticity",
+				FilePath: "cmd/h2go/main_test.go",
+				LineNum:  139,
+				Title:    "Tests fail when gopls is absent on fresh runner",
+				H2GoGap:  "gap_harness_skill",
+			},
+			{
+				PassNum:  2,
+				Severity: "minor",
+				Axis:     "cli_config_wiring",
+				FilePath: "cmd/h2go/cmd_mainline.go",
+				LineNum:  239,
+				Title:    "cmd_mainline dropped rt.GoplsEnabled flag propagation",
+				H2GoGap:  "gap_layer2_ast",
+			},
+		},
+	})
+	if err != nil || c2.Outcome != "caught_and_fixed" || len(c2.Findings) != 2 {
+		t.Fatalf("UpsertCrossCheck caught: (%+v, %v)", c2, err)
+	}
+
+	// 3. Stamp landed SHA + PR URL and verify re-upsert preserves landed metadata.
+	stamped, err := s.StampCrossCheckLanded(ctx, "", "cine-harness2go", "feat/gopls-gemvm", "2d87d34", "https://github.com/bdkaizer/cine-harness2go/pull/35")
+	if err != nil || stamped != 1 {
+		t.Fatalf("StampCrossCheckLanded = (%d, %v), want 1", stamped, err)
+	}
+
+	roi, err := s.ComputeCrossCheckStats(ctx, CrossCheckFilter{Repo: "cine-harness2go"})
+	if err != nil {
+		t.Fatalf("ComputeCrossCheckStats: %v", err)
+	}
+	if roi.TotalChecks != 2 || roi.EarlyTerminatedCount != 1 || roi.EarlyTerminationPct != 50.0 {
+		t.Fatalf("unexpected early termination stats: %+v", roi)
+	}
+	if roi.TotalBlockingCaught != 1 || roi.TotalMinorCaught != 1 || roi.PrecisionPct != 66.7 {
+		t.Fatalf("unexpected catch/precision stats: %+v", roi)
+	}
+	if roi.OpenGapsByCategory["gap_harness_skill"] != 1 || roi.OpenGapsByCategory["gap_layer2_ast"] != 1 {
+		t.Fatalf("unexpected open gaps: %+v", roi.OpenGapsByCategory)
+	}
+
+	// 4. Resolve one gap and verify SummarizeCrossCheckGaps(--open) drops to 1.
+	if err := s.ResolveCrossCheckGap(ctx, c2.Findings[1].FindingID, "AP-06"); err != nil {
+		t.Fatalf("ResolveCrossCheckGap: %v", err)
+	}
+	openGaps, err := s.SummarizeCrossCheckGaps(ctx, "cine-harness2go", true)
+	if err != nil || len(openGaps) != 1 || openGaps[0].H2GoGap != "gap_harness_skill" {
+		t.Fatalf("SummarizeCrossCheckGaps open = (%+v, %v)", openGaps, err)
+	}
+
+	// 5. Regression (B1): Re-upserting c2 with Findings == nil MUST NOT cascade-delete
+	// existing review_crosscheck_findings or wipe their remediation_ref!
+	c2Updated, err := s.UpsertCrossCheck(ctx, CrossCheckRecord{
+		CheckID:          c2.CheckID,
+		Repo:             c2.Repo,
+		Branch:           c2.Branch,
+		BaseSHA:          c2.BaseSHA,
+		Workflow:         c2.Workflow,
+		CIPassedBeforeP2: true,
+		PassesRun:        3,
+		EarlyTerminated:  false,
+		Pass2Blocking:    1,
+		Pass2Minor:       1,
+		FalsePositives:   1,
+		FixedCount:       2,
+		Notes:            "updated notes without passing Findings",
+		Findings:         nil,
+	})
+	if err != nil || c2Updated.LandedSHA != "2d87d34" {
+		t.Fatalf("re-upsert without Findings failed or lost LandedSHA: (%+v, %v)", c2Updated, err)
+	}
+	preserved, err := s.ListCrossCheckFindings(ctx, c2.CheckID, "", false)
+	if err != nil || len(preserved) != 2 {
+		t.Fatalf("expected 2 findings preserved on nil-Findings re-upsert, got (%+v, %v)", preserved, err)
+	}
+	foundResolved := false
+	for _, pf := range preserved {
+		if pf.RemediationRef == "AP-06" {
+			foundResolved = true
+		}
+	}
+	if !foundResolved {
+		t.Fatalf("expected remediation_ref AP-06 preserved, got %+v", preserved)
 	}
 }

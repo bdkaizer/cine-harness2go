@@ -424,6 +424,9 @@ func runGemVMIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	if *merge && !*dryRun && !*noPush && rec.Status == "integrated" {
+		_, _ = st.StampCrossCheckLanded(ctx, "", rec.Repo, rec.Branch, "integrated", "")
+	}
 	if !*dryRun && !*noBackup && shouldAutoBackup(projCfg) && rt.DBBackupDir != "" {
 		if _, bErr := st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep); bErr != nil {
 			_, _ = fmt.Fprintf(stderr, "WARN: auto-backup failed: %v\n", bErr)
@@ -558,6 +561,13 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 		Force:              *force,
 		KeepResultSidecars: *keepResults,
 	})
+	if err == nil && effMerge && !*dryRun && !*noPush && res.LandedCount > 0 {
+		for _, it := range res.Items {
+			if it.Status == "verified" || it.Status == "integrated" || it.Status == "landed" {
+				_, _ = st.StampCrossCheckLanded(ctx, "", it.Repo, it.Branch, "landed", "")
+			}
+		}
+	}
 	if len(res.Items) > 0 && !*dryRun && !*noBackup && shouldAutoBackup(projCfg) && rt.DBBackupDir != "" {
 		if _, bErr := st.BackupTo(ctx, rt.DBBackupDir, rt.DBBackupKeep); bErr != nil {
 			_, _ = fmt.Fprintf(stderr, "WARN: auto-backup failed: %v\n", bErr)

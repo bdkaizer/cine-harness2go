@@ -318,6 +318,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/db/backup", s.handleDBBackup)
 	s.mux.HandleFunc("POST /api/db/migrate", s.handleDBMigrate)
 	s.mux.HandleFunc("GET /api/db/lessons", s.handleDBLessons)
+	s.mux.HandleFunc("GET /api/db/crosschecks", s.handleDBCrossChecks)
 	s.mux.HandleFunc("GET /api/gemvm/repos", s.handleGemVMRepos)
 	s.mux.HandleFunc("GET /api/gemvm/dispatches", s.handleListVMDispatches)
 	s.mux.HandleFunc("GET /api/gemvm/dispatches/{id}", s.handleGetVMDispatch)
