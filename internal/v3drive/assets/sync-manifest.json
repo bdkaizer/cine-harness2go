@@ -11,10 +11,10 @@
     },
     {
       "id": "gemvm-sync-skill",
-      "source": "assets/gemvm/github-vm-sync/SKILL.md",
-      "gdrive_rel": "git/github-vm-sync/SKILL.md",
+      "source": "assets/gemvm/h2go-connect.md",
+      "gdrive_rel": "git/h2go-connect.md",
       "mode": "0644",
-      "description": "Canonical github-vm-sync (connect / connect <repo>+) personal skill specification for Gemini VM"
+      "description": "Canonical h2go-connect (bare connect / connect <repo>) Gemini App skill specification"
     },
     {
       "id": "gram-graph-sync",
@@ -46,6 +46,7 @@
     }
   ],
   "legacy_quarantine_globs": [
+    "git/github-vm-sync/SKILL.md",
     "git/spannercg-omni-boot-gemvm-prev.sh",
     "git/spannercg-omni-boot-gram*.sh",
     "git/spannercg-omni-boot-prev.sh",

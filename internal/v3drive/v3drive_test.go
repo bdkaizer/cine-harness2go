@@ -134,7 +134,7 @@ func TestSyncAssetsInspectDriftAndArchiveLegacy(t *testing.T) {
 	}
 
 	// Mutate one file on Drive -> InspectStatus detects drift -> SyncAssets heals it.
-	skillOnDrive := filepath.Join(gemRoot, "git", "github-vm-sync", "SKILL.md")
+	skillOnDrive := filepath.Join(gemRoot, "git", "h2go-connect.md")
 	if err := os.WriteFile(skillOnDrive, []byte("tampered on drive\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestGemVMBootScriptHelpAndGoplsMCPWrapper(t *testing.T) {
 	if err != nil {
 		t.Fatalf("boot --help failed: %v (%s)", err, string(helpOut))
 	}
-	for _, want := range []string{"/tmp/h2go/bin", "gopls-mcp", "--skip-gopls", "-h, --help"} {
+	for _, want := range []string{"/tmp/h2go/bin", "gopls-mcp", "--skip-gopls", "h2go-mcp", "--skip-h2go", "-h, --help"} {
 		if !strings.Contains(string(helpOut), want) {
 			t.Fatalf("boot --help missing %q:\n%s", want, string(helpOut))
 		}
@@ -522,5 +522,165 @@ for raw in sys.stdin:
 	}
 	if out, err := runWrapper("search", repoDir, "Stage", "--raw"); err != nil || !strings.Contains(out, `"content"`) {
 		t.Fatalf("expected trailing --raw to emit JSON result, got err=%v out=%q", err, out)
+	}
+}
+
+func TestGemVMH2GoMCPWrapperAuditCIReceiptAndExport(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	ctx := context.Background()
+	tmp := t.TempDir()
+	gemRoot := filepath.Join(tmp, "gem")
+	if _, err := v3drive.SyncAssets(ctx, v3drive.AssetSyncOptions{GemRoot: gemRoot}); err != nil {
+		t.Fatalf("SyncAssets: %v", err)
+	}
+	// Verify h2go-connect.md was synced cleanly to gem/git/h2go-connect.md.
+	connectRaw, err := os.ReadFile(filepath.Join(gemRoot, "git", "h2go-connect.md"))
+	if err != nil || !strings.Contains(string(connectRaw), "name: h2go-connect") || !strings.Contains(string(connectRaw), "h2go-mcp export") {
+		t.Fatalf("expected synced h2go-connect.md with h2go-mcp export, err=%v", err)
+	}
+
+	bootPath := filepath.Join(gemRoot, "git", "spannercg-omni-boot-gemvm.sh")
+	bootRaw, err := os.ReadFile(bootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const startMarker = "cat << 'H2GO_MCP_EOF' > \"${H2GO_BIN_DIR}/h2go-mcp\"\n"
+	const endMarker = "\nH2GO_MCP_EOF\n"
+	_, afterStart, ok1 := strings.Cut(string(bootRaw), startMarker)
+	wrapperBody, _, ok2 := strings.Cut(afterStart, endMarker)
+	if !ok1 || !ok2 || strings.TrimSpace(wrapperBody) == "" {
+		t.Fatalf("failed to extract H2GO_MCP_EOF block from spannercg-omni-boot-gemvm.sh")
+	}
+
+	binDir := filepath.Join(tmp, "h2go-bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrapperPath := filepath.Join(binDir, "h2go-mcp")
+	if err := os.WriteFile(wrapperPath, []byte(wrapperBody+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build real h2go binary into binDir so h2go-mcp exercises real `h2go _mcp-cine --role worker`.
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildCmd := exec.Command("go", "build", "-o", filepath.Join(binDir, "h2go"), "./cmd/h2go")
+	buildCmd.Dir = repoRoot
+	buildCmd.Env = append(os.Environ(), "GOWORK=off")
+	if bOut, bErr := buildCmd.CombinedOutput(); bErr != nil {
+		t.Fatalf("build h2go failed: %v (%s)", bErr, string(bOut))
+	}
+
+	// Seed fake /tmp/cine-gemvm-repos with cine-domain glossary + an isolated stage clone of cine-fx.
+	reposRoot := filepath.Join(tmp, "gemvm-repos")
+	domainRepo := filepath.Join(reposRoot, "cine-domain")
+	if err := os.MkdirAll(filepath.Join(domainRepo, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(domainRepo, "docs", "GLOSSARY.md"), []byte("# Glossary\n\n## StageSpot\nCanonical 3D point in StageSpace meters.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stageDir := filepath.Join(tmp, "work", "stage-1")
+	if err := os.MkdirAll(filepath.Join(stageDir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stageDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitMust(t, stageDir, "init", "-q", "-b", "main")
+	gitMust(t, stageDir, "config", "user.name", "Test")
+	gitMust(t, stageDir, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(stageDir, "go.mod"), []byte("module github.com/bdkaizer/cine-fx\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "PLAN.md"), []byte("# Plan\n\n## Milestone 1\nShip StageSpot adapter.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "docs", "REVIEW_BACKLOG.md"), []byte("# Backlog\n\n## Deferred\n\n### FX-1 · P2 · Check bounds\nDetails.\n\n## Resolved\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "scripts", "ci.sh"), []byte("#!/usr/bin/env bash\nset -euo pipefail\necho 'CI GREEN'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "spot.go"), []byte("package spot\n\nfunc Meters() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitMust(t, stageDir, "add", "-A")
+	gitMust(t, stageDir, "commit", "-q", "-m", "base")
+
+	gitMust(t, stageDir, "checkout", "-q", "-b", "feat/spot-v2")
+	if err := os.WriteFile(filepath.Join(stageDir, "spot.go"), []byte("package spot\n\nfunc Meters() int { return 2 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := filepath.Join(tmp, "gem-out")
+	stateDir := filepath.Join(tmp, "h2go-state")
+	runMCP := func(args ...string) (string, error) {
+		cmd := exec.Command(wrapperPath, args...)
+		cmd.Env = append(os.Environ(),
+			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"H2GO_MCP_REPOS_ROOT="+reposRoot,
+			"H2GO_MCP_OUT_DIR="+outDir,
+			"H2GO_MCP_STATE_DIR="+stateDir,
+		)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// 1. tools, vocab, plan, backlog, and pre-commit AST audit.
+	if out, err := runMCP("tools"); err != nil || !strings.Contains(out, "workspace.diff_audit") || strings.Contains(out, "worker.dispatch") {
+		t.Fatalf("h2go-mcp tools failed or leaked orchestrator tool: err=%v out=%q", err, out)
+	}
+	if out, err := runMCP("vocab", "StageSpot"); err != nil || !strings.Contains(out, "StageSpace meters") {
+		t.Fatalf("h2go-mcp vocab failed: err=%v out=%q", err, out)
+	}
+	if out, err := runMCP("plan", stageDir, "Milestone 1"); err != nil || !strings.Contains(out, "Ship StageSpot adapter") {
+		t.Fatalf("h2go-mcp plan failed: err=%v out=%q", err, out)
+	}
+	if out, err := runMCP("backlog", stageDir); err != nil || !strings.Contains(out, "FX-1") {
+		t.Fatalf("h2go-mcp backlog failed: err=%v out=%q", err, out)
+	}
+	if out, err := runMCP("audit", stageDir, "--base", "main"); err != nil || !strings.Contains(out, "0 blocking") {
+		t.Fatalf("h2go-mcp audit failed: err=%v out=%q", err, out)
+	}
+	if out, err := runMCP("ci", stageDir, "--timeout-sec", "notanint"); err == nil || !strings.Contains(out, "invalid --timeout-sec") {
+		t.Fatalf("expected exit 2 on invalid --timeout-sec, got err=%v out=%q", err, out)
+	}
+
+	// 2. Commit change; verify `export` BEFORE `ci` fails closed due to missing tree-hash CI receipt!
+	gitMust(t, stageDir, "add", "-A")
+	gitMust(t, stageDir, "commit", "-q", "-m", "feat: return 2 meters")
+	if out, err := runMCP("export", stageDir, "--base", "main", "--branch", "feat/spot-v2", "--title", "feat: return 2 meters"); err == nil || !strings.Contains(out, "CI receipt missing") {
+		t.Fatalf("expected export before ci to fail closed on missing CI receipt, got err=%v out=%q", err, out)
+	}
+
+	// 3. Run `h2go-mcp ci` -> mints disk-persisted tree-hash CI receipt in stateDir -> `h2go-mcp export` succeeds!
+	if out, err := runMCP("ci", stageDir); err != nil || !strings.Contains(out, `"passed":true`) || !strings.Contains(out, `"ci_receipt":"cir1.`) {
+		t.Fatalf("h2go-mcp ci failed: err=%v out=%q", err, out)
+	}
+	expOut, err := runMCP("export", stageDir,
+		"--base", "main",
+		"--branch", "feat/spot-v2",
+		"--title", "feat: return 2 meters",
+		"--dispatch-id", "vm-20261230-001",
+	)
+	if err != nil || !strings.Contains(expOut, "ci_passed=true") {
+		t.Fatalf("h2go-mcp export after ci failed: err=%v out=%q", err, expOut)
+	}
+
+	// 4. Verify exported .patch + .meta.json carries dispatch_id, origin="gemvm", and ci_passed=true!
+	pkgs, err := v3drive.ScanDir(outDir, "cine-fx")
+	if err != nil || len(pkgs) != 1 || pkgs[0].Meta == nil {
+		t.Fatalf("ScanDir(outDir) = (%+v, %v)", pkgs, err)
+	}
+	if !pkgs[0].Meta.CIPassed || pkgs[0].Meta.DispatchID != "vm-20261230-001" || pkgs[0].Meta.Origin != "gemvm" {
+		t.Fatalf("unexpected exported Metadata: %+v", pkgs[0].Meta)
 	}
 }

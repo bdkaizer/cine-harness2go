@@ -27,9 +27,8 @@
 ├── git/
 │   ├── .v3-sync-manifest.json            # Provenance receipt (git commit, UTC timestamp, SHA-256 per file)
 │   ├── README_WSL2_SETUP.md              # Synced POSIX-readable setup & SpannerCG guide
-│   ├── spannercg-omni-boot-gemvm.sh      # Synced GemVM bootstrap (/tmp/h2go/bin: cg-explore, gopls + gopls-mcp, convergence-queue, golangci-lint)
-│   ├── github-vm-sync/
-│   │   └── SKILL.md                      # Synced GemVM `connect` / `connect <repo>+` skill spec
+│   ├── spannercg-omni-boot-gemvm.sh      # Synced GemVM bootstrap (/tmp/h2go/bin: h2go + h2go-mcp, cg-explore, gopls + gopls-mcp, convergence-queue, golangci-lint)
+│   ├── h2go-connect.md                   # Synced GemVM `connect` / `connect <repo>` Gemini App skill spec
 │   ├── scripts/
 │   │   └── cine-graph-sync.sh            # Synced LG Gram 7-repo SQLite SpannerCG builder backup
 │   ├── in/

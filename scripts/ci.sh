@@ -44,6 +44,10 @@ cmp -s docs/v3/WSL2_AND_GEMVM_SETUP.md internal/v3drive/assets/docs/WSL2_AND_GEM
   echo "ERROR: docs/v3/WSL2_AND_GEMVM_SETUP.md and internal/v3drive/assets/docs/WSL2_AND_GEMVM_SETUP.md drifted" >&2
   exit 1
 }
+cmp -s docs/v3/h2go-connect.md internal/v3drive/assets/gemvm/h2go-connect.md || {
+  echo "ERROR: docs/v3/h2go-connect.md and internal/v3drive/assets/gemvm/h2go-connect.md drifted" >&2
+  exit 1
+}
 
 echo "==> Verifying Go modules & running go build ./..."
 go mod verify
