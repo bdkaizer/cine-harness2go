@@ -8,7 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bdkaizer/cine-harness2go/internal/mcpcine"
 )
+
+func lookupOrOpenTestVault(dir string) (*mcpcine.ApprovalVault, error) {
+	return mcpcine.OpenApprovalVault(dir, nil)
+}
 
 func TestMCPCineCmdServesAndValidatesFlags(t *testing.T) {
 	root := t.TempDir()
@@ -49,5 +55,52 @@ func TestConfigMCPSnippet(t *testing.T) {
 	}
 	if code := dispatch(context.Background(), []string{"config", "mcp-snippet", "--role", "x"}, nil, &out, &errb); code != 2 {
 		t.Fatalf("bad role should exit 2, got %d", code)
+	}
+}
+
+func TestApproveCLIListGrantAndReject(t *testing.T) {
+	stateDir := t.TempDir()
+	vault, err := lookupOrOpenTestVault(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := vault.Stage("worker.dispatch", "cine-fx", "Cross-repo blast radius", "deadbeef", map[string]any{"size": "L"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, err := vault.Stage("patch.export", "cine-tools", "Unverified export", "cafebabe", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	if code := dispatch(context.Background(), []string{"approve", "list", "--state-dir", stateDir}, nil, &out, &errb); code != 0 || !strings.Contains(out.String(), rec.ApprovalID) {
+		t.Fatalf("approve list failed: code=%d out=%s err=%s", code, out.String(), errb.String())
+	}
+
+	out.Reset()
+	errb.Reset()
+	if code := dispatch(context.Background(), []string{"approve", rec.ApprovalID, "--state-dir", stateDir, "--json"}, nil, &out, &errb); code != 0 {
+		t.Fatalf("approve grant failed: code=%d err=%s", code, errb.String())
+	}
+	var granted struct {
+		ApprovalID   string `json:"approval_id"`
+		Status       string `json:"status"`
+		ApprovalCode string `json:"approval_code"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &granted); err != nil || granted.Status != "approved" || len(granted.ApprovalCode) != 6 {
+		t.Fatalf("unexpected grant payload: %s (err=%v)", out.String(), err)
+	}
+	if err := vault.VerifyAndConsume(rec.ApprovalID, granted.ApprovalCode, "worker.dispatch", "deadbeef"); err != nil {
+		t.Fatalf("VerifyAndConsume after CLI approve failed: %v", err)
+	}
+
+	out.Reset()
+	errb.Reset()
+	if code := dispatch(context.Background(), []string{"approve", "reject", rec2.ApprovalID, "--state-dir", stateDir}, nil, &out, &errb); code != 0 {
+		t.Fatalf("approve reject failed: code=%d err=%s", code, errb.String())
+	}
+	if err := vault.VerifyAndConsume(rec2.ApprovalID, "", "patch.export", "cafebabe"); err == nil {
+		t.Fatal("rejected approval must fail VerifyAndConsume")
 	}
 }

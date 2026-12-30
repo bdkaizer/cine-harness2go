@@ -2,6 +2,8 @@ package mcpcine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bdkaizer/cine-harness2go/internal/config"
+	"github.com/bdkaizer/cine-harness2go/internal/mailbox"
 	"github.com/bdkaizer/cine-harness2go/internal/procx"
 )
 
@@ -45,15 +48,34 @@ type CIRunner interface {
 }
 
 // ExecCIRunner runs requests as subprocesses via procx (process-group kill on
-// timeout).
-type ExecCIRunner struct{}
+// timeout) and forwards live `-pgid` and output byte activity into Activity
+// when attached to a [mailbox.Supervisor].
+type ExecCIRunner struct {
+	Activity mailbox.ActivityReporter
+}
 
 // Run implements [CIRunner].
-func (ExecCIRunner) Run(ctx context.Context, req CIRequest) (CIResult, error) {
-	res, err := procx.Run(ctx, procx.Spec{
-		Bin: req.Bin, Args: req.Args, Dir: req.Dir, Env: req.Env,
-		Timeout: req.Timeout, Grace: 5 * time.Second,
-	})
+func (r ExecCIRunner) Run(ctx context.Context, req CIRequest) (CIResult, error) {
+	spec := procx.Spec{
+		Bin:     req.Bin,
+		Args:    req.Args,
+		Dir:     req.Dir,
+		Env:     req.Env,
+		Timeout: req.Timeout,
+		Grace:   5 * time.Second,
+	}
+	if r.Activity != nil {
+		spec.OnStart = func(pgid int) {
+			r.Activity.SetPGID(pgid)
+		}
+		spec.OnOutput = func(n int) {
+			r.Activity.TouchOutput(n)
+		}
+	}
+	res, err := procx.Run(ctx, spec)
+	if r.Activity != nil {
+		r.Activity.SetPGID(0)
+	}
 	out := CIResult{ExitCode: res.ExitCode, Output: res.Stdout + res.Stderr, Duration: res.Duration, TimedOut: res.TimedOut}
 	if err != nil && !res.TimedOut && (res.ExitCode == 0 || out.Output == "") {
 		return out, fmt.Errorf("mcpcine: run %s: %w", req.Bin, err)
@@ -83,7 +105,7 @@ func validPkg(p string) bool {
 
 func ciEnv() []string {
 	base := config.ScrubEnv(nil)
-	env := make([]string, 0, len(base)+1)
+	env := make([]string, 0, len(base)+2)
 	for _, kv := range base {
 		if strings.HasPrefix(kv, "BASH_ENV=") || strings.HasPrefix(kv, "GOWORK=") {
 			continue
@@ -93,33 +115,34 @@ func ciEnv() []string {
 	return append(env, "BASH_ENV=", "GOWORK=off")
 }
 
-func runCI(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+func runCI(ctx context.Context, s *Server, args json.RawMessage, th *TaskHandle) (toolOutput, error) {
 	var a struct {
 		Repo       string   `json:"repo"`
 		Pkgs       []string `json:"pkgs"`
 		TimeoutSec int      `json:"timeout_sec"`
 	}
 	if err := decode(args, &a); err != nil {
-		return nil, err
+		return toolOutput{}, err
 	}
 	dir, err := s.reg.RepoDir(a.Repo)
 	if err != nil {
-		return nil, err
+		return toolOutput{}, err
 	}
 	if len(a.Pkgs) > maxCIPkgs {
-		return nil, fmt.Errorf("at most %d package patterns", maxCIPkgs)
+		return toolOutput{}, fmt.Errorf("at most %d package patterns", maxCIPkgs)
 	}
 	timeout := DefaultCITimeout
 	if a.TimeoutSec > 0 {
 		timeout = min(time.Duration(a.TimeoutSec)*time.Second, MaxCITimeout)
 	}
+	isFullCI := len(a.Pkgs) == 0
 	req := CIRequest{Dir: dir, Env: ciEnv(), Timeout: timeout}
-	if len(a.Pkgs) == 0 {
+	if isFullCI {
 		req.Bin, req.Args = "bash", []string{"scripts/ci.sh"}
 	} else {
 		for _, p := range a.Pkgs {
 			if !validPkg(p) {
-				return nil, fmt.Errorf("invalid package pattern %q", p)
+				return toolOutput{}, fmt.Errorf("invalid package pattern %q", p)
 			}
 		}
 		req.Bin = "go"
@@ -128,21 +151,89 @@ func runCI(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
 		// patterns to the test binary instead of treating them as packages.
 		req.Args = append([]string{"test", "-race", "-count=1"}, a.Pkgs...)
 	}
+	cmdDesc := strings.TrimSpace(req.Bin + " " + strings.Join(req.Args, " "))
+	if th != nil {
+		th.UpdateStatus("running " + cmdDesc + " in " + a.Repo)
+	}
+	if s.opts.Activity != nil {
+		s.opts.Activity.EnterTool("cine:ci.run", a.Repo+": "+cmdDesc)
+		defer s.opts.Activity.ExitTool("cine:ci.run")
+	}
+
+	preHead, preTree := gitTreeFingerprint(ctx, dir)
+
 	ciMu.Lock()
 	res, err := s.ci.Run(ctx, req)
 	ciMu.Unlock()
 	if err != nil {
-		return nil, err
+		return toolOutput{}, err
 	}
-	return map[string]any{
+	passed := res.ExitCode == 0 && !res.TimedOut
+	var receiptToken string
+	if passed && isFullCI {
+		postHead, postTree := gitTreeFingerprint(ctx, dir)
+		if postHead != "" && postHead == preHead && postTree == preTree {
+			receiptToken = s.recordCIReceipt(a.Repo, postHead, postTree)
+		}
+	}
+	if s.opts.Activity != nil {
+		verdict := "passed"
+		if !passed {
+			verdict = fmt.Sprintf("failed (exit %d)", res.ExitCode)
+		}
+		s.opts.Activity.Milestone(fmt.Sprintf("ci.run %s (%s): %s", a.Repo, cmdDesc, verdict), true)
+	}
+
+	summaryText := SummarizeCI(res.Output, passed)
+	data := map[string]any{
 		"repo":        a.Repo,
-		"command":     strings.TrimSpace(req.Bin + " " + strings.Join(req.Args, " ")),
-		"passed":      res.ExitCode == 0 && !res.TimedOut,
+		"command":     cmdDesc,
+		"full_ci":     isFullCI,
+		"passed":      passed,
 		"exit_code":   res.ExitCode,
 		"timed_out":   res.TimedOut,
 		"duration_ms": res.Duration.Milliseconds(),
-		"summary":     SummarizeCI(res.Output, res.ExitCode == 0 && !res.TimedOut),
-	}, nil
+		"summary":     summaryText,
+	}
+	if receiptToken != "" {
+		data["ci_receipt"] = receiptToken
+	}
+	return toolOutput{Data: data}, nil
+}
+
+// gitTreeFingerprint returns (HEAD SHA, sha256(HEAD + status + diff)) when dir
+// is a git checkout, or ("", "") otherwise.
+func gitTreeFingerprint(ctx context.Context, dir string) (headSHA, treeHash string) {
+	hRes, err := procx.Run(ctx, procx.Spec{
+		Bin:     "git",
+		Args:    []string{"rev-parse", "HEAD"},
+		Dir:     dir,
+		Timeout: 5 * time.Second,
+	})
+	if err != nil || hRes.ExitCode != 0 {
+		return "", ""
+	}
+	head := strings.TrimSpace(hRes.Stdout)
+	if head == "" {
+		return "", ""
+	}
+	stRes, _ := procx.Run(ctx, procx.Spec{
+		Bin:     "git",
+		Args:    []string{"status", "--porcelain=v1", "-uall"},
+		Dir:     dir,
+		Timeout: 5 * time.Second,
+	})
+	dRes, _ := procx.Run(ctx, procx.Spec{
+		Bin:     "git",
+		Args:    []string{"diff", "--binary", "HEAD"},
+		Dir:     dir,
+		Timeout: 10 * time.Second,
+	})
+	sum := sha256.New()
+	_, _ = sum.Write([]byte(head + "\n"))
+	_, _ = sum.Write([]byte(stRes.Stdout + "\n"))
+	_, _ = sum.Write([]byte(dRes.Stdout))
+	return head, hex.EncodeToString(sum.Sum(nil))
 }
 
 var failLine = regexp.MustCompile(`(--- FAIL|^FAIL|^panic:|WARNING: DATA RACE|^ERROR|^error|[Ee]rror:|\.go:\d+:\d*:?|^\s*\S+\.go:\d+)`)

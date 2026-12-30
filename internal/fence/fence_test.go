@@ -76,4 +76,21 @@ func TestPureGoToolFenceInstallAndEvaluate(t *testing.T) {
 	if d := runEval(`{"toolCall":{"name":"read_file","args":{"Path":"/tmp/a.go"}}}`); d["decision"] != "allow" {
 		t.Fatalf("expected read_file allowed, got %+v", d)
 	}
+	// Anti-self-approve guard: agents must never invoke `charness2go approve` or touch the vault.
+	for _, cmd := range []string{
+		"charness2go approve apr-0123456789ab",
+		"~/cine/.bin/charness2go approve apr-0123456789ab --json",
+		"echo ok && charness2go approve grant apr-0123456789ab",
+		"cat /run/user/1000/charness2go-locks/approvals/apr-0123456789ab.json",
+	} {
+		raw, _ := json.Marshal(map[string]any{
+			"toolCall": map[string]any{
+				"name": "run_command",
+				"args": map[string]any{"CommandLine": cmd},
+			},
+		})
+		if d := runEval(string(raw)); d["decision"] != "deny" {
+			t.Fatalf("expected deny for self-approve command %q, got %+v", cmd, d)
+		}
+	}
 }
