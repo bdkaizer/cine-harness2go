@@ -27,6 +27,9 @@ import (
 const mainlineUsage = "Usage: h2go mainline <candidates|run|reconcile> [flags]"
 
 func runMainlineCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if handled, code := isSubcommandHelp("mainline", args, ctx, stdout, stderr); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, mainlineUsage)
 		return 0

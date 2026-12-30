@@ -17,13 +17,36 @@ const approveUsage = `Usage:
   h2go approve list [--all] [--state-dir <dir>] [--json]
   h2go approve reject <approval-id> [--state-dir <dir>] [--json]`
 
+func newApproveFlagSet(w io.Writer) (*flag.FlagSet, *string, *bool, *bool) {
+	fs := flag.NewFlagSet("h2go approve", flag.ContinueOnError)
+	fs.SetOutput(w)
+	stateDir := fs.String("state-dir", "", "Optional 0700 state/approval vault directory override")
+	includeAll := fs.Bool("all", false, "Include consumed, rejected, and expired records in `approve list`")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	return fs, stateDir, includeAll, asJSON
+}
+
 // runApproveCmd implements the out-of-band human operator CLI for Tier 2
 // cine-mcp approvals (`h2go approve`). Agents running inside `agy`
 // cannot invoke this command because `harness2-tool-fence` blocks it inside
 // `run_command`.
 func runApproveCmd(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+	for _, a := range args {
+		if a == "-h" || a == "--help" || a == "help" {
+			_, _ = fmt.Fprintln(stdout, approveUsage)
+			_, _ = fmt.Fprintln(stdout, "")
+			_, _ = fmt.Fprintln(stdout, "Flags:")
+			fs, _, _, _ := newApproveFlagSet(stdout)
+			fs.PrintDefaults()
+			return 0
+		}
+	}
+	if len(args) == 0 {
 		_, _ = fmt.Fprintln(stdout, approveUsage)
+		_, _ = fmt.Fprintln(stdout, "")
+		_, _ = fmt.Fprintln(stdout, "Flags:")
+		fs, _, _, _ := newApproveFlagSet(stdout)
+		fs.PrintDefaults()
 		return 0
 	}
 
@@ -68,11 +91,7 @@ func runApproveCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	fs := flag.NewFlagSet("h2go approve", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	stateDir := fs.String("state-dir", "", "Optional 0700 state/approval vault directory override")
-	includeAll := fs.Bool("all", false, "Include consumed, rejected, and expired records in `approve list`")
-	asJSON := fs.Bool("json", false, "Emit JSON output")
+	fs, stateDir, includeAll, asJSON := newApproveFlagSet(stderr)
 	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

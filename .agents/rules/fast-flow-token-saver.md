@@ -12,7 +12,7 @@ Applies whenever the user invokes **"fast flow token saver"** (e.g., *"run track
 - Do **NOT** invoke `/swarm`, spawn `workspace: "share"` copies, or run parallel track fixer workers.
 - Do **NOT** call GitHub MCP PR-creation or merge dialogs (`create_pull_request`, `merge_pull_request`).
 - Query cross-repo call paths and blast radius via the unified local SQLite SpannerCG graph (`spannercg_explore(projectPath: "/home/wdk/.local/share/cine-graph-all", ...)` on LG Gram; `/tmp/cine-graph-all` on GemVM).
-- Deliver the batch through the unified Workflow v3 bundle pipeline (`~/cine/.bin/gem-export --branch review/<slug> --title "..." --paths <explicit-files> --ci-passed --clean` → `~/cine/.bin/gem-apply --merge --pack`, or `h2go gemvm land`). If exporting for manual GitHub review instead of `--merge`, run `~/cine/.bin/gem-apply` (push only) and run `h2go pack-workspace` (bundles + SCIP + `cine-graph-sync`) once merged.
+- Deliver the batch through the unified Workflow v3 bundle pipeline (`~/cine/.bin/gem-export --branch review/<slug> --title "..." --paths <explicit-files> --ci-passed --clean` → `h2go land` / `h2go gdrive land` / `~/cine/.bin/gem-apply --merge --pack`, or `h2go gemvm land`). If exporting for manual GitHub review instead of `--merge`, run `~/cine/.bin/gem-apply` (push only) and run `h2go pack-workspace` (bundles + SCIP + `cine-graph-sync`) once merged.
 
 ## 2. One Combined Batch Branch & PR
 

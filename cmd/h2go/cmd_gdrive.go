@@ -16,6 +16,9 @@ import (
 )
 
 func runGDriveCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if handled, code := isSubcommandHelp("gdrive", args, ctx, stdout, stderr); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		printGDriveUsage(stdout)
 		return 0
@@ -24,6 +27,8 @@ func runGDriveCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	rest := args[1:]
 
 	switch sub {
+	case "land":
+		return runGDriveLandCmd(ctx, rest, stdout, stderr)
 	case "status":
 		return runGDriveStatusCmd(ctx, rest, stdout, stderr)
 	case "sync":
@@ -37,20 +42,21 @@ func runGDriveCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	case "graph-sync":
 		return runGDriveGraphSyncCmd(ctx, rest, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "h2go gdrive: unknown subcommand %q (expected status, sync, pack, export, apply, graph-sync)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go gdrive: unknown subcommand %q (expected land, status, sync, pack, export, apply, graph-sync)\n", sub)
 		return 2
 	}
 }
 
 func printGDriveUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: h2go gdrive <status|sync|pack|export|apply|graph-sync> [flags]")
+	_, _ = fmt.Fprintln(w, "Usage: h2go gdrive <land|status|sync|pack|export|apply|graph-sync> [flags]")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Subcommands:")
+	_, _ = fmt.Fprintln(w, "  land        Apply pending outbox patches, squash-merge PRs, repack workspace/SCIP, sync Drive, and refresh SQLite graph (`apply --merge --pack`)")
 	_, _ = fmt.Fprintln(w, "  status      Inspect Google Drive (~/gdrive/gem/) asset drift, bundle sizes, HEAD freshness, and pending outbox")
 	_, _ = fmt.Fprintln(w, "  sync        Push version-controlled Workflow v3 scripts, skills, and Markdown docs to ~/gdrive/gem/")
 	_, _ = fmt.Fprintln(w, "  pack        Create rolling cine-workspace.tar.gz (+ optional cine-scip.tar.xz) and sync Drive assets (gem-pack)")
 	_, _ = fmt.Fprintln(w, "  export      Export uncommitted local edits into ~/gdrive/gem/git/out/ without mutating .git (gem-export)")
-	_, _ = fmt.Fprintln(w, "  apply       Apply pending outbox patches in FIFO order, push, optionally merge, repack, and sync Drive (gem-apply)")
+	_, _ = fmt.Fprintln(w, "  apply       Apply pending outbox patches in FIFO order, push, and optionally merge/repack (gem-apply)")
 	_, _ = fmt.Fprintln(w, "  graph-sync  Rebuild unified 7-repo SCIP-overlaid local SQLite SpannerCG code graph (cine-graph-sync)")
 }
 
@@ -317,7 +323,15 @@ func runGDriveExportCmd(ctx context.Context, args []string, stdout, stderr io.Wr
 	return 0
 }
 
+func runGDriveLandCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runGDriveApplyWithDefaults(ctx, args, true, true, "h2go gdrive land", stdout, stderr)
+}
+
 func runGDriveApplyCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runGDriveApplyWithDefaults(ctx, args, false, false, "gem-apply", stdout, stderr)
+}
+
+func runGDriveApplyWithDefaults(ctx context.Context, args []string, defaultMerge, defaultPack bool, fsName string, stdout, stderr io.Writer) int {
 	home, _ := os.UserHomeDir()
 	defaultGem := v3drive.DefaultGemRoot()
 	defaultInbox := os.Getenv("GEM_GIT_OUT_DIR")
@@ -346,10 +360,13 @@ func runGDriveApplyCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 	}
 	defaultGraphSyncBin := strings.TrimSpace(os.Getenv("GEM_GRAPH_SYNC_BIN"))
 
-	fs := flag.NewFlagSet("gem-apply", flag.ContinueOnError)
+	fs := flag.NewFlagSet(fsName, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", "", "optional path to charness.json")
 	inbox := fs.String("inbox", defaultInbox, "directory containing *.patch files (env: GEM_GIT_OUT_DIR, GEM_GIT_DIR)")
+	outDirAlias := fs.String("out-dir", "", "alias for --inbox (Google Drive outbound patch directory)")
 	repos := fs.String("repos", defaultRepos, "parent directory containing local repos (env: GEM_REPOS_DIR)")
+	reposRootAlias := fs.String("repos-root", "", "alias for --repos (parent directory containing local repos)")
 	logFile := fs.String("log", defaultLog, "history log file for applied SHAs and PR URLs (env: GEM_LOG_FILE)")
 	owner := fs.String("owner", "bdkaizer", "GitHub owner used for cloning and PR URLs")
 	proto := fs.String("clone-proto", "ssh", "clone protocol for missing repos: ssh or https")
@@ -360,8 +377,8 @@ func runGDriveApplyCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 	dryRun := fs.Bool("dry-run", false, "preview patches without mutating repos or deleting files")
 	noPush := fs.Bool("no-push", false, "apply patches locally without pushing or deleting patch files")
 	keep := fs.Bool("keep", false, "keep patch and sidecar files in inbox after pushing")
-	merge := fs.Bool("merge", false, "create and squash-merge a GitHub PR via gh CLI after pushing")
-	pack := fs.Bool("pack", false, "repack workspace archive and sync Drive assets after merges succeed (requires --merge)")
+	merge := fs.Bool("merge", defaultMerge, "create and squash-merge a GitHub PR via gh CLI after pushing")
+	pack := fs.Bool("pack", defaultPack, "repack workspace archive and sync Drive assets after merges succeed (requires --merge)")
 	packOut := fs.String("pack-out", defaultPackOut, "output rolling tar.gz archive path when --pack is set (env: GEM_PACK_OUT)")
 	packSCIPOut := fs.String("pack-scip-out", defaultPackSCIPOut, `output tar.xz path for <repo>.scip indexes when --pack is set (env: GEM_SCIP_OUT; pass "" to disable)`)
 	packMaxBytes := fs.Int64("pack-max-bytes", v3drive.DefaultMaxArchiveBytes, "fail --pack if archive exceeds this byte limit (default 10000000; 0 disables)")
@@ -376,12 +393,49 @@ func runGDriveApplyCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 		return 2
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "gem-apply: unexpected positional arguments: %v\n", fs.Args())
+		_, _ = fmt.Fprintf(stderr, "%s: unexpected positional arguments: %v\n", fsName, fs.Args())
 		return 2
 	}
 	if *runCI && *skipCI {
-		_, _ = fmt.Fprintln(stderr, "gem-apply: --run-ci and --skip-ci cannot both be set")
+		_, _ = fmt.Fprintf(stderr, "%s: --run-ci and --skip-ci cannot both be set\n", fsName)
 		return 2
+	}
+
+	visited := visitedFlags(fs)
+	effMerge := *merge
+	effPack := *pack
+	if defaultMerge && *noPush {
+		if !visited["merge"] {
+			effMerge = false
+		}
+		if !visited["pack"] {
+			effPack = false
+		}
+	}
+	if defaultPack && !effMerge && !visited["pack"] {
+		effPack = false
+	}
+
+	effInbox := *inbox
+	if strings.TrimSpace(*outDirAlias) != "" && !visited["inbox"] {
+		effInbox = strings.TrimSpace(*outDirAlias)
+	}
+	effRepos := *repos
+	if strings.TrimSpace(*reposRootAlias) != "" && !visited["repos"] {
+		effRepos = strings.TrimSpace(*reposRootAlias)
+	}
+	if strings.TrimSpace(*cfgPath) != "" {
+		projCfg, baseDir, _, cfgErr := loadCLIProjectConfig(*cfgPath)
+		if cfgErr != nil {
+			_, _ = fmt.Fprintf(stderr, "%s: %v\n", fsName, cfgErr)
+			return 1
+		}
+		if !visited["inbox"] && !visited["out-dir"] && os.Getenv("GEM_GIT_OUT_DIR") == "" && os.Getenv("GEM_GIT_DIR") == "" && strings.TrimSpace(projCfg.GemVM.OutDir) != "" {
+			effInbox = config.ResolveHomeOrConfigPath(baseDir, projCfg.GemVM.OutDir)
+		}
+		if !visited["repos"] && !visited["repos-root"] && os.Getenv("GEM_REPOS_DIR") == "" && strings.TrimSpace(projCfg.Work.Delivery.ReposRoot) != "" {
+			effRepos = config.ResolveHomeOrConfigPath(baseDir, projCfg.Work.Delivery.ReposRoot)
+		}
 	}
 
 	ciMode := v3drive.CIAuto
@@ -401,8 +455,8 @@ func runGDriveApplyCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 	}
 
 	_, err := v3drive.RunBatchApply(ctx, v3drive.BatchApplyOptions{
-		InboxDir:       config.ResolveHomeOrConfigPath("", *inbox),
-		ReposRoot:      config.ResolveHomeOrConfigPath("", *repos),
+		InboxDir:       config.ResolveHomeOrConfigPath("", effInbox),
+		ReposRoot:      config.ResolveHomeOrConfigPath("", effRepos),
 		RepoFilter:     strings.TrimSpace(*repoFilter),
 		BranchOverride: strings.TrimSpace(*branchOverride),
 		Owner:          strings.TrimSpace(*owner),
@@ -412,8 +466,8 @@ func runGDriveApplyCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 		DryRun:         *dryRun,
 		NoPush:         *noPush,
 		KeepPatch:      *keep,
-		Merge:          *merge,
-		Pack:           *pack,
+		Merge:          effMerge,
+		Pack:           effPack,
 		PackOut:        config.ResolveHomeOrConfigPath("", *packOut),
 		PackSCIPOut:    effSCIPOut,
 		PackMaxBytes:   *packMaxBytes,
@@ -423,7 +477,7 @@ func runGDriveApplyCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 		Out:            stdout,
 	})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "gem-apply: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", fsName, err)
 		return 1
 	}
 	return 0

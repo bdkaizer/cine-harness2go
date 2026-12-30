@@ -22,6 +22,9 @@ import (
 )
 
 func runGemVMCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if handled, code := isSubcommandHelp("gemvm", args, ctx, stdout, stderr); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, "Usage: h2go gemvm <pack|ingest|land|status|integrate> [flags]")
 		return 0
@@ -436,8 +439,10 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	dbFlag := fs.String("db", "", "SQLite database path override")
 	outDir := fs.String("out-dir", "", "Google Drive outbound patch directory override")
+	inboxAlias := fs.String("inbox", "", "Alias for --out-dir (Google Drive outbound patch directory)")
 	workspaceTar := fs.String("workspace-tar", "", "Path to cine-workspace.tar.gz")
 	reposRoot := fs.String("repos-root", "", "Parent directory of local git repos")
+	reposAlias := fs.String("repos", "", "Alias for --repos-root (parent directory of local git repos)")
 	repoFilter := fs.String("repo", "", "Only ingest and land patches for this repository")
 	gemApplyBin := fs.String("gem-apply-bin", "", "Path to gem-apply binary")
 	merge := fs.Bool("merge", true, "Pass --merge to gem-apply (default true)")
@@ -476,6 +481,8 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	effOutDir := config.ResolveHomeOrConfigPath(baseDir, projCfg.GemVM.OutDir)
 	if strings.TrimSpace(*outDir) != "" {
 		effOutDir = config.ResolveHomeOrConfigPath("", *outDir)
+	} else if strings.TrimSpace(*inboxAlias) != "" {
+		effOutDir = config.ResolveHomeOrConfigPath("", *inboxAlias)
 	}
 	effWorkspaceTar := config.ResolveHomeOrConfigPath(baseDir, projCfg.Work.Delivery.GemPackOut)
 	if strings.TrimSpace(*workspaceTar) != "" {
@@ -484,6 +491,8 @@ func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	effReposRoot := config.ResolveHomeOrConfigPath(baseDir, projCfg.Work.Delivery.ReposRoot)
 	if strings.TrimSpace(*reposRoot) != "" {
 		effReposRoot = config.ResolveHomeOrConfigPath("", *reposRoot)
+	} else if strings.TrimSpace(*reposAlias) != "" {
+		effReposRoot = config.ResolveHomeOrConfigPath("", *reposAlias)
 	}
 
 	effMerge := *merge

@@ -59,9 +59,12 @@ func main() {
 }
 
 func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		printUsage(stdout)
 		return 0
+	}
+	if args[0] == "help" {
+		return runHelpCmd(ctx, args[1:], stdin, stdout, stderr)
 	}
 
 	switch args[0] {
@@ -115,8 +118,10 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runDBCmd(ctx, args[1:], stdout, stderr)
 	case "gemvm":
 		return runGemVMCmd(ctx, args[1:], stdout, stderr)
-	case "gdrive":
+	case "gdrive", "drive":
 		return runGDriveCmd(ctx, args[1:], stdout, stderr)
+	case "land":
+		return runLandCmd(ctx, args[1:], stdout, stderr)
 	case "node":
 		return runNodeCmd(ctx, args[1:], stdout, stderr)
 	case "approve":
@@ -150,11 +155,13 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  pack-workspace  Run gem-pack (bundles + SCIP) and refresh local SQLite SpannerCG graph")
 	_, _ = fmt.Fprintln(w, "  db              Manage SQLite source-of-truth DB (migrate, status, backup, restore, lessons)")
 	_, _ = fmt.Fprintln(w, "  gemvm           Pack, ingest/verify, land (ingest+merge+pack), inspect, and integrate Gemini VM runs")
-	_, _ = fmt.Fprintln(w, "  gdrive          Own & sync Workflow v3 Google Drive assets, bundles, SCIP, patches, and SQLite graph")
+	_, _ = fmt.Fprintln(w, "  gdrive          Own & sync Workflow v3 Google Drive assets, bundles, SCIP, patches, and SQLite graph (land|status|sync|pack|export|apply|graph-sync)")
+	_, _ = fmt.Fprintln(w, "  land            Smart Workflow v3 land (routes GemVM dispatches to `gemvm land` and Gram patches to `gdrive land`)")
 	_, _ = fmt.Fprintln(w, "  node            Remote work sessions: post/plan/run/cancel tasks via a mailbox, ingest ATIF journals")
 	_, _ = fmt.Fprintln(w, "  approve         Grant, list, or reject out-of-band Tier 2 human approvals for cine-mcp")
 	_, _ = fmt.Fprintln(w, "  mainline        Mainline pilot (cine-tools): discover ledger tasks, pre-flight, broker dispatch, and merge-gated lesson reconcile")
 	_, _ = fmt.Fprintln(w, "  web             Launch local web UI for config, jobs, eval comparison, and promotion")
+	_, _ = fmt.Fprintln(w, "  help            Show command list (`h2go help`) or parameter details (`h2go help <command> [subcommand]`)")
 }
 
 // cellFlags holds shared manifest/substrate/model flags across `run`, `judge`, `report`, and `check`.

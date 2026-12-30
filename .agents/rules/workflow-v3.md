@@ -22,7 +22,7 @@ Both **LG Gram (`agv`)** and **Gemini VM (`gemvm`)** use the exact same Git bund
       --ci-passed \
       --clean
     ```
-    Then land pending packages via `~/cine/.bin/gem-apply --merge --pack` (or `h2go gemvm land` when full local re-verification and SQLite run logging are desired).
+    Then land pending packages via `h2go land` (which routes Gram patches to `h2go gdrive land` / `~/cine/.bin/gem-apply --merge --pack` and Gemini VM dispatches to `h2go gemvm land` when full local re-verification and SQLite run logging are present).
   - **On Gemini VM (`gemvm`):** Clone from `/tmp/cine-bundles/<repo>.bundle` into `/tmp/work/<id>`, verify with `REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh` (`spannercg-omni-boot-gemvm.sh` installs `/tmp/cine-bin/golangci-lint` v2.15.0, and `scripts/ci.sh` auto-bootstraps it into `/tmp/cine-bin/` via release tarball with `go install` fallback if missing), commit cleanly on `<prefix>/<slug>`, and upload `<repo>__<YYYYMMDD-HHMMSSZ>__<sha7>__<slug>.patch` + `.meta.json` (with `mime_type: "application/octet-stream"`) to `gdrive/gem/git/out/`.
 - **Post-Merge Workspace Pack & Graph Sync:** `gem-apply --merge --pack` (and `h2go pack-workspace` after any manual GitHub merge) fast-forwards clean `main` checkouts across `~/cine/*`, refreshes `~/gdrive/gem/git/in/cine-workspace.tar.gz` + `cine-scip.tar.xz` (`<= 10 MB` each), and rebuilds the unified SQLite SpannerCG graph via `~/cine/.bin/cine-graph-sync`.
 

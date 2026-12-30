@@ -38,6 +38,9 @@ func (m *multiStringFlag) Set(val string) error {
 }
 
 func runEvalCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if handled, code := isSubcommandHelp("eval", args, ctx, stdout, stderr); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, "Usage: h2go eval <inspect|compare|lessons|diagnose|utility|list> [flags]")
 		return 0

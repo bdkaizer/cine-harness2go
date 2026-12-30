@@ -110,7 +110,10 @@ func applyCellConfig(
 	return rt, suite, nil
 }
 
-func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
+func runConfigCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if handled, code := isSubcommandHelp("config", args, ctx, stdout, stderr); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, "Usage: h2go config <init|install|validate|show|schema|mcp-snippet> [flags]")
 		return 0
@@ -297,7 +300,7 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	default:
-		_, _ = fmt.Fprintf(stderr, "h2go config: unknown action %q (expected init|install|validate|show|schema)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go config: unknown action %q (expected init|install|validate|show|schema|mcp-snippet)\n", sub)
 		return 2
 	}
 }

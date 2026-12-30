@@ -34,6 +34,9 @@ const nodeUsage = "Usage: h2go node <post|plan|run|cancel|status|ingest|messages
 // lease loss/cancel/stall); the coordinator calls `post`, `plan`, `cancel`,
 // `status`, `ingest`, and `messages`.
 func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if handled, code := isSubcommandHelp("node", args, ctx, stdout, stderr); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, nodeUsage)
 		return 0

@@ -59,7 +59,13 @@ BASH_ENV= GOWORK=off bash scripts/ci.sh
 | `pack-workspace` | Run `gem-pack` (bundles + SCIP) and refresh the local SQLite SpannerCG graph |
 | `db` | Manage the SQLite source-of-truth DB (`migrate`, `status`, `backup`, `restore`, `lessons`) |
 | `gemvm` | Pack, ingest/verify, land (`ingest + merge + pack`), inspect, and integrate Gemini VM runs |
+| `gdrive` (`drive`) | Own & sync Workflow v3 Google Drive assets, bundles, SCIP, patches, and SQLite graph (`land`, `status`, `sync`, `pack`, `export`, `apply`, `graph-sync`) |
+| `land` | Smart Workflow v3 land (routes GemVM dispatches to `gemvm land` and Gram patches to `gdrive land`) |
+| `node` | Remote work sessions: post/plan/run/cancel tasks via a mailbox and ingest ATIF journals |
+| `approve` | Grant, list, or reject out-of-band Tier 2 human approvals for `cine-mcp` |
+| `mainline` | Mainline pilot (`cine-tools`): discover ledger tasks, pre-flight, broker dispatch, and merge-gated lesson reconcile |
 | `web` | Launch the local web UI for config, jobs, eval comparison, and promotion |
+| `help` | Show command list (`h2go help`) or parameter details (`h2go help <command> [subcommand]`) |
 
 See [`docs/WORKLOADS.md`](docs/WORKLOADS.md) for suite definitions, recursion modes, layered judging, lesson promotion, and `gemvm` handoff workflows.
 

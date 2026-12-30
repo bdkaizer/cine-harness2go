@@ -69,13 +69,16 @@ Every revision to Workflow v3 scripts, skills, or Markdown docs inside `cine-har
 
 | Operation | `h2go` Command | Equivalent `~/cine/.bin/` Shim |
 |---|---|---|
+| Smart land (auto-routes Gram vs. GemVM) | `h2go land` | — |
+| Land Gram outbox (`apply --merge --pack`) | `h2go gdrive land` (or `h2go drive land`) | `~/cine/.bin/gem-apply --merge --pack` |
+| Land GemVM run + SQLite telemetry | `h2go gemvm land` | — |
 | Check Drive sync health & drift | `h2go gdrive status [--json]` | — (`cine-mcp`: `gdrive.status`) |
 | Push versioned scripts/docs to Drive | `h2go gdrive sync [--archive-legacy] [--dry-run]` | — (runs auto on install/pack/land) |
 | Export Gram edits (read-only-`.git` safe) | `h2go gdrive export --repo ~/cine/<repo> --branch <b> --title "<t>" --paths <f1,f2> --ci-passed --clean` | `~/cine/.bin/gem-export ...` |
-| Apply, merge, pack & sync Drive | `h2go gdrive apply --merge --pack` | `~/cine/.bin/gem-apply --merge --pack` |
-| Land GemVM run + SQLite telemetry | `h2go gemvm land` | — |
+| Apply pending outbox patches | `h2go gdrive apply [--merge --pack]` | `~/cine/.bin/gem-apply ...` |
 | Pack bundles + SCIP + sync Drive | `h2go pack-workspace` (or `h2go gdrive pack --scip-out ...`) | `~/cine/.bin/gem-pack ...` |
 | Rebuild local SQLite SpannerCG | `h2go gdrive graph-sync` | `~/cine/.bin/cine-graph-sync` |
+| Parameter reference for any command | `h2go help [<command> [subcommand]]` | — |
 
 ---
 

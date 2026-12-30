@@ -39,7 +39,7 @@ Pure-Go implementation of **Harness²** recursive agent harnessing for Go softwa
 
 ## 3. Repository Layout
 
-- **`cmd/h2go/`** — CLI entrypoint (19 user commands incl. `gdrive`, + `_fence`, `_mcp-spannercg`, `_mcp-cine`).
+- **`cmd/h2go/`** — CLI entrypoint (20 user commands incl. `land`, `gdrive`, `help`, + `_fence`, `_mcp-spannercg`, `_mcp-cine`).
 - **`internal/v3drive/`** — Native pure-Go Workflow v3 Google Drive engine (`pack`, `export`, `apply`, `graph-sync`, embedded `assets/` + SHA-256 `SyncAssets`/`InspectStatus`, and non-destructive `_archive/` quarantine) + `docs/v3/` reference guides.
 - **`internal/mainline/`** — Mainline development orchestrator (`cine-tools` pilot fence, ledger discovery, SpannerCG pre-flight lane dispatch via `broker`, 3-layer CI/AST/LLM-judge gate, and human-merge-gated lesson `Reconcile`).
 - **`internal/core/`** — 17 core packages: `eval`, `evidence`, `judge`, `ledger`, `library`, `migrate`, `promote`, `prompts`, `proposer`, `recursion`, `report`, `runmark`, `schedule`, `selection`, `spec`, `store`, `tree`.
