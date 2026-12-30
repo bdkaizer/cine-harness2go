@@ -59,15 +59,19 @@ Legacy Docker / Spanner Omni (`127.0.0.1:15000` and per-repo `spannercg.json`) i
     --bundle /tmp/cine-in/cine-workspace.tar.gz \
     --scip-tar /tmp/cine-in/cine-scip.tar.xz
   ```
-- **What It Installs (No `sudo`, Zero Docker):**
-  1. Node 22 LTS + `@google-cloud/spannercg` under `/tmp/spannercg-runtime/`
-  2. One-shot MCP query helper `/tmp/spannercg-runtime/bin/cg-explore`
+- **What It Installs into `/tmp/h2go/bin/` (No `sudo`, Zero Docker; `/tmp/cine-bin` symlinked for compatibility):**
+  1. Node 22 LTS + `@google-cloud/spannercg` (`/tmp/spannercg-runtime/`, linked into `/tmp/h2go/bin/{node,spannercg}`)
+  2. One-shot SpannerCG MCP query helper `/tmp/h2go/bin/cg-explore`
   3. Unified 7-repo SCIP-overlaid SQLite graph at `/tmp/cine-graph-all`
-  4. Offline-compiled `/tmp/cine-bin/convergence-queue` (from `cine-tools.bundle` in `< 1s`)
-  5. Verified `/tmp/cine-bin/golangci-lint` `v2.15.0`
-- **Querying on GemVM:**
+  4. Offline-compiled `/tmp/h2go/bin/convergence-queue` (from `cine-tools.bundle` in `< 1s`)
+  5. Verified `/tmp/h2go/bin/golangci-lint` `v2.15.0`
+  6. Official Go language MCP server `/tmp/h2go/bin/gopls` + `/tmp/h2go/bin/gopls-mcp` (`diag`, `api`, `refs`, `context`, `search`, `rename`, `workspace`, `vulncheck`)
+- **Querying SpannerCG & `gopls-mcp` on GemVM:**
   ```bash
-  /tmp/spannercg-runtime/bin/cg-explore /tmp/cine-graph-all "Mailbox.Renew Supervisor"
+  export PATH="/tmp/h2go/bin:$PATH"
+  cg-explore /tmp/cine-graph-all "Mailbox.Renew Supervisor"
+  gopls-mcp api "$WORKDIR/cine-fx" github.com/bdkaizer/cine-domain/pkg/cine
+  gopls-mcp diag "$WORKDIR/cine-fx"
   ```
 - **Refreshing After Edits in `$WORKDIR`:**
   ```bash

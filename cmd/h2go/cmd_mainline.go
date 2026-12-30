@@ -236,6 +236,9 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 	if !visited["agy-sandbox"] {
 		*agySandbox = rt.AgySandbox
 	}
+	if !visited["gopls"] {
+		*goplsEnabled = rt.GoplsEnabled
+	}
 	if !visited["solver-model"] && rt.SolverModel != "" {
 		*solverModel = rt.SolverModel
 	}
@@ -333,8 +336,9 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 			MaxFiles:    max(2, rt.SpannerCGMaxFiles),
 		},
 		Gopls: agy.GoplsOptions{
-			Enabled: *goplsEnabled,
-			Bin:     rt.GoplsBin,
+			Enabled:  *goplsEnabled,
+			Optional: *offline && !visited["gopls"],
+			Bin:      rt.GoplsBin,
 		},
 		CineMCP: agy.CineMCPOptions{
 			Enabled:      *cineMCP,

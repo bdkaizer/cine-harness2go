@@ -22,7 +22,7 @@
       "max_files": 2
     },
     "gopls": {
-      "enabled": false
+      "enabled": true
     }
   },
   "suites": {

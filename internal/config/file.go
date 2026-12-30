@@ -252,6 +252,9 @@ func DefaultProjectConfig() ProjectConfig {
 				ProjectPath: "~/.local/share/cine-graph-all",
 				MaxFiles:    2,
 			},
+			Gopls: GoplsConfig{
+				Enabled: true,
+			},
 		},
 		Suites: map[string]SuiteConfig{},
 		Verify: VerifyConfig{

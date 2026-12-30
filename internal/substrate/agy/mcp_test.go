@@ -388,3 +388,76 @@ func TestInstallRolloutMCPsWithCinePinsWorkerRoleAndWorkspaceOverride(t *testing
 		t.Fatalf("unexpected cine MCP env: %+v", srv.Env)
 	}
 }
+
+func TestResolveGoplsBinExplicitAndFallbackPaths(t *testing.T) {
+	tmp := t.TempDir()
+	explicitBin := filepath.Join(tmp, "custom-gopls")
+	if err := os.WriteFile(explicitBin, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Non-executable file must be rejected.
+	if _, err := ResolveGoplsBin(explicitBin); err == nil {
+		t.Fatalf("expected error for non-executable explicit gopls path")
+	}
+	if err := os.Chmod(explicitBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveGoplsBin(explicitBin)
+	if err != nil || got != explicitBin {
+		t.Fatalf("ResolveGoplsBin(explicit) = (%q, %v), want %q", got, err, explicitBin)
+	}
+
+	if _, err := ResolveGoplsBin(filepath.Join(tmp, "missing-gopls")); err == nil {
+		t.Fatalf("expected error for missing explicit gopls path")
+	}
+
+	// Deterministic fallback test isolating defaultFallbackGoplsPaths.
+	origFallback := defaultFallbackGoplsPaths
+	fakeTmpH2go := filepath.Join(tmp, "tmp-h2go-bin", "gopls")
+	defaultFallbackGoplsPaths = []string{fakeTmpH2go}
+	t.Cleanup(func() { defaultFallbackGoplsPaths = origFallback })
+
+	fakeHome := filepath.Join(tmp, "home")
+	fakeGoPath := filepath.Join(tmp, "gopath")
+	t.Setenv("PATH", filepath.Join(tmp, "empty-bin"))
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("GOPATH", fakeGoPath)
+
+	// Optional=true gracefully skips missing gopls without writing mcp_config.json.
+	optHome := filepath.Join(tmp, "opt-home")
+	if err := InstallRolloutMCPs(optHome, SpannerCGOptions{}, GoplsOptions{Enabled: true, Optional: true}, "", "", "", false); err != nil {
+		t.Fatalf("InstallRolloutMCPs(Optional:true, missing gopls) unexpected error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(optHome, ".gemini", "config", "mcp_config.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected no mcp_config.json when optional gopls is missing, got %v", err)
+	}
+	// Optional=false still fails closed when gopls is missing.
+	if err := InstallRolloutMCPs(optHome, SpannerCGOptions{}, GoplsOptions{Enabled: true, Optional: false}, "", "", "", false); err == nil {
+		t.Fatalf("expected error when non-optional gopls is missing")
+	}
+
+	// Populate GOPATH/bin/gopls -> resolves via GOPATH fallback.
+	gopathGopls := filepath.Join(fakeGoPath, "bin", "gopls")
+	if err := os.MkdirAll(filepath.Dir(gopathGopls), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gopathGopls, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := ResolveGoplsBin("")
+	if err != nil || resolved != gopathGopls {
+		t.Fatalf("ResolveGoplsBin GOPATH fallback = (%q, %v), want %q", resolved, err, gopathGopls)
+	}
+
+	// Populate /tmp/h2go/bin/gopls -> takes precedence over GOPATH/bin/gopls.
+	if err := os.MkdirAll(filepath.Dir(fakeTmpH2go), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fakeTmpH2go, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolvedTmp, err := ResolveGoplsBin("")
+	if err != nil || resolvedTmp != fakeTmpH2go {
+		t.Fatalf("ResolveGoplsBin /tmp/h2go/bin fallback = (%q, %v), want %q", resolvedTmp, err, fakeTmpH2go)
+	}
+}

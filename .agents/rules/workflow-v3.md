@@ -23,7 +23,7 @@ Both **LG Gram (`agv`)** and **Gemini VM (`gemvm`)** use the exact same Git bund
       --clean
     ```
     Then land pending packages via `h2go land` (which routes Gram patches to `h2go gdrive land` / `~/cine/.bin/gem-apply --merge --pack` and Gemini VM dispatches to `h2go gemvm land` when full local re-verification and SQLite run logging are present).
-  - **On Gemini VM (`gemvm`):** Clone from `/tmp/cine-bundles/<repo>.bundle` into `/tmp/work/<id>`, verify with `REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh` (`spannercg-omni-boot-gemvm.sh` installs `/tmp/cine-bin/golangci-lint` v2.15.0, and `scripts/ci.sh` auto-bootstraps it into `/tmp/cine-bin/` via release tarball with `go install` fallback if missing), commit cleanly on `<prefix>/<slug>`, and upload `<repo>__<YYYYMMDD-HHMMSSZ>__<sha7>__<slug>.patch` + `.meta.json` (with `mime_type: "application/octet-stream"`) to `gdrive/gem/git/out/`.
+  - **On Gemini VM (`gemvm`):** Clone from `/tmp/cine-bundles/<repo>.bundle` into `/tmp/work/<id>`, verify with `REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh` (`spannercg-omni-boot-gemvm.sh` populates `/tmp/h2go/bin/` with `cg-explore`, `gopls` + `gopls-mcp`, `convergence-queue`, and `golangci-lint` v2.15.0, and `scripts/ci.sh` auto-bootstraps `golangci-lint` into `/tmp/h2go/bin/` if missing), commit cleanly on `<prefix>/<slug>`, and upload `<repo>__<YYYYMMDD-HHMMSSZ>__<sha7>__<slug>.patch` + `.meta.json` (with `mime_type: "application/octet-stream"`) to `gdrive/gem/git/out/`.
 - **Post-Merge Workspace Pack & Graph Sync:** `gem-apply --merge --pack` (and `h2go pack-workspace` after any manual GitHub merge) fast-forwards clean `main` checkouts across `~/cine/*`, refreshes `~/gdrive/gem/git/in/cine-workspace.tar.gz` + `cine-scip.tar.xz` (`<= 10 MB` each), and rebuilds the unified SQLite SpannerCG graph via `~/cine/.bin/cine-graph-sync`.
 
 ## 2. Unified Zero-Docker Local SQLite SpannerCG Code Graph
@@ -39,10 +39,10 @@ Both Gram and GemVM query the unified 7-repo SCIP-overlaid SQLite SpannerCG inde
 `convergence-queue` (reading each repository's `docs/review-tracks.json` + `docs/CODE_REVIEW_PROMPTS.md`) is strictly orthogonal to `h2go` and works identically on LG Gram and Gemini VM:
 
 - **On LG Gram (`agv`):** Installed at `~/cine/.bin/convergence-queue` (on `PATH`).
-- **On Gemini VM (`gemvm`):** Installed at `/tmp/cine-bin/convergence-queue` (built automatically by `spannercg-omni-boot-gemvm.sh` and `scripts/ci.sh`). If not yet built in a fresh VM shell, compile it offline in `< 1s` from the bundled pure-stdlib `cine-tools` source:
+- **On Gemini VM (`gemvm`):** Installed at `/tmp/h2go/bin/convergence-queue` (built automatically by `spannercg-omni-boot-gemvm.sh` and `scripts/ci.sh`, with `/tmp/cine-bin -> /tmp/h2go/bin` symlinked for compatibility). If not yet built in a fresh VM shell, compile it offline in `< 1s` from the bundled pure-stdlib `cine-tools` source:
   ```bash
-  if [ ! -x /tmp/cine-bin/convergence-queue ] && [ -f /tmp/cine-bundles/cine-tools.bundle ]; then
-    tmp_cq="$(mktemp -d /tmp/cine-tools-cq.XXXXXX)" && git clone -q /tmp/cine-bundles/cine-tools.bundle "$tmp_cq" && mkdir -p /tmp/cine-bin && (cd "$tmp_cq" && GOWORK=off go build -o /tmp/cine-bin/convergence-queue ./cmd/convergence-queue) && rm -rf "$tmp_cq"
+  if [ ! -x /tmp/h2go/bin/convergence-queue ] && [ -f /tmp/cine-bundles/cine-tools.bundle ]; then
+    tmp_cq="$(mktemp -d /tmp/cine-tools-cq.XXXXXX)" && git clone -q /tmp/cine-bundles/cine-tools.bundle "$tmp_cq" && mkdir -p /tmp/h2go/bin && (cd "$tmp_cq" && GOWORK=off go build -o /tmp/h2go/bin/convergence-queue ./cmd/convergence-queue) && rm -rf "$tmp_cq"
   fi
   ```
 - Remove temporary `.convergence-queue.json*` checkpoint files before exporting patches.

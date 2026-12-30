@@ -459,7 +459,7 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, w
 	fmt.Fprintf(&b, "- **Target branch:** `%s`\n", branch)
 	fmt.Fprintf(&b, "- **Domain:** `%s` | **Workflow:** `%s`\n", domain, workflow)
 	if useSpannerCG {
-		fmt.Fprintf(&b, "- **Code graph:** Use `connect %s+` (`spannercg-omni-boot-gemvm.sh` → `/tmp/spannercg-runtime/bin/cg-explore /tmp/cine-graph-all \"<query>\"`) before broad file reads.\n", repo)
+		fmt.Fprintf(&b, "- **Code graph & Go MCP tools (`/tmp/h2go/bin`):** Use `connect %s+` (`spannercg-omni-boot-gemvm.sh` → `/tmp/h2go/bin/cg-explore /tmp/cine-graph-all \"<query>\"` for cross-repo blast radius, and `/tmp/h2go/bin/gopls-mcp <api|diag|refs|context|search|rename> ...` for live Go compiler diagnostics & package APIs) before broad file reads.\n", repo)
 	}
 	fmt.Fprintf(&b, "\n## Task Specification\n\n%s\n", prompt)
 
@@ -488,7 +488,7 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, w
 
 	fmt.Fprintf(&b, "\n## Verification & Outbound Export Contract (Workflow v3)\n\n")
 	fmt.Fprintf(&b, "1. Clone into a fresh isolated directory (`/tmp/work/%s` from `/tmp/cine-bundles/%s.bundle`) and create branch `%s` from `%s` (warn if `cine-workspace.tar.gz` `manifest.json` HEAD differs; never run destructive `git reset --hard`, `git clean -fd`, or `git branch -D`).\n", dispatchID, repo, branch, short)
-	fmt.Fprintf(&b, "2. Implement, write thorough tests, and verify with `golangci-lint` enforced (`spannercg-omni-boot-gemvm.sh` installs `/tmp/cine-bin/golangci-lint` v2.15.0, and `scripts/ci.sh` auto-bootstraps it into `/tmp/cine-bin/` if missing):\n")
+	fmt.Fprintf(&b, "2. Implement, write thorough tests, and verify with `golangci-lint` enforced (`spannercg-omni-boot-gemvm.sh` installs `/tmp/h2go/bin/golangci-lint` v2.15.0 + `/tmp/h2go/bin/gopls-mcp`, and `scripts/ci.sh` auto-bootstraps `golangci-lint` into `/tmp/h2go/bin/` if missing):\n")
 	fmt.Fprintf(&b, "   ```bash\n   REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh\n   ```\n")
 	fmt.Fprintf(&b, "3. Commit cleanly on `%s`, stage all output files locally in `/tmp/gem-out/`, and upload to `gdrive/gem/git/out/` in one final batch (`mime_type: \"application/octet-stream\"`):\n", branch)
 	fmt.Fprintf(&b, "   - Patch: `%s__<YYYYMMDD-HHMMSSZ>__%s__%s.patch` (`git format-patch --binary %s..HEAD`)\n", repo, short, slug, short)
