@@ -24,7 +24,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/syncx"
 )
 
-const mainlineUsage = "Usage: charness2go mainline <candidates|run|reconcile> [flags]"
+const mainlineUsage = "Usage: h2go mainline <candidates|run|reconcile> [flags]"
 
 func runMainlineCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
@@ -40,7 +40,7 @@ func runMainlineCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	case "reconcile":
 		return runMainlineReconcileCmd(ctx, rest, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline: unknown subcommand %q\n%s\n", sub, mainlineUsage)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline: unknown subcommand %q\n%s\n", sub, mainlineUsage)
 		return 2
 	}
 }
@@ -58,7 +58,7 @@ func resolveMainlineGraph(graphPath, binHint string) preflight.Graph {
 }
 
 func runMainlineCandidatesCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go mainline candidates", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go mainline candidates", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	repo := fs.String("repo", "cine-tools", "Target repository (pilot allows only cine-tools)")
 	reposRoot := fs.String("repos-root", defaultReposRoot, "Parent directory of the cine-family checkouts")
@@ -75,12 +75,12 @@ func runMainlineCandidatesCmd(ctx context.Context, args []string, stdout, stderr
 		return 2
 	}
 	if err := mainline.ValidateRepo(*repo); err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline candidates: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline candidates: %v\n", err)
 		return 2
 	}
 	reg, err := ledgerdoc.NewRegistry(config.ResolveHomeOrConfigPath("", *reposRoot), nil)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline candidates: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline candidates: %v\n", err)
 		return 1
 	}
 	tasks, err := mainline.DiscoverTasks(reg, mainline.DiscoverOptions{
@@ -91,7 +91,7 @@ func runMainlineCandidatesCmd(ctx context.Context, args []string, stdout, stderr
 		IssuesFile: *issuesFile,
 	})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline candidates: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline candidates: %v\n", err)
 		return 1
 	}
 	g := resolveMainlineGraph(*graphPath, "")
@@ -104,7 +104,7 @@ func runMainlineCandidatesCmd(ctx context.Context, args []string, stdout, stderr
 				Seeds: tasks[i].Seeds,
 			}, *depth)
 			if aErr != nil {
-				_, _ = fmt.Fprintf(stderr, "charness2go mainline candidates: %v\n", aErr)
+				_, _ = fmt.Fprintf(stderr, "h2go mainline candidates: %v\n", aErr)
 				return 1
 			}
 			tasks[i].Preflight = &rep
@@ -126,7 +126,7 @@ func runMainlineCandidatesCmd(ctx context.Context, args []string, stdout, stderr
 		"lanes":      lanes,
 	}, "", "  ")
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline candidates: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline candidates: %v\n", err)
 		return 1
 	}
 	_, _ = fmt.Fprintln(stdout, string(raw))
@@ -136,7 +136,7 @@ func runMainlineCandidatesCmd(ctx context.Context, args []string, stdout, stderr
 func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	cwd, _ := os.Getwd()
 	rt, _ := config.FromEnv(cwd)
-	fs := flag.NewFlagSet("charness2go mainline run", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go mainline run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	dbFlag := fs.String("db", "", "SQLite database path override")
@@ -182,18 +182,18 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 		return 2
 	}
 	if strings.TrimSpace(*repo) == "" {
-		_, _ = fmt.Fprintln(stderr, "charness2go mainline run: --repo is required")
+		_, _ = fmt.Fprintln(stderr, "h2go mainline run: --repo is required")
 		return 2
 	}
 	if err := mainline.ValidateRepo(*repo); err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline run: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline run: %v\n", err)
 		return 2
 	}
 
 	visited := visitedFlags(fs)
 	projCfg, baseDir, _, cfgErr := loadCLIProjectConfig(*configPathFlagOrEmpty(*cfgPath))
 	if cfgErr != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline run: %v\n", cfgErr)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline run: %v\n", cfgErr)
 		return 1
 	}
 	rt = projCfg.ToRuntime(baseDir)
@@ -268,7 +268,7 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 			Graph:          g,
 		})
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "charness2go mainline run: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "h2go mainline run: %v\n", err)
 			return 1
 		}
 		raw, _ := json.MarshalIndent(sum, "", "  ")
@@ -281,7 +281,7 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 
 	st, _, _, stErr := openCLIStore(*cfgPath, *dbFlag, "")
 	if stErr != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline run: %v\n", stErr)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline run: %v\n", stErr)
 		return 1
 	}
 	defer func() { _ = st.Close() }()
@@ -343,7 +343,7 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 	})
 	if !*offline {
 		if err := sub.Preflight(ctx); err != nil {
-			_, _ = fmt.Fprintf(stderr, "charness2go mainline run: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "h2go mainline run: %v\n", err)
 			return 1
 		}
 	}
@@ -363,7 +363,7 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 			OnSession:         onSession,
 		})
 		if pErr != nil {
-			_, _ = fmt.Fprintf(stderr, "charness2go mainline run: %v\n", pErr)
+			_, _ = fmt.Fprintf(stderr, "h2go mainline run: %v\n", pErr)
 			return 1
 		}
 		selCh = propCh
@@ -380,7 +380,7 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 				OnSession:         onSession,
 			})
 			if pErr != nil {
-				_, _ = fmt.Fprintf(stderr, "charness2go mainline run: %v\n", pErr)
+				_, _ = fmt.Fprintf(stderr, "h2go mainline run: %v\n", pErr)
 				return 1
 			}
 		}
@@ -400,7 +400,7 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 			OnSession:         onSession,
 		})
 		if jErr != nil {
-			_, _ = fmt.Fprintf(stderr, "charness2go mainline run: %v\n", jErr)
+			_, _ = fmt.Fprintf(stderr, "h2go mainline run: %v\n", jErr)
 			return 1
 		}
 		judgeOpts = &godev.LLMJudgeOptions{
@@ -443,7 +443,7 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 		UseJSONSchema:   projCfg.Work.UseJSONSchema,
 	})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline run: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline run: %v\n", err)
 		return 1
 	}
 	raw, _ := json.MarshalIndent(sum, "", "  ")
@@ -457,7 +457,7 @@ func runMainlineRunCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 func configPathFlagOrEmpty(s string) *string { return &s }
 
 func runMainlineReconcileCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go mainline reconcile", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go mainline reconcile", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	dbFlag := fs.String("db", "", "SQLite database path override")
@@ -475,12 +475,12 @@ func runMainlineReconcileCmd(ctx context.Context, args []string, stdout, stderr 
 		return 2
 	}
 	if strings.TrimSpace(*runDir) == "" {
-		_, _ = fmt.Fprintln(stderr, "charness2go mainline reconcile: --run-dir is required")
+		_, _ = fmt.Fprintln(stderr, "h2go mainline reconcile: --run-dir is required")
 		return 2
 	}
 	st, projCfg, baseDir, err := openCLIStore(*cfgPath, *dbFlag, "")
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline reconcile: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline reconcile: %v\n", err)
 		return 1
 	}
 	defer func() { _ = st.Close() }()
@@ -506,7 +506,7 @@ func runMainlineReconcileCmd(ctx context.Context, args []string, stdout, stderr 
 		RejectIDs:      splitList(*rejectCSV),
 	})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go mainline reconcile: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go mainline reconcile: %v\n", err)
 		return 1
 	}
 	raw, _ := json.MarshalIndent(sum, "", "  ")

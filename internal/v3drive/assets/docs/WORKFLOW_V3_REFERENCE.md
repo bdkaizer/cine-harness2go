@@ -1,10 +1,10 @@
 # Workflow v3 — Google Drive Build, Bundle & Sync Technical Reference
 
-> **Canonical Source of Truth:** `bdkaizer/cine-harness2go` (`docs/v3/WORKFLOW_V3_REFERENCE.md` / `internal/v3drive/assets/docs/WORKFLOW_V3_REFERENCE.md`), embedded in `charness2go` and synced automatically to `~/gdrive/gem/docs/WORKFLOW_V3_REFERENCE.md`.
+> **Canonical Source of Truth:** `bdkaizer/cine-harness2go` (`docs/v3/WORKFLOW_V3_REFERENCE.md` / `internal/v3drive/assets/docs/WORKFLOW_V3_REFERENCE.md`), embedded in `h2go` and synced automatically to `~/gdrive/gem/docs/WORKFLOW_V3_REFERENCE.md`.
 
 ## 1. Ownership & Unified Architecture
 
-`cine-harness2go` (`charness2go`) owns and version-controls **all Google Drive (`~/gdrive/gem/`) operational scripts, skill specifications, Markdown setup guides, and pure-Go build/transport engines** for Workflow v3 across all 7 `cine`-family repositories:
+`cine-harness2go` (`h2go`) owns and version-controls **all Google Drive (`~/gdrive/gem/`) operational scripts, skill specifications, Markdown setup guides, and pure-Go build/transport engines** for Workflow v3 across all 7 `cine`-family repositories:
 
 - `cine-dock`
 - `cine-domain`
@@ -14,7 +14,7 @@
 - `staged`
 - `staged-tools`
 
-*(Note: Formal LaTeX `.tex` → `.pdf` architecture publications remain managed by `cine-dock` via `./scripts/dock docs publish`, and `convergence-queue` remains standalone in `cine-tools` so track-based code review stays strictly orthogonal to `charness2go`.)*
+*(Note: Formal LaTeX `.tex` → `.pdf` architecture publications remain managed by `cine-dock` via `./scripts/dock docs publish`, and `convergence-queue` remains standalone in `cine-tools` so track-based code review stays strictly orthogonal to `h2go`.)*
 
 ### Managed Google Drive Layout (`~/gdrive/gem/`)
 
@@ -35,7 +35,7 @@
 │   ├── in/
 │   │   ├── cine-workspace.tar.gz         # Rolling 7-repo Git bundles + manifest.json (hard cap <= 10,000,000 bytes)
 │   │   ├── cine-scip.tar.xz              # Rolling 7-repo scip-go cross-repo index archive (hard cap <= 10,000,000 bytes)
-│   │   └── vm-<YYYYMMDD-NNN>.md          # Optional GemVM task dispatch briefs (`charness2go gemvm pack`)
+│   │   └── vm-<YYYYMMDD-NNN>.md          # Optional GemVM task dispatch briefs (`h2go gemvm pack`)
 │   ├── out/
 │   │   ├── <repo>__<ts>__<sha7>__<slug>.patch
 │   │   ├── <repo>__<ts>__<sha7>__<slug>.meta.json
@@ -54,28 +54,28 @@
 Every revision to Workflow v3 scripts, skills, or Markdown docs inside `cine-harness2go` reaches `~/gdrive/gem/` automatically without manual file copying:
 
 1. **Install Hook (`bash tools/install.sh`):**
-   - Compiles `charness2go`, installs `~/cine/.bin/charness2go` and `~/cine/.config/charness.json`, installs compatibility shims in `~/cine/.bin/{gem-pack,gem-export,gem-apply,cine-graph-sync}`, and runs `charness2go gdrive sync`.
-2. **Pack Hook (`charness2go pack-workspace` / `charness2go gdrive pack` / `gem-pack`):**
+   - Compiles `h2go`, installs `~/cine/.bin/h2go` and `~/cine/.config/charness.json`, installs compatibility shims in `~/cine/.bin/{gem-pack,gem-export,gem-apply,cine-graph-sync}`, and runs `h2go gdrive sync`.
+2. **Pack Hook (`h2go pack-workspace` / `h2go gdrive pack` / `gem-pack`):**
    - Fetches `origin`, fast-forwards clean `main` checkouts, builds `cine-workspace.tar.gz` + `cine-scip.tar.xz` (enforcing the 10,000,000-byte hard ceiling), refreshes `/home/wdk/.local/share/cine-graph-all`, **and** runs `v3drive.SyncAssets` so `~/gdrive/gem/` never drifts behind Git.
-3. **Self-Updating Land Hook (`charness2go gdrive apply --merge --pack` / `gem-apply --merge --pack` / `charness2go gemvm land`):**
+3. **Self-Updating Land Hook (`h2go gdrive apply --merge --pack` / `gem-apply --merge --pack` / `h2go gemvm land`):**
    - Applies queued `.patch` packages in FIFO order (`git am --3way`), runs Smart Conditional CI when `origin/main` moved or `ci_passed == false`, pushes via SSH, and squash-merges via `gh`.
    - **Self-Refresh:** Whenever a merged patch touches `cine-harness2go`, `apply` automatically invokes `bash tools/install.sh` on the newly fast-forwarded `~/cine/cine-harness2go` checkout *before* running `--pack` and `SyncAssets`, so new `assets/` or `docs/v3/` revisions push to `~/gdrive/gem/` in the same command.
-4. **Drift Audit (`charness2go gdrive status` & `cine-mcp` `gdrive.status`):**
+4. **Drift Audit (`h2go gdrive status` & `cine-mcp` `gdrive.status`):**
    - Verifies SHA-256 checksums of every managed file on `~/gdrive/gem/` against `cine-harness2go`, checks archive sizes against the 10 MB cap, checks repo HEAD freshness against `manifest.json`, and reports pending briefs/patches or untracked clutter.
 
 ---
 
-## 3. Command Reference (Native `charness2go gdrive` + `~/cine/.bin/` Shims)
+## 3. Command Reference (Native `h2go gdrive` + `~/cine/.bin/` Shims)
 
-| Operation | `charness2go` Command | Equivalent `~/cine/.bin/` Shim |
+| Operation | `h2go` Command | Equivalent `~/cine/.bin/` Shim |
 |---|---|---|
-| Check Drive sync health & drift | `charness2go gdrive status [--json]` | — (`cine-mcp`: `gdrive.status`) |
-| Push versioned scripts/docs to Drive | `charness2go gdrive sync [--archive-legacy] [--dry-run]` | — (runs auto on install/pack/land) |
-| Export Gram edits (read-only-`.git` safe) | `charness2go gdrive export --repo ~/cine/<repo> --branch <b> --title "<t>" --paths <f1,f2> --ci-passed --clean` | `~/cine/.bin/gem-export ...` |
-| Apply, merge, pack & sync Drive | `charness2go gdrive apply --merge --pack` | `~/cine/.bin/gem-apply --merge --pack` |
-| Land GemVM run + SQLite telemetry | `charness2go gemvm land` | — |
-| Pack bundles + SCIP + sync Drive | `charness2go pack-workspace` (or `charness2go gdrive pack --scip-out ...`) | `~/cine/.bin/gem-pack ...` |
-| Rebuild local SQLite SpannerCG | `charness2go gdrive graph-sync` | `~/cine/.bin/cine-graph-sync` |
+| Check Drive sync health & drift | `h2go gdrive status [--json]` | — (`cine-mcp`: `gdrive.status`) |
+| Push versioned scripts/docs to Drive | `h2go gdrive sync [--archive-legacy] [--dry-run]` | — (runs auto on install/pack/land) |
+| Export Gram edits (read-only-`.git` safe) | `h2go gdrive export --repo ~/cine/<repo> --branch <b> --title "<t>" --paths <f1,f2> --ci-passed --clean` | `~/cine/.bin/gem-export ...` |
+| Apply, merge, pack & sync Drive | `h2go gdrive apply --merge --pack` | `~/cine/.bin/gem-apply --merge --pack` |
+| Land GemVM run + SQLite telemetry | `h2go gemvm land` | — |
+| Pack bundles + SCIP + sync Drive | `h2go pack-workspace` (or `h2go gdrive pack --scip-out ...`) | `~/cine/.bin/gem-pack ...` |
+| Rebuild local SQLite SpannerCG | `h2go gdrive graph-sync` | `~/cine/.bin/cine-graph-sync` |
 
 ---
 

@@ -38,7 +38,7 @@ func TestGDriveCLISyncStatusPackAndExport(t *testing.T) {
 	runGitCLI("add", "README.md")
 	runGitCLI("commit", "-q", "-m", "init")
 
-	if code, out, _ := runCLICapture(t, "gdrive", "--help"); code != 0 || !strings.Contains(out, "charness2go gdrive") {
+	if code, out, _ := runCLICapture(t, "gdrive", "--help"); code != 0 || !strings.Contains(out, "h2go gdrive") {
 		t.Fatalf("gdrive --help failed: code=%d out=%q", code, out)
 	}
 

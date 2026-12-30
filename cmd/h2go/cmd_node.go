@@ -26,7 +26,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/substrate/agy"
 )
 
-const nodeUsage = "Usage: charness2go node <post|plan|run|cancel|status|ingest|messages> [flags]"
+const nodeUsage = "Usage: h2go node <post|plan|run|cancel|status|ingest|messages> [flags]"
 
 // runNodeCmd implements the remote work-session runner (`node`) and its
 // coordinator helpers. Workers execute tasks under client-context supervision
@@ -39,7 +39,7 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 	}
 	sub, rest := args[0], args[1:]
-	fs := flag.NewFlagSet("charness2go node "+sub, flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go node "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	mbDir := fs.String("mailbox", "", "Mailbox root directory (required)")
 	var run func(mb *mailbox.Mailbox) (any, error)
@@ -139,7 +139,7 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			return st.ListMessages(ctx, *sid, *limit)
 		}
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go node: unknown subcommand %q\n%s\n", sub, nodeUsage)
+		_, _ = fmt.Fprintf(stderr, "h2go node: unknown subcommand %q\n%s\n", sub, nodeUsage)
 		return 2
 	}
 	if err := fs.Parse(rest); err != nil {
@@ -151,18 +151,18 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	var mb *mailbox.Mailbox
 	if sub != "messages" {
 		if strings.TrimSpace(*mbDir) == "" {
-			_, _ = fmt.Fprintln(stderr, "charness2go node: --mailbox is required")
+			_, _ = fmt.Fprintln(stderr, "h2go node: --mailbox is required")
 			return 2
 		}
 		var err error
 		if mb, err = mailbox.Open(*mbDir, nil); err != nil {
-			_, _ = fmt.Fprintf(stderr, "charness2go node %s: %v\n", sub, err)
+			_, _ = fmt.Fprintf(stderr, "h2go node %s: %v\n", sub, err)
 			return 1
 		}
 	}
 	out, err := run(mb)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go node %s: %v\n", sub, err)
+		_, _ = fmt.Fprintf(stderr, "h2go node %s: %v\n", sub, err)
 		if errors.Is(err, mailbox.ErrLeaseLost) {
 			return 3 // distinct code so supervisors/wrappers stop retrying a lost or canceled task
 		}
@@ -170,7 +170,7 @@ func runNodeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	raw, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go node %s: %v\n", sub, err)
+		_, _ = fmt.Fprintf(stderr, "h2go node %s: %v\n", sub, err)
 		return 1
 	}
 	_, _ = fmt.Fprintln(stdout, string(raw))

@@ -260,7 +260,7 @@ func (a *Applier) ApplyOne(ctx context.Context, pkg Package) (ApplyResult, error
 	return res, nil
 }
 
-// BatchApplyOptions configures an end-to-end `gem-apply` / `charness2go gdrive apply`
+// BatchApplyOptions configures an end-to-end `gem-apply` / `h2go gdrive apply`
 // batch across `InboxDir`, including post-merge `cine-harness2go` self-reinstall,
 // workspace/SCIP repacking, Google Drive asset push, and SQLite SpannerCG sync.
 type BatchApplyOptions struct {
@@ -444,7 +444,7 @@ func defaultSelfReinstall(ctx context.Context, harnessRepoDir string, out io.Wri
 	if st, err := os.Stat(installScript); err != nil || st.IsDir() {
 		return nil
 	}
-	_, _ = fmt.Fprintf(out, "[self-refresh] rebuilding charness2go & shims from %s ...\n", harnessRepoDir)
+	_, _ = fmt.Fprintf(out, "[self-refresh] rebuilding h2go & shims from %s ...\n", harnessRepoDir)
 	// Pass --no-gdrive-sync because RunBatchApply immediately calls Pack(..., SyncAssets: true)
 	// against the exact resolved GemRoot right after self-reinstall completes.
 	cmd := exec.CommandContext(ctx, "bash", installScript, "--no-gdrive-sync")
@@ -459,7 +459,7 @@ func mergePRWithGH(ctx context.Context, repoDir, owner, repo, branch, title stri
 	repoSlug := fmt.Sprintf("%s/%s", owner, repo)
 	createArgs := []string{"pr", "create", "--repo", repoSlug, "--base", "main", "--head", branch}
 	if title != "" {
-		createArgs = append(createArgs, "--title", title, "--body", "Applied and verified via Workflow v3 (charness2go gdrive apply).")
+		createArgs = append(createArgs, "--title", title, "--body", "Applied and verified via Workflow v3 (h2go gdrive apply).")
 	} else {
 		createArgs = append(createArgs, "--fill")
 	}

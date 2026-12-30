@@ -83,7 +83,7 @@ func TestInstallSpannerCGMCPSQLiteMode(t *testing.T) {
 	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeProxy := filepath.Join(tmp, "bin", "charness2go")
+	fakeProxy := filepath.Join(tmp, "bin", "h2go")
 	if err := os.WriteFile(fakeProxy, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestInstallRolloutMCPsWithCinePinsWorkerRoleAndWorkspaceOverride(t *testing
 	t.Parallel()
 
 	tmp := t.TempDir()
-	fakeProxy := filepath.Join(tmp, "charness2go")
+	fakeProxy := filepath.Join(tmp, "h2go")
 	if err := os.WriteFile(fakeProxy, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}

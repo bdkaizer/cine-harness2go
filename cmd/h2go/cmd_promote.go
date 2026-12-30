@@ -24,7 +24,7 @@ import (
 
 func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: charness2go promote <list|plan|show|apply|rollback|history> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: h2go promote <list|plan|show|apply|rollback|history> [flags]")
 		return 0
 	}
 	sub := args[0]
@@ -32,7 +32,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 
 	switch sub {
 	case "list":
-		fs := flag.NewFlagSet("charness2go promote list", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go promote list", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		libRoot := fs.String("library", "", "Optional library directory (defaults to scanning all runs/library/*)")
@@ -78,7 +78,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 0
 
 	case "plan":
-		fs := flag.NewFlagSet("charness2go promote plan", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go promote plan", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		libRoot := fs.String("library", "", "Optional library directory")
@@ -175,11 +175,11 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 			}
 			return 2
 		}
-		_, _ = fmt.Fprintf(stdout, "\nReview diff:  charness2go promote show %s\nApply change: charness2go promote apply %s\n", prop.ID, prop.ID)
+		_, _ = fmt.Fprintf(stdout, "\nReview diff:  h2go promote show %s\nApply change: h2go promote apply %s\n", prop.ID, prop.ID)
 		return 0
 
 	case "show":
-		fs := flag.NewFlagSet("charness2go promote show", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go promote show", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		asJSON := fs.Bool("json", false, "Emit proposal JSON")
@@ -221,7 +221,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 0
 
 	case "apply":
-		fs := flag.NewFlagSet("charness2go promote apply", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go promote apply", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		if err := fs.Parse(rest); err != nil {
@@ -251,7 +251,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 0
 
 	case "rollback":
-		fs := flag.NewFlagSet("charness2go promote rollback", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go promote rollback", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		if err := fs.Parse(rest); err != nil {
@@ -280,7 +280,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 0
 
 	case "history":
-		fs := flag.NewFlagSet("charness2go promote history", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go promote history", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		asJSON := fs.Bool("json", false, "Emit JSON")
@@ -313,7 +313,7 @@ func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 0
 
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go promote: unknown action %q (expected list|plan|show|apply|rollback|history)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go promote: unknown action %q (expected list|plan|show|apply|rollback|history)\n", sub)
 		return 2
 	}
 }

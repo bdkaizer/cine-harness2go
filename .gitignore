@@ -13,6 +13,7 @@ __pycache__/
 /runs/
 
 # Compiled Go CLI binary, generated formal-spec caches/traces, and v2+ workload bundles.
+/h2go
 /charness2go
 /spec/quint/traces/
 /spec/lean/.lake/

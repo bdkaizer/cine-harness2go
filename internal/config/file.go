@@ -77,7 +77,7 @@ type GoplsConfig struct {
 	Bin     string `json:"bin,omitempty"` // optional path to gopls binary; auto-detected when empty
 }
 
-// GemVMConfig configures `charness2go gemvm` pack/ingest/integrate defaults for
+// GemVMConfig configures `h2go gemvm` pack/ingest/integrate defaults for
 // the Google Drive (`gdrive/gem/git/{in,out}`) + `github-vm-sync` workflow.
 type GemVMConfig struct {
 	InDir            string `json:"in_dir,omitempty"`
@@ -159,7 +159,7 @@ func (v VerifyConfig) StaticAuditEnabled() bool {
 	return *v.StaticAudit
 }
 
-// WorkConfig configures `charness2go work` defaults and `gem-apply` delivery flags.
+// WorkConfig configures `h2go work` defaults and `gem-apply` delivery flags.
 type WorkConfig struct {
 	Mode            string         `json:"mode"`
 	K               int            `json:"k"`
@@ -942,7 +942,7 @@ func ProjectConfigJSONSchema() map[string]any {
 	return map[string]any{
 		"$schema":              "https://json-schema.org/draft/2020-12/schema",
 		"$id":                  "https://cine-harness2go.local/schemas/charness.v1.json",
-		"title":                "charness2go Project Configuration",
+		"title":                "h2go Project Configuration",
 		"type":                 "object",
 		"required":             []string{"schema_version", "runtime"},
 		"additionalProperties": false,

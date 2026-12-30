@@ -379,7 +379,7 @@ for rname in $(printf '%s\n' "${!REPO_PATHS[@]}" | sort); do
   cp -a "$rdir" "${GRAPH_DIR}/${rname}"
   rm -rf "${GRAPH_DIR}/${rname}/.git" "${GRAPH_DIR}/${rname}/.spannercg" \
     "${GRAPH_DIR}/${rname}/runs" "${GRAPH_DIR}/${rname}/workloads" \
-    "${GRAPH_DIR}/${rname}/spec/lean/.lake" "${GRAPH_DIR}/${rname}/charness2go"
+    "${GRAPH_DIR}/${rname}/spec/lean/.lake" "${GRAPH_DIR}/${rname}/h2go" "${GRAPH_DIR}/${rname}/charness2go"
   if [[ -n "$SCIP_DIR" && -f "$SCIP_DIR/${rname}.scip" ]]; then
     SCIP_ARGS+=(--scip "$SCIP_DIR/${rname}.scip")
   fi

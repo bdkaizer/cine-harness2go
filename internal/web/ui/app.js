@@ -84,7 +84,7 @@
 
   // Navigation
   const viewMeta = {
-    pipeline: ["Pipeline & Jobs", "Launch charness2go workflows and stream live milestone logs"],
+    pipeline: ["Pipeline & Jobs", "Launch h2go workflows and stream live milestone logs"],
     config: ["Config & Suites", "Edit charness.json profiles and inspect bundled Go suites"],
     eval: ["Runs & Eval Compare", "Compare sweeps and work batches across score, CI, coverage, LOC, and timing"],
     promote: ["Lessons & Promote", "Review EXPERIENCE.md lessons, stage diffs, validate Always-On budget, apply or rollback"],

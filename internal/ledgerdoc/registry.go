@@ -241,7 +241,7 @@ func lockDirectory() (string, error) {
 		}
 		base = c
 	}
-	dir := filepath.Join(base, "charness2go-locks")
+	dir := filepath.Join(base, "h2go-locks")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("ledgerdoc: create lock dir: %w", err)
 	}

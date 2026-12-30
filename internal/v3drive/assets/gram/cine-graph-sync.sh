@@ -154,6 +154,7 @@ for raw_name in "${WANTED_REPOS[@]}"; do
       --exclude='spec/lean/.lake/' \
       --exclude='node_modules/' \
       --exclude='vendor/' \
+      --exclude='h2go' \
       --exclude='charness2go' \
       "$src/" "$dst/"
   else
@@ -167,6 +168,7 @@ for raw_name in "${WANTED_REPOS[@]}"; do
       --exclude='spec/lean/.lake' \
       --exclude='node_modules' \
       --exclude='vendor' \
+      --exclude='h2go' \
       --exclude='charness2go' \
       -cf - . | tar -C "$dst" -xf -
   fi

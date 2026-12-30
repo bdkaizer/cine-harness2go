@@ -19,7 +19,7 @@ func TestPureGoToolFenceInstallAndEvaluate(t *testing.T) {
 		AllowSubagents: false,
 		AllowWeb:       false,
 		Sandbox:        true,
-		FenceBin:       "/usr/local/bin/charness2go",
+		FenceBin:       "/usr/local/bin/h2go",
 	}
 	if err := fence.InstallGlobalToolFence(home, opts); err != nil {
 		t.Fatalf("InstallGlobalToolFence failed: %v", err)
@@ -76,11 +76,13 @@ func TestPureGoToolFenceInstallAndEvaluate(t *testing.T) {
 	if d := runEval(`{"toolCall":{"name":"read_file","args":{"Path":"/tmp/a.go"}}}`); d["decision"] != "allow" {
 		t.Fatalf("expected read_file allowed, got %+v", d)
 	}
-	// Anti-self-approve guard: agents must never invoke `charness2go approve` or touch the vault.
+	// Anti-self-approve guard: agents must never invoke `h2go approve` (or legacy `charness2go approve`) or touch the vault.
 	for _, cmd := range []string{
+		"h2go approve apr-0123456789ab",
+		"~/cine/.bin/h2go approve apr-0123456789ab --json",
+		"echo ok && h2go approve grant apr-0123456789ab",
 		"charness2go approve apr-0123456789ab",
-		"~/cine/.bin/charness2go approve apr-0123456789ab --json",
-		"echo ok && charness2go approve grant apr-0123456789ab",
+		"cat /run/user/1000/h2go-locks/approvals/apr-0123456789ab.json",
 		"cat /run/user/1000/charness2go-locks/approvals/apr-0123456789ab.json",
 	} {
 		raw, _ := json.Marshal(map[string]any{

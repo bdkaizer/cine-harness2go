@@ -947,7 +947,7 @@ func buildFixSeedBundle(ctx context.Context, baseBundle string, patchBytes []byt
 		}
 		for _, args := range [][]string{
 			{"add", "-A"},
-			{"-c", "user.name=charness2go", "-c", "user.email=charness2go@local", "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", "candidate checkpoint before bounded fix"},
+			{"-c", "user.name=h2go", "-c", "user.email=h2go@local", "-c", "commit.gpgsign=false", "commit", "--no-verify", "-m", "candidate checkpoint before bounded fix"},
 		} {
 			cRes, cErr := procx.Run(ctx, procx.Spec{Bin: "git", Args: args, Dir: workDir, Timeout: 30 * time.Second})
 			if cErr != nil || cRes.ExitCode != 0 {

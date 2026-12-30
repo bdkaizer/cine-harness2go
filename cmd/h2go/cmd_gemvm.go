@@ -23,7 +23,7 @@ import (
 
 func runGemVMCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: charness2go gemvm <pack|ingest|land|status|integrate> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: h2go gemvm <pack|ingest|land|status|integrate> [flags]")
 		return 0
 	}
 	sub := args[0]
@@ -41,13 +41,13 @@ func runGemVMCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	case "integrate":
 		return runGemVMIntegrateCmd(ctx, rest, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go gemvm: unknown subcommand %q (expected pack, ingest, land, status, integrate)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go gemvm: unknown subcommand %q (expected pack, ingest, land, status, integrate)\n", sub)
 		return 2
 	}
 }
 
 func runGemVMPackCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go gemvm pack", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go gemvm pack", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	dbFlag := fs.String("db", "", "SQLite database path override")
@@ -169,7 +169,7 @@ func runGemVMPackCmd(ctx context.Context, args []string, stdout, stderr io.Write
 }
 
 func runGemVMIngestCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go gemvm ingest", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go gemvm ingest", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	dbFlag := fs.String("db", "", "SQLite database path override")
@@ -302,7 +302,7 @@ func runGemVMIngestCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 }
 
 func runGemVMStatusCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go gemvm status", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go gemvm status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	dbFlag := fs.String("db", "", "SQLite database path override")
@@ -353,7 +353,7 @@ func runGemVMStatusCmd(ctx context.Context, args []string, stdout, stderr io.Wri
 }
 
 func runGemVMIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go gemvm integrate", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go gemvm integrate", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	dbFlag := fs.String("db", "", "SQLite database path override")
@@ -431,7 +431,7 @@ func runGemVMIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.
 }
 
 func runGemVMLandCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go gemvm land", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go gemvm land", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	dbFlag := fs.String("db", "", "SQLite database path override")

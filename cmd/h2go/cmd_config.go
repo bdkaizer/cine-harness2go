@@ -33,7 +33,7 @@ func loadCLIProjectConfig(configPath string) (config.ProjectConfig, string, stri
 		return cfg, baseDir, loadedPath, err
 	}
 	// Fallback: when neither ./charness.json nor ~/cine/.config/charness.json exists,
-	// auto-discover charness.json beside the resolved charness2go binary.
+	// auto-discover charness.json beside the resolved h2go binary.
 	if exe, eErr := os.Executable(); eErr == nil && exe != "" {
 		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
 			exe = resolved
@@ -112,7 +112,7 @@ func applyCellConfig(
 
 func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: charness2go config <init|install|validate|show|schema|mcp-snippet> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: h2go config <init|install|validate|show|schema|mcp-snippet> [flags]")
 		return 0
 	}
 	sub := args[0]
@@ -122,7 +122,7 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 	case "mcp-snippet":
 		return runConfigMCPSnippet(rest, stdout, stderr)
 	case "init":
-		fs := flag.NewFlagSet("charness2go config init", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go config init", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		outPath := fs.String("out", config.DefaultConfigFileName, "Output path for generated JSON config")
 		force := fs.Bool("force", false, "Overwrite existing config file if present")
@@ -149,12 +149,12 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	case "install":
-		fs := flag.NewFlagSet("charness2go config install", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go config install", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		srcPath := fs.String("src", "", "Source charness.json (defaults to ./charness.json or binary-dir charness.json)")
 		destPath := fs.String("dest", config.DefaultCentralConfigPath(), "Destination central config path (default ~/cine/.config/charness.json)")
 		copyMode := fs.Bool("copy", false, "Copy file with runtime.project_root pinned instead of creating a symlink")
-		withBin := fs.Bool("with-bin", false, "Also install symlink <bin-dir>/charness2go -> current charness2go binary")
+		withBin := fs.Bool("with-bin", false, "Also install symlink <bin-dir>/h2go -> current h2go binary")
 		binDir := fs.String("bin-dir", "", "Target directory for --with-bin (default ~/cine/.bin)")
 		if err := fs.Parse(rest); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
@@ -206,7 +206,7 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 				_, _ = fmt.Fprintf(stderr, "error: create %s: %v\n", targetBinDir, mkErr)
 				return 1
 			}
-			binLink := filepath.Join(targetBinDir, "charness2go")
+			binLink := filepath.Join(targetBinDir, "h2go")
 			if binLink != exe {
 				tmpLink := fmt.Sprintf("%s.tmp.%d", binLink, os.Getpid())
 				_ = os.Remove(tmpLink)
@@ -225,7 +225,7 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	case "validate":
-		fs := flag.NewFlagSet("charness2go config validate", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go config validate", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json (auto-discovers ./charness.json or ~/cine/.config/charness.json)")
 		if err := fs.Parse(rest); err != nil {
@@ -259,7 +259,7 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	case "show":
-		fs := flag.NewFlagSet("charness2go config show", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go config show", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Optional path to charness.json")
 		if err := fs.Parse(rest); err != nil {
@@ -297,7 +297,7 @@ func runConfigCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go config: unknown action %q (expected init|install|validate|show|schema)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go config: unknown action %q (expected init|install|validate|show|schema)\n", sub)
 		return 2
 	}
 }

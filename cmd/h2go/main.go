@@ -1,4 +1,4 @@
-// Command charness2go is the pure-Go Harness² CLI for Go software engineering:
+// Command h2go is the pure-Go Harness² CLI for Go software engineering:
 //   - `pack`:   create verified standalone git bundles (and optional task manifest entries)
 //   - `run`:    run recursive harness refinement (`Propose–Probe–Compose`) over bundled Go tasks
 //   - `judge`:  score selected patches post-hoc via `go test -json [-race]` / `go vet` / `golangci-lint`
@@ -67,7 +67,7 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	switch args[0] {
 	case "_fence":
 		if len(args) < 2 {
-			_, _ = fmt.Fprintln(stderr, "charness2go _fence: policy path required")
+			_, _ = fmt.Fprintln(stderr, "h2go _fence: policy path required")
 			return 2
 		}
 		return fence.RunFenceCLI(args[1], stdin, stdout)
@@ -75,7 +75,7 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runMCPCineCmd(ctx, args[1:], stdin, stdout, stderr)
 	case "_mcp-spannercg":
 		if len(args) < 3 {
-			_, _ = fmt.Fprintln(stderr, "charness2go _mcp-spannercg: <maxFiles> <spannercgBin> [sqliteProjectPath] required")
+			_, _ = fmt.Fprintln(stderr, "h2go _mcp-spannercg: <maxFiles> <spannercgBin> [sqliteProjectPath] required")
 			return 2
 		}
 		maxFiles, pErr := strconv.Atoi(args[1])
@@ -126,14 +126,14 @@ func dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	case "web":
 		return runWebCmd(ctx, args[1:], stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go: unknown subcommand %q\n\n", args[0])
+		_, _ = fmt.Fprintf(stderr, "h2go: unknown subcommand %q\n\n", args[0])
 		printUsage(stderr)
 		return 2
 	}
 }
 
 func printUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: charness2go <command> [flags]")
+	_, _ = fmt.Fprintln(w, "Usage: h2go <command> [flags]")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Commands:")
 	_, _ = fmt.Fprintln(w, "  pack      Create a verified standalone git bundle (and optional manifest task)")
@@ -260,7 +260,7 @@ func openGoDevCell(cf *cellFlags, rt config.Runtime, requireLiveAuth bool) (*ope
 }
 
 func runPackCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go pack", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go pack", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
 	repoDir := fs.String("repo", ".", "Path to local git repository")
@@ -364,7 +364,7 @@ func runSweepCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 1
 	}
 
-	fs := flag.NewFlagSet("charness2go run", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cf := bindCellFlags(fs, rt)
 
@@ -605,7 +605,7 @@ func runJudgeCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 1
 	}
 
-	fs := flag.NewFlagSet("charness2go judge", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go judge", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cf := bindCellFlags(fs, rt)
 	k := fs.Int("k", 1, "Scale k of the sweep to judge")
@@ -842,7 +842,7 @@ func runReportCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 		return 1
 	}
 
-	fs := flag.NewFlagSet("charness2go report", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go report", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cf := bindCellFlags(fs, rt)
 	kList := fs.String("k", "1", "Comma list of scales to report, e.g. 1,2,3")
@@ -925,7 +925,7 @@ func runReportCmd(_ context.Context, args []string, stdout, stderr io.Writer) in
 			return 1
 		}
 		if len(got) == 0 {
-			_, _ = fmt.Fprintf(stdout, "  ! no judged rows at %s — run `charness2go judge` for k=%d first\n", judgedPath, k)
+			_, _ = fmt.Fprintf(stdout, "  ! no judged rows at %s — run `h2go judge` for k=%d first\n", judgedPath, k)
 			continue
 		}
 		for _, r := range got {
@@ -978,7 +978,7 @@ func runWorkCmd(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 1
 	}
 
-	fs := flag.NewFlagSet("charness2go work", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go work", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
 	configPath := fs.String("config", "", "Path to charness.json project/run config")
@@ -1459,7 +1459,7 @@ func runCheckCmd(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 1
 	}
 
-	fs := flag.NewFlagSet("charness2go check", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cf := bindCellFlags(fs, rt)
 	offline := fs.Bool("offline", false, "Skip live agy CLI version/models/usage probes")

@@ -35,7 +35,7 @@ type SpannerCGOptions struct {
 	ProjectPath string // local SQLite graph workspace (default ~/.local/share/cine-graph-all when Backend == "sqlite")
 	Bin         string // optional path to spannercg CLI; auto-detected when empty
 	MaxFiles    int    // caps spannercg_explore maxFiles (default 2) so responses stay under agy's 10KB cap
-	ProxyBin    string // optional path to charness2go binary for `_mcp-spannercg` proxy (defaults to os.Executable())
+	ProxyBin    string // optional path to h2go binary for `_mcp-spannercg` proxy (defaults to os.Executable())
 }
 
 type agyMCPConfig struct {
@@ -103,7 +103,7 @@ type GoplsOptions struct {
 	Bin     string // optional path to gopls binary; auto-detected from PATH or ~/go/bin/gopls
 }
 
-// CineMCPOptions configures optional worker-scoped `charness2go _mcp-cine`
+// CineMCPOptions configures optional worker-scoped `h2go _mcp-cine`
 // injection for mainline development rollouts (never enabled on replay
 // benchmarks). Role is always pinned to `worker` (read-only ledgers), and
 // OverrideRepo binds that repo name to the worker's isolated workspace checkout.
@@ -111,7 +111,7 @@ type CineMCPOptions struct {
 	Enabled      bool
 	ReposRoot    string
 	OverrideRepo string
-	ProxyBin     string // optional path to charness2go binary (defaults to os.Executable())
+	ProxyBin     string // optional path to h2go binary (defaults to os.Executable())
 }
 
 // ResolveGoplsBin locates the local `gopls` binary (PATH, ~/go/bin/gopls,
@@ -224,7 +224,7 @@ func buildCineMCPServer(wsDir string, cfg CineMCPOptions, goCache, goModCache, g
 	if bin == "" {
 		exe, err := os.Executable()
 		if err != nil || exe == "" {
-			return agyMCPServer{}, fmt.Errorf("agy: resolve charness2go executable for cine-mcp: %w", err)
+			return agyMCPServer{}, fmt.Errorf("agy: resolve h2go executable for cine-mcp: %w", err)
 		}
 		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
 			exe = resolved
@@ -628,16 +628,16 @@ func RunSpannerCGMCPProxy(maxFiles int, spannercgBin, sqliteProjectPath string, 
 	}
 	childIn, err := cmd.StdinPipe()
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: stdin pipe: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go _mcp-spannercg: stdin pipe: %v\n", err)
 		return 1
 	}
 	childOut, err := cmd.StdoutPipe()
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: stdout pipe: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go _mcp-spannercg: stdout pipe: %v\n", err)
 		return 1
 	}
 	if err := cmd.Start(); err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: start %s: %v\n", spannercgBin, err)
+		_, _ = fmt.Fprintf(stderr, "h2go _mcp-spannercg: start %s: %v\n", spannercgBin, err)
 		return 1
 	}
 
@@ -658,7 +658,7 @@ func RunSpannerCGMCPProxy(maxFiles int, spannercgBin, sqliteProjectPath string, 
 		}
 		if sErr := outSc.Err(); sErr != nil {
 			outScanErr = sErr
-			_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: read child stdout: %v\n", sErr)
+			_, _ = fmt.Fprintf(stderr, "h2go _mcp-spannercg: read child stdout: %v\n", sErr)
 		}
 	}()
 
@@ -672,7 +672,7 @@ func RunSpannerCGMCPProxy(maxFiles int, spannercgBin, sqliteProjectPath string, 
 	}
 	inScanErr := sc.Err()
 	if inScanErr != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-spannercg: read stdin: %v\n", inScanErr)
+		_, _ = fmt.Fprintf(stderr, "h2go _mcp-spannercg: read stdin: %v\n", inScanErr)
 	}
 	_ = childIn.Close()
 	wg.Wait()

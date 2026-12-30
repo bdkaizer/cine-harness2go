@@ -1,4 +1,4 @@
-# cine-harness2go (`charness2go`)
+# cine-harness2go (`h2go`)
 
 Pure-Go implementation of **Harness²** recursive agent harnessing for Go software engineering, built around the Antigravity CLI (`agy`), formally verified core invariants (Quint, Lean 4, Dafny), SQLite run storage, a local web UI, and an offline Google Drive bundle pipeline (`gemvm`).
 
@@ -6,11 +6,11 @@ Pure-Go implementation of **Harness²** recursive agent harnessing for Go softwa
 
 `cine-harness2go` is a proud Go port and domain-specialized extension of Google's original **[Harness²: Recursive Agent Harnessing for an Open World](https://harness2.github.io)** ([arXiv:2610.14224](https://arxiv.org/pdf/2610.14224), licensed under [Apache 2.0](LICENSE)).
 
-The core two-level recursion architecture—**Propose–Probe–Compose** task-level refinement paired with **harnessing-level experience reflection** over an editable eight-component harness—originates directly from the Harness² paper and reference release. This repository re-implements that engine in idiomatic Go (`cmd/charness2go` + `internal/core/*`), adds formal verification over the core state machine and validators, and extends it with Go-native judging, lesson promotion, SQLite persistence, and multi-repo delivery workflows.
+The core two-level recursion architecture—**Propose–Probe–Compose** task-level refinement paired with **harnessing-level experience reflection** over an editable eight-component harness—originates directly from the Harness² paper and reference release. This repository re-implements that engine in idiomatic Go (`cmd/h2go` + `internal/core/*`), adds formal verification over the core state machine and validators, and extends it with Go-native judging, lesson promotion, SQLite persistence, and multi-repo delivery workflows.
 
 ## Architecture & Harness Components
 
-`charness2go` operates over an editable harness tree (`./harnesses/cine-base` or `./harnesses/godev-base`) exposing eight components:
+`h2go` operates over an editable harness tree (`./harnesses/cine-base` or `./harnesses/godev-base`) exposing eight components:
 
 - **Context & policy:** `system.md`, `guardrails.md`, `memory.md`, `skills/`
 - **Tool interface:** `tool_guidance.md`, `scripts/` (`.go` / `.sh`)
@@ -27,12 +27,12 @@ Core runtime guarantees are formally specified and cross-checked in [`spec/TRACE
 Requires **Linux** and **Go 1.27+**. See [`docs/SETUP.md`](docs/SETUP.md) for `agy` CLI setup, `charness.json` configuration, and optional formal-verification toolchains.
 
 ```bash
-# Build and install charness2go + central charness.json config
+# Build and install h2go + central charness.json config
 bash tools/install.sh
 
 # Validate configuration and verify agy, git, go, and bundle readiness
-charness2go config validate
-charness2go check --suite cine-replay
+h2go config validate
+h2go check --suite cine-replay
 ```
 
 Run the full local CI gate (formatting, module verification, build, vet, race tests with coverage, Dafny oracle tests, Quint lint, Lean 4 proofs, and optional `dafny`/`quint`/`golangci-lint` checks):

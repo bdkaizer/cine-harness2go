@@ -4,7 +4,7 @@
 - **Pinned version:** `1.5.22` (`agy --version`)
 - **Verified date:** `2026-12-19` / `2026-12-20` (live headless probes on Linux `x86_64`)
 
-This document locks the empirical CLI flags, exit codes, JSON schemas, discovery paths, hook payloads, subagent frontmatter, sandbox semantics, and accounting rules verified in Task 0.0 before Phase 1 implementation. `charness2go check` enforces `agy --version` compatibility against this specification.
+This document locks the empirical CLI flags, exit codes, JSON schemas, discovery paths, hook payloads, subagent frontmatter, sandbox semantics, and accounting rules verified in Task 0.0 before Phase 1 implementation. `h2go check` enforces `agy --version` compatibility against this specification.
 
 ---
 
@@ -132,7 +132,7 @@ $HOME/.gemini/antigravity-cli/brain/<conversation_id>/.system_generated/logs/tra
 ### 3.3 Subagent token & model-guard accounting
 - Top-level `result.usage` **excludes tokens consumed by spawned subagents**.
 - Each spawned subagent writes its own `brain/<sub_conversation_id>/.system_generated/logs/transcript_full.jsonl` inside the session's isolated `HOME`.
-- Therefore, `charness2go` MUST glob `$HOME/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl` after every session to:
+- Therefore, `h2go` MUST glob `$HOME/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl` after every session to:
   1. Sum `input_tokens`, `output_tokens`, and `cache_read_tokens` across root + all child conversations (`thinking_tokens` comes from `result.usage` plus any per-step fields).
   2. Verify every `PLANNER_RESPONSE.model` across root and child transcripts matches the requested model (unless a custom subagent explicitly sets an allowed tier).
 
@@ -176,7 +176,7 @@ System prompt body for the subagent...
 ## 5. Tool Fence & `--sandbox` Semantics
 
 ### 5.1 Global `PreToolUse` tool fence
-- Installed by `charness2go` at `$HOME/.gemini/config/hooks.json` under reserved hook name `"harness2-tool-fence"`.
+- Installed by `h2go` at `$HOME/.gemini/config/hooks.json` under reserved hook name `"harness2-tool-fence"`.
 - Verified `PreToolUse` stdin payload (camelCase protojson):
   ```json
   {
@@ -197,7 +197,7 @@ System prompt body for the subagent...
   ```
 - Returning `{"decision":"deny","reason":"..."}` on stdout with exit code `0` hard-blocks the tool call even under `--dangerously-skip-permissions`.
 - When `--agy-sandbox` is active, the `PreToolUse` fence also matches `run_command` and either denies `BypassSandbox: true` or rewrites it via `{"decision":"allow","overwrite":{"BypassSandbox":false}}`.
-- **Post-hoc audit:** Because user/global `PreToolUse` hooks fail open on hook script crash/malformed JSON, `charness2go` audits all `brain/*/transcript_full.jsonl` files after each rollout: any `PLANNER_RESPONSE.tool_calls` entry matching a denied tool whose subsequent `GENERIC` step has `status == "DONE"` (rather than `status == "ERROR"` with `"tool call denied by pre-tool hook"`) invalidates the rollout.
+- **Post-hoc audit:** Because user/global `PreToolUse` hooks fail open on hook script crash/malformed JSON, `h2go` audits all `brain/*/transcript_full.jsonl` files after each rollout: any `PLANNER_RESPONSE.tool_calls` entry matching a denied tool whose subsequent `GENERIC` step has `status == "DONE"` (rather than `status == "ERROR"` with `"tool call denied by pre-tool hook"`) invalidates the rollout.
 
 ### 5.2 Empirical `--sandbox` restrictions
 - Uses Linux mount namespaces (no Docker daemon required; ~0s startup overhead).

@@ -528,7 +528,7 @@ func TestGlobalToolFenceMalformedListAndSpacesInHomeAndStrictSemverPreflight(t *
 	spacedHome := filepath.Join(t.TempDir(), "home with spaces")
 	if err := agy.InstallGlobalToolFence(spacedHome, agy.FenceOptions{
 		Sandbox:  true,
-		FenceBin: "/path with spaces/charness2go",
+		FenceBin: "/path with spaces/h2go",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +543,7 @@ func TestGlobalToolFenceMalformedListAndSpacesInHomeAndStrictSemverPreflight(t *
 	fenceGrp := hooksDoc["harness2-tool-fence"].(map[string]any)
 	ptu := fenceGrp["PreToolUse"].([]any)[0].(map[string]any)
 	cmdStr := ptu["hooks"].([]any)[0].(map[string]any)["command"].(string)
-	if !strings.Contains(cmdStr, "'/path with spaces/charness2go' _fence '") || !strings.Contains(cmdStr, "home with spaces") {
+	if !strings.Contains(cmdStr, "'/path with spaces/h2go' _fence '") || !strings.Contains(cmdStr, "home with spaces") {
 		t.Fatalf("expected properly shell-quoted _fence command on spaced paths, got %q", cmdStr)
 	}
 

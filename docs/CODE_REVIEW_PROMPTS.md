@@ -1,6 +1,6 @@
 # Reusable Code Review Prompts (`cine-harness2go`)
 
-A catalog of the 14 tailored review and adversarial engineering styles for `cine-harness2go` (`charness2go`). This review catalog is strictly orthogonal to `charness2go`'s own Harness² refinement/judging engine and serves as an independent adversarial check on `cine-harness2go` itself.
+A catalog of the 14 tailored review and adversarial engineering styles for `cine-harness2go` (`h2go`). This review catalog is strictly orthogonal to `h2go`'s own Harness² refinement/judging engine and serves as an independent adversarial check on `cine-harness2go` itself.
 
 ## Reviewer Ground Rules
 
@@ -38,7 +38,7 @@ Every prompt below ends with "Apply the Reviewer Ground Rules." These rules appl
 | 6 | [Formal Spec & Oracle Parity Audit](#6-formal-spec--oracle-parity-audit) | After changing `spec/*` or core invariants | Quint/Lean/Dafny parity, `TRACEABILITY.md`, `-tags oracle` |
 | 7 | [Harness Surface, Promotion & Budget Cap Invariants](#7-harness-surface-promotion--budget-cap-invariants) | After changing `tree`, `promote`, `library`, or `harnesses/*` | 22,000-byte UTF-8 cap, `NormalizeRel`, admission rules |
 | 8 | [GemVM Handoff, Verification & Bundle Integrity](#8-gemvm-handoff-verification--bundle-integrity) | After changing `godev` (`gemvm`, `adapter`, `work`, `integrate`) | Patch verify/scoring, skip semantics, bundle/sidecar safety |
-| 9 | [Operational Readiness & CLI/Config UX Review](#9-operational-readiness--cliconfig-ux-review) | After changing `cmd/charness2go` or `internal/config` | 15 CLI commands, `charness.json` validation, exit codes |
+| 9 | [Operational Readiness & CLI/Config UX Review](#9-operational-readiness--cliconfig-ux-review) | After changing `cmd/h2go` or `internal/config` | 15 CLI commands, `charness.json` validation, exit codes |
 | 10 | [Performance, Allocation & Scalability Review](#10-performance-allocation--scalability-review) | On large sweeps, SQLite queries, or MCP proxy | Bounded logs/buffers, query indexes, response trimming |
 | 11 | [Maintainability, Modularity & Stdlib-First Boundary](#11-maintainability-modularity--stdlib-first-boundary) | Periodically or before adding packages | `.golangci.yml` `depguard`, clean package boundaries |
 | 12 | [Focused Branch Diff Review](#12-focused-branch-diff-review) | Before exporting a branch | Branch diff regressions, race/edge cases, determinism |
@@ -53,7 +53,7 @@ Every prompt below ends with "Apply the Reviewer Ground Rules." These rules appl
 Perform a thorough general code review of `cine-harness2go`.
 
 Audit:
-- Logic correctness, boundary conditions, and error wrapping across `cmd/charness2go` and `internal/*`
+- Logic correctness, boundary conditions, and error wrapping across `cmd/h2go` and `internal/*`
 - Concurrency safety, context propagation, and hermetic test determinism under `-race`
 - Adherence to all Hard Architectural Invariants in `AGENTS.md`
 
@@ -68,7 +68,7 @@ Apply the Reviewer Ground Rules (top of `docs/CODE_REVIEW_PROMPTS.md`).
 Take a deep pass through `cine-harness2go` focusing on completeness and testability.
 
 Audit:
-- Lower-coverage operational packages (`cmd/charness2go`, `internal/fence`, `internal/core/eval`, `internal/web`, `internal/core/store`, `internal/core/selection`)
+- Lower-coverage operational packages (`cmd/h2go`, `internal/fence`, `internal/core/eval`, `internal/web`, `internal/core/store`, `internal/core/selection`)
 - Partially wired config fields, CLI flags, error branches, or silent fallbacks
 - Missing hermetic unit/regression tests using `internal/bench/testfixture`
 
@@ -83,7 +83,7 @@ Apply the Reviewer Ground Rules (top of `docs/CODE_REVIEW_PROMPTS.md`).
 Perform a Security & Adversarial Threat-Model review of `cine-harness2go`.
 
 Audit:
-- Pure-Go `PreToolUse` tool fence (`internal/fence`, `charness2go _fence`) for bypasses, path normalization gaps, or shell-quoting evasions
+- Pure-Go `PreToolUse` tool fence (`internal/fence`, `h2go _fence`) for bypasses, path normalization gaps, or shell-quoting evasions
 - Environment secret scrubbing before spawning `agy` or judge subprocesses (`internal/substrate/agy`)
 - Local web UI (`internal/web`) CSRF, origin checks, input bounds, and job-log injection; `_mcp-spannercg` proxy bounds
 
@@ -170,7 +170,7 @@ Apply the Reviewer Ground Rules (top of `docs/CODE_REVIEW_PROMPTS.md`).
 ## 9. Operational Readiness & CLI/Config UX Review
 
 ```text
-Review all 15 user commands in `cmd/charness2go` and `internal/config`.
+Review all 15 user commands in `cmd/h2go` and `internal/config`.
 
 Audit:
 - `charness.json` loading, validation, schema parity, and central config install (`~/cine/.config/charness.json`)
@@ -202,7 +202,7 @@ Review modularity, package boundaries, and dependency hygiene in `cine-harness2g
 
 Audit:
 - Strict `.golangci.yml` `depguard` compliance (`$gostd`, `golang.org/x/sync`, `modernc.org/sqlite`, self only)
-- Clean separation across `cmd/charness2go`, `internal/core/*`, `internal/bench/*`, `internal/substrate/*`, and `internal/web`
+- Clean separation across `cmd/h2go`, `internal/core/*`, `internal/bench/*`, `internal/substrate/*`, and `internal/web`
 
 Apply the Reviewer Ground Rules (top of `docs/CODE_REVIEW_PROMPTS.md`).
 ```

@@ -43,7 +43,7 @@ func openCLIStore(cfgPath, flagDB, explicitRunsDir string) (*store.Store, config
 
 func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: charness2go db <migrate|status|backup|restore|lessons> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: h2go db <migrate|status|backup|restore|lessons> [flags]")
 		return 0
 	}
 	sub := args[0]
@@ -51,7 +51,7 @@ func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 
 	switch sub {
 	case "migrate":
-		fs := flag.NewFlagSet("charness2go db migrate", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go db migrate", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "SQLite database path override")
@@ -131,7 +131,7 @@ func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return 0
 
 	case "status":
-		fs := flag.NewFlagSet("charness2go db status", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go db status", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "SQLite database path override")
@@ -168,7 +168,7 @@ func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return 0
 
 	case "backup":
-		fs := flag.NewFlagSet("charness2go db backup", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go db backup", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "SQLite database path override")
@@ -211,7 +211,7 @@ func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return 0
 
 	case "restore":
-		fs := flag.NewFlagSet("charness2go db restore", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go db restore", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "Target SQLite database path override")
@@ -243,7 +243,7 @@ func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return 0
 
 	case "lessons":
-		fs := flag.NewFlagSet("charness2go db lessons", flag.ContinueOnError)
+		fs := flag.NewFlagSet("h2go db lessons", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "SQLite database path override")
@@ -290,7 +290,7 @@ func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return 0
 
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go db: unknown subcommand %q (expected migrate, status, backup, restore, lessons)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go db: unknown subcommand %q (expected migrate, status, backup, restore, lessons)\n", sub)
 		return 2
 	}
 }

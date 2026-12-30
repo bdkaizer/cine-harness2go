@@ -1,6 +1,6 @@
 # Setup Guide
 
-This guide covers building, installing, configuring, and verifying `cine-harness2go` (`charness2go`) on Linux.
+This guide covers building, installing, configuring, and verifying `cine-harness2go` (`h2go`) on Linux.
 
 ## Prerequisites
 
@@ -19,13 +19,13 @@ This guide covers building, installing, configuring, and verifying `cine-harness
 
 ## Build & Install
 
-To build `./charness2go` locally without installing globally:
+To build `./h2go` locally without installing globally:
 
 ```bash
-GOWORK=off go build -o ./charness2go ./cmd/charness2go
+GOWORK=off go build -o ./h2go ./cmd/h2go
 ```
 
-To build and install both the binary (`~/cine/.bin/charness2go`) and central config (`~/cine/.config/charness.json`) so `charness2go` can be invoked from any repository:
+To build and install both the binary (`~/cine/.bin/h2go`) and central config (`~/cine/.config/charness.json`) so `h2go` can be invoked from any repository:
 
 ```bash
 bash tools/install.sh
@@ -37,8 +37,8 @@ bash tools/install.sh
 All runtime paths, models, suites, verification gates, promotion thresholds, `gemvm` directories, and web UI settings live in `charness.json` (repo root or `~/cine/.config/charness.json`):
 
 ```bash
-charness2go config validate
-charness2go config show
+h2go config validate
+h2go config show
 ```
 
 Key sections in `charness.json`:
@@ -48,7 +48,7 @@ Key sections in `charness.json`:
 - **`work` & `gemvm`**: Daily-driver worker defaults, `gem-pack` paths, and Google Drive `in_dir`/`out_dir` handoff directories.
 - **`eval` & `promote`**: Coverage/regression thresholds and automated lesson-promotion guardrails (`always_on_budget_bytes: 22000`).
 
-> **Environment scrubbing:** Subprocess rollouts and judges strip sensitive host/provider tokens before spawning `agy`, and `charness2go _fence` enforces the pure-Go `PreToolUse` tool fence with zero external interpreter dependencies.
+> **Environment scrubbing:** Subprocess rollouts and judges strip sensitive host/provider tokens before spawning `agy`, and `h2go _fence` enforces the pure-Go `PreToolUse` tool fence with zero external interpreter dependencies.
 
 ## Verification & Local CI
 
@@ -68,5 +68,5 @@ Individual optional stages can be toggled via environment variables:
 To check readiness for a specific suite before spending model calls:
 
 ```bash
-charness2go check --suite cine-replay
+h2go check --suite cine-replay
 ```

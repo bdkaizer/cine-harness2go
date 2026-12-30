@@ -1,4 +1,4 @@
-// Package mcpcine implements the `charness2go _mcp-cine` Model Context
+// Package mcpcine implements the `h2go _mcp-cine` Model Context
 // Protocol stdio server and cine-family Go MCP worker wrapper.
 //
 // Protocol & Standards (`2025-11-25` / `2026` Tasks-enabled, backward-compatible
@@ -866,7 +866,7 @@ func (s *Server) stageHumanApproval(toolName, repo, summary, argsDigest string, 
 	}
 	md := fmt.Sprintf("**Out-of-Band Human Approval Required (`%s`)** — %s\n"+
 		"STOP and ask the human operator to run:\n"+
-		"```bash\ncharness2go approve %s\n```\n"+
+		"```bash\nh2go approve %s\n```\n"+
 		"Then retry `%s` with identical arguments and `\"approval_id\": %q`.",
 		rec.ApprovalID, summary, rec.ApprovalID, toolName, rec.ApprovalID)
 	return toolOutput{Summary: md, Data: data}, nil

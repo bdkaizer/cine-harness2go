@@ -22,9 +22,9 @@ Both **LG Gram (`agv`)** and **Gemini VM (`gemvm`)** use the exact same Git bund
       --ci-passed \
       --clean
     ```
-    Then land pending packages via `~/cine/.bin/gem-apply --merge --pack` (or `charness2go gemvm land` when full local re-verification and SQLite run logging are desired).
+    Then land pending packages via `~/cine/.bin/gem-apply --merge --pack` (or `h2go gemvm land` when full local re-verification and SQLite run logging are desired).
   - **On Gemini VM (`gemvm`):** Clone from `/tmp/cine-bundles/<repo>.bundle` into `/tmp/work/<id>`, verify with `REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh` (`spannercg-omni-boot-gemvm.sh` installs `/tmp/cine-bin/golangci-lint` v2.15.0, and `scripts/ci.sh` auto-bootstraps it into `/tmp/cine-bin/` via release tarball with `go install` fallback if missing), commit cleanly on `<prefix>/<slug>`, and upload `<repo>__<YYYYMMDD-HHMMSSZ>__<sha7>__<slug>.patch` + `.meta.json` (with `mime_type: "application/octet-stream"`) to `gdrive/gem/git/out/`.
-- **Post-Merge Workspace Pack & Graph Sync:** `gem-apply --merge --pack` (and `charness2go pack-workspace` after any manual GitHub merge) fast-forwards clean `main` checkouts across `~/cine/*`, refreshes `~/gdrive/gem/git/in/cine-workspace.tar.gz` + `cine-scip.tar.xz` (`<= 10 MB` each), and rebuilds the unified SQLite SpannerCG graph via `~/cine/.bin/cine-graph-sync`.
+- **Post-Merge Workspace Pack & Graph Sync:** `gem-apply --merge --pack` (and `h2go pack-workspace` after any manual GitHub merge) fast-forwards clean `main` checkouts across `~/cine/*`, refreshes `~/gdrive/gem/git/in/cine-workspace.tar.gz` + `cine-scip.tar.xz` (`<= 10 MB` each), and rebuilds the unified SQLite SpannerCG graph via `~/cine/.bin/cine-graph-sync`.
 
 ## 2. Unified Zero-Docker Local SQLite SpannerCG Code Graph
 
@@ -34,9 +34,9 @@ Both Gram and GemVM query the unified 7-repo SCIP-overlaid SQLite SpannerCG inde
 - **On Gemini VM (`gemvm`):** Query `/tmp/cine-graph-all` (`cg-explore /tmp/cine-graph-all "<query>"`).
 - Keep queries narrow (`maxFiles: 2`, 1–3 symbols, scoped by repo/package) for call flows and blast radius before broad file reads; treat returned verbatim source as already read.
 
-## 3. Shared `convergence-queue` Review CLI (Gram + GemVM, Orthogonal to `charness2go`)
+## 3. Shared `convergence-queue` Review CLI (Gram + GemVM, Orthogonal to `h2go`)
 
-`convergence-queue` (reading each repository's `docs/review-tracks.json` + `docs/CODE_REVIEW_PROMPTS.md`) is strictly orthogonal to `charness2go` and works identically on LG Gram and Gemini VM:
+`convergence-queue` (reading each repository's `docs/review-tracks.json` + `docs/CODE_REVIEW_PROMPTS.md`) is strictly orthogonal to `h2go` and works identically on LG Gram and Gemini VM:
 
 - **On LG Gram (`agv`):** Installed at `~/cine/.bin/convergence-queue` (on `PATH`).
 - **On Gemini VM (`gemvm`):** Installed at `/tmp/cine-bin/convergence-queue` (built automatically by `spannercg-omni-boot-gemvm.sh` and `scripts/ci.sh`). If not yet built in a fresh VM shell, compile it offline in `< 1s` from the bundled pure-stdlib `cine-tools` source:
@@ -47,10 +47,10 @@ Both Gram and GemVM query the unified 7-repo SCIP-overlaid SQLite SpannerCG inde
   ```
 - Remove temporary `.convergence-queue.json*` checkpoint files before exporting patches.
 
-## 4. Shared Project Ledgers & Mutual Exclusion (`charness2go` vs. `convergence-queue`)
+## 4. Shared Project Ledgers & Mutual Exclusion (`h2go` vs. `convergence-queue`)
 
-`charness2go` (`work` / `pipeline` / `gemvm`) and `convergence-queue` / `fast-flow-token-saver` are orthogonal workflows that share each repository's `PLAN.md` (or `docs/PLAN.md`) and `docs/REVIEW_BACKLOG.md`:
+`h2go` (`work` / `pipeline` / `gemvm`) and `convergence-queue` / `fast-flow-token-saver` are orthogonal workflows that share each repository's `PLAN.md` (or `docs/PLAN.md`) and `docs/REVIEW_BACKLOG.md`:
 
 - **Never run concurrently on the same repository:** Finish and land one tool's run before starting the other so branches, `PLAN.md`, and `docs/REVIEW_BACKLOG.md` updates never collide.
-- **Orchestrator owns ledgers for `charness2go`:** When populating a `charness2go` greenfield/work batch, the interactive orchestrating session reads the target repo's `PLAN.md` and `docs/REVIEW_BACKLOG.md` (`## Deferred`) to select items, keeps parallel worker prompts strictly code/test-scoped (never have parallel workers edit `PLAN.md`, `docs/REVIEW_BACKLOG.md`, or `docs/REVIEW_LEDGER.md` so `integrate` cherry-picks and benchmarks stay conflict-free), and updates `PLAN.md` / `docs/REVIEW_BACKLOG.md` (`## Deferred` → `## Resolved`, citing PR/commit) once the work lands. *(A single-task, non-batched `gemvm pack` dispatch may explicitly include the ledger update in its prompt when desired.)*
+- **Orchestrator owns ledgers for `h2go`:** When populating a `h2go` greenfield/work batch, the interactive orchestrating session reads the target repo's `PLAN.md` and `docs/REVIEW_BACKLOG.md` (`## Deferred`) to select items, keeps parallel worker prompts strictly code/test-scoped (never have parallel workers edit `PLAN.md`, `docs/REVIEW_BACKLOG.md`, or `docs/REVIEW_LEDGER.md` so `integrate` cherry-picks and benchmarks stay conflict-free), and updates `PLAN.md` / `docs/REVIEW_BACKLOG.md` (`## Deferred` → `## Resolved`, citing PR/commit) once the work lands. *(A single-task, non-batched `gemvm pack` dispatch may explicitly include the ledger update in its prompt when desired.)*
 - **Review sessions own `docs/REVIEW_LEDGER.md`:** `convergence-queue` / `fast-flow-token-saver` reads `PLAN.md` & `docs/REVIEW_BACKLOG.md` up front and updates `docs/REVIEW_LEDGER.md` & `docs/REVIEW_BACKLOG.md` atomically in its review PR.

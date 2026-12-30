@@ -37,13 +37,13 @@ func runGDriveCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	case "graph-sync":
 		return runGDriveGraphSyncCmd(ctx, rest, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "charness2go gdrive: unknown subcommand %q (expected status, sync, pack, export, apply, graph-sync)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go gdrive: unknown subcommand %q (expected status, sync, pack, export, apply, graph-sync)\n", sub)
 		return 2
 	}
 }
 
 func printGDriveUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: charness2go gdrive <status|sync|pack|export|apply|graph-sync> [flags]")
+	_, _ = fmt.Fprintln(w, "Usage: h2go gdrive <status|sync|pack|export|apply|graph-sync> [flags]")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Subcommands:")
 	_, _ = fmt.Fprintln(w, "  status      Inspect Google Drive (~/gdrive/gem/) asset drift, bundle sizes, HEAD freshness, and pending outbox")
@@ -75,7 +75,7 @@ func detectSourceRepoRoot(cfgPath, reposRoot string) string {
 }
 
 func runGDriveStatusCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go gdrive status", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go gdrive status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	gemRoot := fs.String("gem-root", v3drive.DefaultGemRoot(), "Google Drive gem root directory")
@@ -149,7 +149,7 @@ func printArchiveLine(w io.Writer, label string, st v3drive.ArchiveStatus) {
 }
 
 func runGDriveSyncCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go gdrive sync", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go gdrive sync", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to charness.json")
 	gemRoot := fs.String("gem-root", v3drive.DefaultGemRoot(), "Google Drive gem root directory")

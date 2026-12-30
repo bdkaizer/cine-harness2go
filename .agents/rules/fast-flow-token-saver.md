@@ -5,14 +5,14 @@ description: Fast-Flow Token Saver multi-track review and hardening workflow (si
 
 # Fast-Flow Token Saver Mode
 
-Applies whenever the user invokes **"fast flow token saver"** (e.g., *"run tracks #3, #4, #5, #6 in fast flow token saver"*). This is the preferred low-token multi-track review and hardening mode for `cine-harness2go` (strictly orthogonal to `charness2go`'s own Harness² refinement engine).
+Applies whenever the user invokes **"fast flow token saver"** (e.g., *"run tracks #3, #4, #5, #6 in fast flow token saver"*). This is the preferred low-token multi-track review and hardening mode for `cine-harness2go` (strictly orthogonal to `h2go`'s own Harness² refinement engine).
 
 ## 1. Single-Session, Zero AGV GUI
 
 - Do **NOT** invoke `/swarm`, spawn `workspace: "share"` copies, or run parallel track fixer workers.
 - Do **NOT** call GitHub MCP PR-creation or merge dialogs (`create_pull_request`, `merge_pull_request`).
 - Query cross-repo call paths and blast radius via the unified local SQLite SpannerCG graph (`spannercg_explore(projectPath: "/home/wdk/.local/share/cine-graph-all", ...)` on LG Gram; `/tmp/cine-graph-all` on GemVM).
-- Deliver the batch through the unified Workflow v3 bundle pipeline (`~/cine/.bin/gem-export --branch review/<slug> --title "..." --paths <explicit-files> --ci-passed --clean` → `~/cine/.bin/gem-apply --merge --pack`, or `charness2go gemvm land`). If exporting for manual GitHub review instead of `--merge`, run `~/cine/.bin/gem-apply` (push only) and run `charness2go pack-workspace` (bundles + SCIP + `cine-graph-sync`) once merged.
+- Deliver the batch through the unified Workflow v3 bundle pipeline (`~/cine/.bin/gem-export --branch review/<slug> --title "..." --paths <explicit-files> --ci-passed --clean` → `~/cine/.bin/gem-apply --merge --pack`, or `h2go gemvm land`). If exporting for manual GitHub review instead of `--merge`, run `~/cine/.bin/gem-apply` (push only) and run `h2go pack-workspace` (bundles + SCIP + `cine-graph-sync`) once merged.
 
 ## 2. One Combined Batch Branch & PR
 

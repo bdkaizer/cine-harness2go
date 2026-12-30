@@ -106,7 +106,7 @@ func TestWebAPIConfigHarnessJobsAndUI(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "charness2go") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "h2go") {
 		t.Fatalf("UI index failed: status=%d", resp.StatusCode)
 	}
 

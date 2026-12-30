@@ -22,7 +22,7 @@ const defaultReposRoot = "~/cine"
 // runMCPCineCmd implements the hidden `_mcp-cine` stdio MCP server and
 // cine-family Go MCP worker wrapper.
 func runMCPCineCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go _mcp-cine", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go _mcp-cine", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	role := fs.String("role", string(mcpcine.RoleWorker), "Tool role: worker (read-only ledgers) | orchestrator (ledger writes & async worker.dispatch)")
 	reposRoot := fs.String("repos-root", defaultReposRoot, "Parent directory of the cine-family checkouts")
@@ -45,23 +45,23 @@ func runMCPCineCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	}
 	r, err := mcpcine.ParseRole(*role)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-cine: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go _mcp-cine: %v\n", err)
 		return 2
 	}
 	reg, err := ledgerdoc.NewRegistry(config.ResolveHomeOrConfigPath("", *reposRoot), nil)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-cine: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go _mcp-cine: %v\n", err)
 		return 2
 	}
 	if ov := strings.TrimSpace(*repoOverride); ov != "" {
 		repoName, dirPath, ok := strings.Cut(ov, "=")
 		if !ok || strings.TrimSpace(repoName) == "" || strings.TrimSpace(dirPath) == "" {
-			_, _ = fmt.Fprintln(stderr, "charness2go _mcp-cine: --repo-override requires <repo>=<dir>")
+			_, _ = fmt.Fprintln(stderr, "h2go _mcp-cine: --repo-override requires <repo>=<dir>")
 			return 2
 		}
 		reg, err = reg.WithOverride(strings.TrimSpace(repoName), config.ResolveHomeOrConfigPath("", dirPath))
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "charness2go _mcp-cine: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "h2go _mcp-cine: %v\n", err)
 			return 2
 		}
 	}
@@ -91,11 +91,11 @@ func runMCPCineCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	}
 	srv, err := mcpcine.NewWithOptions(reg, r, opts)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-cine: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go _mcp-cine: %v\n", err)
 		return 2
 	}
 	if err := srv.Serve(ctx, stdin, stdout); err != nil && !errors.Is(err, context.Canceled) {
-		_, _ = fmt.Fprintf(stderr, "charness2go _mcp-cine: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "h2go _mcp-cine: %v\n", err)
 		return 1
 	}
 	return 0
@@ -113,7 +113,7 @@ func resolveOptionalPath(p string) string {
 // suitable for merging into an interactive agent's mcp_config.json. It never
 // writes configuration files itself.
 func runConfigMCPSnippet(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("charness2go config mcp-snippet", flag.ContinueOnError)
+	fs := flag.NewFlagSet("h2go config mcp-snippet", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	role := fs.String("role", string(mcpcine.RoleOrchestrator), "Role for the registered server: worker | orchestrator")
 	reposRoot := fs.String("repos-root", defaultReposRoot, "Parent directory of the cine-family checkouts")
