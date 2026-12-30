@@ -42,6 +42,9 @@ func openCLIStore(cfgPath, flagDB, explicitRunsDir string) (*store.Store, config
 }
 
 func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if handled, code := isSubcommandHelp("db", args, ctx, stdout, stderr); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, "Usage: h2go db <migrate|status|backup|restore|lessons> [flags]")
 		return 0

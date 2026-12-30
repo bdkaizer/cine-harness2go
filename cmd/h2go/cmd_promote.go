@@ -23,6 +23,9 @@ import (
 )
 
 func runPromoteCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if handled, code := isSubcommandHelp("promote", args, ctx, stdout, stderr); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		_, _ = fmt.Fprintln(stdout, "Usage: h2go promote <list|plan|show|apply|rollback|history> [flags]")
 		return 0
