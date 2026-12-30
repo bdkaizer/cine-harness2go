@@ -39,6 +39,12 @@ func (s *Server) listResources() []map[string]any {
 			"mimeType":    "application/json",
 		})
 	}
+	out = append(out, map[string]any{
+		"uri":         "cine://gdrive/status",
+		"name":        "Workflow v3 Google Drive Status",
+		"description": "SHA-256 sync state of managed v3 assets, bundle archive sizes, and pending outbox patches",
+		"mimeType":    "application/json",
+	})
 	return out
 }
 
@@ -119,6 +125,17 @@ func (s *Server) readResource(_ context.Context, raw json.RawMessage) (any, *rpc
 		}
 		argBytes, _ := json.Marshal(map[string]string{"term": term})
 		out, rErr := runVocab(context.Background(), s, argBytes, nil)
+		if rErr != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: rErr.Error()}
+		}
+		rawJSON, _ := json.Marshal(out.Data)
+		return resourceContent(p.URI, "application/json", capText(string(rawJSON), MaxToolTextBytes)), nil
+
+	case "gdrive":
+		if len(segs) != 1 || segs[0] != "status" {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "want cine://gdrive/status"}
+		}
+		out, rErr := runGDriveStatus(context.Background(), s, json.RawMessage(`{}`), nil)
 		if rErr != nil {
 			return nil, &rpcError{Code: codeInvalidParams, Message: rErr.Error()}
 		}

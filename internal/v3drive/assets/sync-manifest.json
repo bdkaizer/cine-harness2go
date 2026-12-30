@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "managed_by": "github.com/bdkaizer/cine-harness2go/internal/v3drive",
+  "assets": [
+    {
+      "id": "gemvm-boot-script",
+      "source": "assets/gemvm/spannercg-omni-boot-gemvm.sh",
+      "gdrive_rel": "git/spannercg-omni-boot-gemvm.sh",
+      "mode": "0755",
+      "description": "Gemini Sandbox VM zero-Docker SQLite SpannerCG, convergence-queue, and golangci-lint v2.15.0 bootstrapper"
+    },
+    {
+      "id": "gemvm-sync-skill",
+      "source": "assets/gemvm/github-vm-sync/SKILL.md",
+      "gdrive_rel": "git/github-vm-sync/SKILL.md",
+      "mode": "0644",
+      "description": "Canonical github-vm-sync (connect / connect <repo>+) personal skill specification for Gemini VM"
+    },
+    {
+      "id": "gram-graph-sync",
+      "source": "assets/gram/cine-graph-sync.sh",
+      "gdrive_rel": "git/scripts/cine-graph-sync.sh",
+      "mode": "0755",
+      "description": "LG Gram 7-repo SCIP-overlaid local SQLite SpannerCG graph builder"
+    },
+    {
+      "id": "workflow-v3-reference",
+      "source": "assets/docs/WORKFLOW_V3_REFERENCE.md",
+      "gdrive_rel": "docs/WORKFLOW_V3_REFERENCE.md",
+      "mode": "0644",
+      "description": "Workflow v3 Google Drive build, bundle, and automatic sync technical reference"
+    },
+    {
+      "id": "wsl2-gemvm-setup-docs",
+      "source": "assets/docs/WSL2_AND_GEMVM_SETUP.md",
+      "gdrive_rel": "docs/WSL2_AND_GEMVM_SETUP.md",
+      "mode": "0644",
+      "description": "WSL 2 LG Gram + Gemini VM setup and zero-Docker SQLite SpannerCG guide"
+    },
+    {
+      "id": "wsl2-gemvm-setup-git-readme",
+      "source": "assets/docs/WSL2_AND_GEMVM_SETUP.md",
+      "gdrive_rel": "git/README_WSL2_SETUP.md",
+      "mode": "0644",
+      "description": "POSIX-readable README_WSL2_SETUP.md in gem/git/ replacing legacy .gdoc stub"
+    }
+  ],
+  "legacy_quarantine_globs": [
+    "git/spannercg-omni-boot-gemvm-prev.sh",
+    "git/spannercg-omni-boot-gram*.sh",
+    "git/spannercg-omni-boot-prev.sh",
+    "git/spannercg-omni-boot-v*.sh",
+    "git/out/*.superseded",
+    "Plan and Build Workflow Technical Reference.pdf",
+    "Plan and Build Workflow Technical Reference v2.pdf",
+    "notes-gem-prev.md"
+  ]
+}

@@ -32,6 +32,7 @@ func runMCPCineCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	mbFlag := fs.String("mailbox", "", "Optional mailbox root directory for worker.dispatch and cine://session/*")
 	bundlesFlag := fs.String("bundles-dir", "", "Optional git bundles fallback directory (default /tmp/cine-bundles)")
 	outDirFlag := fs.String("out-dir", "", "Optional Workflow v3 export staging directory for patch.export")
+	gemRootFlag := fs.String("gem-root", "", "Optional Google Drive gem root directory for gdrive.status")
 	stateDirFlag := fs.String("state-dir", "", "Optional 0700 state/approval vault directory override")
 	autoApprove := fs.Bool("auto-approve-risky", false, "Bypass Tier 2 out-of-band human approvals (unattended overnight runs only)")
 	agyBin := fs.String("agy-bin", "", "Optional agy CLI binary path for worker.dispatch")
@@ -82,6 +83,7 @@ func runMCPCineCmd(ctx context.Context, args []string, stdin io.Reader, stdout, 
 		MailboxDir:       resolveOptionalPath(*mbFlag),
 		BundlesDir:       resolveOptionalPath(*bundlesFlag),
 		OutDir:           resolveOptionalPath(*outDirFlag),
+		GemRoot:          resolveOptionalPath(*gemRootFlag),
 		StateDir:         resolveOptionalPath(*stateDirFlag),
 		AutoApproveRisky: *autoApprove,
 		AgyBin:           strings.TrimSpace(*agyBin),

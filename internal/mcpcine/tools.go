@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/bdkaizer/cine-harness2go/internal/ledgerdoc"
+	"github.com/bdkaizer/cine-harness2go/internal/v3drive"
 )
 
 // ErrForbidden is returned when a tool is called by a role lacking permission.
@@ -139,6 +140,22 @@ func (s *Server) allTools() []tool {
 			annotations: readOnlyLocalAnnot,
 			taskSupport: TaskSupportForbidden,
 			run:         runVocab,
+		},
+		{
+			name:        "gdrive.status",
+			description: "Inspect Workflow v3 Google Drive (`~/gdrive/gem/`) health: asset SHA-256 sync state, `cine-workspace.tar.gz` & `cine-scip.tar.xz` sizes vs. 10 MB cap, repo HEAD freshness, pending `vm-*.md` briefs, and queued outbox `.patch` packages.",
+			schema:      obj(map[string]any{"gem_root": strProp}),
+			outputSchema: openObj(map[string]any{
+				"gem_root":           strProp,
+				"mount_accessible":   boolProp,
+				"all_assets_in_sync": boolProp,
+				"in_sync_count":      intProp,
+				"drifted_count":      intProp,
+				"missing_count":      intProp,
+			}, "gem_root", "mount_accessible", "all_assets_in_sync"),
+			annotations: readOnlyLocalAnnot,
+			taskSupport: TaskSupportForbidden,
+			run:         runGDriveStatus,
 		},
 		{
 			name:        "preflight.impact",
@@ -673,4 +690,45 @@ func withoutBodies(items []ledgerdoc.Item) []ledgerdoc.Item {
 		out[i] = it
 	}
 	return out
+}
+
+func runGDriveStatus(ctx context.Context, s *Server, args json.RawMessage, _ *TaskHandle) (toolOutput, error) {
+	var a struct {
+		GemRoot string `json:"gem_root"`
+	}
+	if err := decode(args, &a); err != nil {
+		return toolOutput{}, err
+	}
+	gemRoot := strings.TrimSpace(a.GemRoot)
+	if gemRoot == "" {
+		gemRoot = strings.TrimSpace(s.opts.GemRoot)
+	}
+	if gemRoot == "" && strings.TrimSpace(s.opts.OutDir) != "" {
+		// Infer <gemRoot> when OutDir is <gemRoot>/git/out.
+		cleanOut := filepath.Clean(s.opts.OutDir)
+		if filepath.Base(cleanOut) == "out" && filepath.Base(filepath.Dir(cleanOut)) == "git" {
+			gemRoot = filepath.Dir(filepath.Dir(cleanOut))
+		}
+	}
+	if gemRoot == "" {
+		gemRoot = v3drive.DefaultGemRoot()
+	}
+	reposRoot := ""
+	srcRepo := ""
+	if hDir, err := s.reg.RepoDir("cine-harness2go"); err == nil && hDir != "" {
+		srcRepo = hDir
+		reposRoot = filepath.Dir(hDir)
+	}
+	rep, err := v3drive.InspectStatus(ctx, v3drive.DriveStatusOptions{
+		GemRoot:        gemRoot,
+		ReposRoot:      reposRoot,
+		SourceRepoRoot: srcRepo,
+	})
+	if err != nil {
+		return toolOutput{}, err
+	}
+	summary := fmt.Sprintf("gdrive %s: accessible=%t, assets_in_sync=%t (%d/%d), workspace=%.2fMB, scip=%.2fMB, pending_patches=%d",
+		rep.GemRoot, rep.MountAccessible, rep.AllAssetsInSync, rep.InSyncCount, len(rep.Assets),
+		float64(rep.WorkspaceArchive.SizeBytes)/1e6, float64(rep.SCIPArchive.SizeBytes)/1e6, len(rep.PendingPatches))
+	return toolOutput{Summary: summary, Data: rep}, nil
 }

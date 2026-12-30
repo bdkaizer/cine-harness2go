@@ -27,6 +27,24 @@ if [ -n "$unformatted" ]; then
   exit 1
 fi
 
+echo "==> Auditing Workflow v3 embedded assets, shell syntax, and docs parity"
+for sh_asset in internal/v3drive/assets/gemvm/*.sh internal/v3drive/assets/gram/*.sh tools/*.sh; do
+  [ -f "$sh_asset" ] || continue
+  bash -n "$sh_asset"
+  if LC_ALL=C grep -q $'\r' "$sh_asset"; then
+    echo "ERROR: CRLF line endings detected in $sh_asset" >&2
+    exit 1
+  fi
+done
+cmp -s docs/v3/WORKFLOW_V3_REFERENCE.md internal/v3drive/assets/docs/WORKFLOW_V3_REFERENCE.md || {
+  echo "ERROR: docs/v3/WORKFLOW_V3_REFERENCE.md and internal/v3drive/assets/docs/WORKFLOW_V3_REFERENCE.md drifted" >&2
+  exit 1
+}
+cmp -s docs/v3/WSL2_AND_GEMVM_SETUP.md internal/v3drive/assets/docs/WSL2_AND_GEMVM_SETUP.md || {
+  echo "ERROR: docs/v3/WSL2_AND_GEMVM_SETUP.md and internal/v3drive/assets/docs/WSL2_AND_GEMVM_SETUP.md drifted" >&2
+  exit 1
+}
+
 echo "==> Verifying Go modules & running go build ./..."
 go mod verify
 go build ./...

@@ -2,6 +2,7 @@ package godev
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 	"github.com/bdkaizer/cine-harness2go/internal/procx"
+	"github.com/bdkaizer/cine-harness2go/internal/v3drive"
 )
 
 const (
@@ -356,9 +358,96 @@ func ResolveGemApplyBin(explicit string) string {
 	return "gem-apply"
 }
 
-// RunGemApply invokes `gem-apply` to apply, conditionally verify, push, and
-// optionally squash-merge exported worker patches.
+// RunGemApply applies, conditionally verifies, pushes, and optionally
+// squash-merges exported worker patches. When opts.Bin is non-empty, it invokes
+// that explicit binary (preserving hermetic test stub overrides); otherwise it
+// executes cine-harness2go's native [v3drive.RunBatchApply] engine directly.
 func RunGemApply(ctx context.Context, opts GemApplyOptions) (string, error) {
+	if strings.TrimSpace(opts.Bin) == "" {
+		home, _ := os.UserHomeDir()
+		defaultGem := v3drive.DefaultGemRoot()
+		inbox := strings.TrimSpace(opts.OutDir)
+		if inbox == "" {
+			inbox = strings.TrimSpace(os.Getenv("GEM_GIT_OUT_DIR"))
+		}
+		if inbox == "" {
+			inbox = strings.TrimSpace(os.Getenv("GEM_GIT_DIR"))
+		}
+		if inbox == "" {
+			inbox = filepath.Join(defaultGem, "git", "out")
+		}
+		reposRoot := strings.TrimSpace(opts.ReposRoot)
+		if reposRoot == "" {
+			reposRoot = v3drive.DefaultReposRoot()
+		}
+		logPath := strings.TrimSpace(opts.LogPath)
+		if logPath == "" {
+			logPath = strings.TrimSpace(os.Getenv("GEM_LOG_FILE"))
+		}
+		if logPath == "" && home != "" {
+			logPath = filepath.Join(home, "cine", ".log", "history.log")
+		}
+		packOut := strings.TrimSpace(os.Getenv("GEM_PACK_OUT"))
+		if packOut == "" {
+			packOut = filepath.Join(defaultGem, "git", "in", "cine-workspace.tar.gz")
+		}
+		packSCIPOut := strings.TrimSpace(os.Getenv("GEM_SCIP_OUT"))
+		if packSCIPOut == "" {
+			if _, hasEnv := os.LookupEnv("GEM_SCIP_OUT"); !hasEnv {
+				packSCIPOut = filepath.Join(defaultGem, "git", "in", "cine-scip.tar.xz")
+			}
+		}
+		var packRepos []string
+		if envRepos, hasEnv := os.LookupEnv("GEM_REPOS_LIST"); hasEnv {
+			for _, p := range strings.Split(envRepos, ",") {
+				if n := strings.TrimSpace(p); n != "" {
+					packRepos = append(packRepos, n)
+				}
+			}
+		} else {
+			packRepos = v3drive.DefaultCineFamilyRepos()
+		}
+		graphSyncBin := strings.TrimSpace(os.Getenv("GEM_GRAPH_SYNC_BIN"))
+		ciMode := v3drive.CIAuto
+		if opts.SkipCI {
+			ciMode = v3drive.CINever
+		} else if opts.RunCI {
+			ciMode = v3drive.CIAlways
+		}
+
+		timeout := time.Duration(opts.TimeoutSec) * time.Second
+		if timeout <= 0 {
+			timeout = 10 * time.Minute
+		}
+		tctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+
+		var buf bytes.Buffer
+		_, err := v3drive.RunBatchApply(tctx, v3drive.BatchApplyOptions{
+			InboxDir:       inbox,
+			ReposRoot:      reposRoot,
+			RepoFilter:     strings.TrimSpace(opts.RepoName),
+			CIMode:         ciMode,
+			HistoryLogPath: logPath,
+			DryRun:         opts.DryRun,
+			NoPush:         opts.NoPush,
+			KeepPatch:      opts.KeepPatch,
+			Merge:          opts.Merge,
+			Pack:           opts.Pack,
+			PackOut:        packOut,
+			PackSCIPOut:    packSCIPOut,
+			PackMaxBytes:   v3drive.DefaultMaxArchiveBytes,
+			PackRepos:      packRepos,
+			GraphSyncBin:   graphSyncBin,
+			Out:            &buf,
+		})
+		combined := strings.TrimSpace(buf.String())
+		if err != nil {
+			return combined, fmt.Errorf("godev gem-apply: %w (%s)", err, combined)
+		}
+		return combined, nil
+	}
+
 	bin := ResolveGemApplyBin(opts.Bin)
 	args := []string{}
 	if opts.OutDir != "" {
@@ -443,9 +532,69 @@ func ResolveGemPackBin(explicit string) string {
 	return "gem-pack"
 }
 
-// RunGemPack invokes `gem-pack` to sync clean `main` checkouts and write a
-// rolling full-family `<repo>.bundle` + `manifest.json` tar.gz archive.
+// RunGemPack syncs clean `main` checkouts, writes a rolling full-family
+// `<repo>.bundle` + `manifest.json` tar.gz archive (and optional SCIP archive),
+// and pushes versioned Workflow v3 scripts/docs to Google Drive. When opts.Bin
+// is non-empty, it invokes that explicit binary (preserving hermetic test stub
+// overrides); otherwise it runs cine-harness2go's native [v3drive.Pack] engine.
 func RunGemPack(ctx context.Context, opts GemPackOptions) (string, error) {
+	if strings.TrimSpace(opts.Bin) == "" {
+		reposRoot := strings.TrimSpace(opts.ReposRoot)
+		if reposRoot == "" {
+			reposRoot = v3drive.DefaultReposRoot()
+		}
+		outPath := strings.TrimSpace(opts.OutPath)
+		if outPath == "" {
+			outPath = strings.TrimSpace(os.Getenv("GEM_PACK_OUT"))
+		}
+		if outPath == "" {
+			outPath = filepath.Join(v3drive.DefaultGemRoot(), "git", "in", "cine-workspace.tar.gz")
+		}
+		scipOut := strings.TrimSpace(opts.ScipOutPath)
+		if scipOut == "" {
+			scipOut = strings.TrimSpace(os.Getenv("GEM_SCIP_OUT"))
+		}
+		var explicitRepos []string
+		if strings.TrimSpace(opts.ReposList) != "" {
+			for _, p := range strings.Split(opts.ReposList, ",") {
+				if n := strings.TrimSpace(p); n != "" {
+					explicitRepos = append(explicitRepos, n)
+				}
+			}
+		} else if envRepos, hasEnv := os.LookupEnv("GEM_REPOS_LIST"); hasEnv {
+			for _, p := range strings.Split(envRepos, ",") {
+				if n := strings.TrimSpace(p); n != "" {
+					explicitRepos = append(explicitRepos, n)
+				}
+			}
+		} else {
+			explicitRepos = v3drive.DefaultCineFamilyRepos()
+		}
+		timeout := time.Duration(opts.TimeoutSec) * time.Second
+		if timeout <= 0 {
+			timeout = 5 * time.Minute
+		}
+		tctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+
+		var buf bytes.Buffer
+		_, err := v3drive.Pack(tctx, v3drive.PackOptions{
+			ReposRoot:       reposRoot,
+			Repos:           explicitRepos,
+			OutputPath:      outPath,
+			SCIPOutputPath:  scipOut,
+			MaxArchiveBytes: v3drive.DefaultMaxArchiveBytes,
+			NoFetch:         opts.NoFetch,
+			SyncAssets:      true,
+			Out:             &buf,
+		})
+		combined := strings.TrimSpace(buf.String())
+		if err != nil {
+			return combined, fmt.Errorf("godev gem-pack: %w (%s)", err, combined)
+		}
+		return combined, nil
+	}
+
 	bin := ResolveGemPackBin(opts.Bin)
 	var args []string
 	if strings.TrimSpace(opts.ReposRoot) != "" {
@@ -512,9 +661,42 @@ func ResolveGraphSyncBin(explicit string) string {
 	return "cine-graph-sync"
 }
 
-// RunGraphSync invokes `cine-graph-sync` to refresh the local unified SQLite
-// SpannerCG code graph using live repos and the freshly built SCIP archive.
+// RunGraphSync refreshes the local unified SQLite SpannerCG code graph using
+// live repos and the freshly built SCIP archive. When opts.Bin is non-empty, it
+// invokes that explicit script/binary; otherwise it executes cine-harness2go's
+// embedded version-controlled [v3drive.RunGraphSync] script.
 func RunGraphSync(ctx context.Context, opts GraphSyncOptions) (string, error) {
+	if strings.TrimSpace(opts.Bin) == "" {
+		var explicitRepos []string
+		if strings.TrimSpace(opts.ReposList) != "" {
+			for _, p := range strings.Split(opts.ReposList, ",") {
+				if n := strings.TrimSpace(p); n != "" {
+					explicitRepos = append(explicitRepos, n)
+				}
+			}
+		}
+		timeout := time.Duration(opts.TimeoutSec) * time.Second
+		if timeout <= 0 {
+			timeout = 3 * time.Minute
+		}
+		tctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+
+		var buf bytes.Buffer
+		err := v3drive.RunGraphSync(tctx, v3drive.GraphSyncOptions{
+			ReposRoot: strings.TrimSpace(opts.ReposRoot),
+			SCIPTar:   strings.TrimSpace(opts.ScipTar),
+			Repos:     explicitRepos,
+			GraphDir:  strings.TrimSpace(opts.GraphDir),
+			Out:       &buf,
+		})
+		combined := strings.TrimSpace(buf.String())
+		if err != nil {
+			return combined, fmt.Errorf("godev cine-graph-sync: %w (%s)", err, combined)
+		}
+		return combined, nil
+	}
+
 	bin := ResolveGraphSyncBin(opts.Bin)
 	var args []string
 	if strings.TrimSpace(opts.ReposRoot) != "" {

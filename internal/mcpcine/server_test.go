@@ -291,3 +291,32 @@ func TestLongLineReassemblyAndObjectID(t *testing.T) {
 		t.Fatalf("object id must be rejected: %v", resps[1])
 	}
 }
+
+func TestGDriveStatusToolAndResource(t *testing.T) {
+	gemDir := filepath.Join(t.TempDir(), "gem")
+	if err := os.MkdirAll(gemDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := setup(t, RoleWorker, &fakeCI{})
+	s.opts.GemRoot = gemDir
+
+	resps := exchange(t, s,
+		call("gdrive.status", map[string]any{}),
+		`{"jsonrpc":"2.0","id":22,"method":"resources/read","params":{"uri":"cine://gdrive/status"}}`,
+	)
+	if len(resps) != 2 {
+		t.Fatalf("expected 2 responses, got %d", len(resps))
+	}
+	txt, isErr := toolResult(t, resps[0])
+	if isErr || !strings.Contains(txt, "assets_in_sync=false") {
+		t.Fatalf("unexpected gdrive.status output (isErr=%t): %s", isErr, txt)
+	}
+	rRes, ok := resps[1]["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected cine://gdrive/status resource result, got %v", resps[1])
+	}
+	contents := rRes["contents"].([]any)[0].(map[string]any)
+	if !strings.Contains(contents["text"].(string), `"mount_accessible":true`) {
+		t.Fatalf("unexpected cine://gdrive/status payload: %v", contents["text"])
+	}
+}
