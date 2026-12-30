@@ -363,6 +363,7 @@ func runGDriveApplyWithDefaults(ctx context.Context, args []string, defaultMerge
 	fs := flag.NewFlagSet(fsName, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "optional path to charness.json")
+	dbFlag := fs.String("db", "", "optional SQLite database path override for landed cross-check stamping")
 	inbox := fs.String("inbox", defaultInbox, "directory containing *.patch files (env: GEM_GIT_OUT_DIR, GEM_GIT_DIR)")
 	outDirAlias := fs.String("out-dir", "", "alias for --inbox (Google Drive outbound patch directory)")
 	repos := fs.String("repos", defaultRepos, "parent directory containing local repos (env: GEM_REPOS_DIR)")
@@ -454,7 +455,7 @@ func runGDriveApplyWithDefaults(ctx context.Context, args []string, defaultMerge
 		effSCIPOut = config.ResolveHomeOrConfigPath("", *packSCIPOut)
 	}
 
-	_, err := v3drive.RunBatchApply(ctx, v3drive.BatchApplyOptions{
+	batchRes, err := v3drive.RunBatchApply(ctx, v3drive.BatchApplyOptions{
 		InboxDir:       config.ResolveHomeOrConfigPath("", effInbox),
 		ReposRoot:      config.ResolveHomeOrConfigPath("", effRepos),
 		RepoFilter:     strings.TrimSpace(*repoFilter),
@@ -476,6 +477,7 @@ func runGDriveApplyWithDefaults(ctx context.Context, args []string, defaultMerge
 		GraphSyncBin:   strings.TrimSpace(*graphSyncBin),
 		Out:            stdout,
 	})
+	stampMergedCrossChecks(ctx, *cfgPath, *dbFlag, batchRes.Results)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", fsName, err)
 		return 1

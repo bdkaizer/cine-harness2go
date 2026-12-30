@@ -41,6 +41,8 @@ type Stats struct {
 	JudgeFindings   int    `json:"judge_findings"`
 	ComponentUsage  int    `json:"component_usage"`
 	LessonUsage     int    `json:"lesson_usage"`
+	CrossChecks     int    `json:"crosschecks"`
+	CrossCheckFinds int    `json:"crosscheck_findings"`
 	LastBackfillAt  string `json:"last_backfill_at,omitempty"`
 }
 
@@ -162,8 +164,19 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
-	if existingVer < currentSchemaVersion {
+	if existingVer < 4 {
+		if existingVer == 3 && s.path != "" {
+			s.writePreMigrationBackup(ctx, ".v3.bak")
+		}
 		if err := s.applyV4Migration(ctx, now); err != nil {
+			return err
+		}
+	}
+	if existingVer < currentSchemaVersion {
+		if existingVer == 4 && s.path != "" {
+			s.writePreMigrationBackup(ctx, ".v4.bak")
+		}
+		if err := s.applyV5Migration(ctx, now); err != nil {
 			return err
 		}
 	}
@@ -234,6 +247,28 @@ func (s *Store) applyV4Migration(ctx context.Context, now string) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit v4 migration: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) applyV5Migration(ctx context.Context, now string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin v5 migration: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	if _, err := tx.ExecContext(ctx, schemaV5SQL); err != nil {
+		return fmt.Errorf("store: apply schema v5 tables: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (5, ?)`, now,
+	); err != nil {
+		return fmt.Errorf("store: record schema v5 migration: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit v5 migration: %w", err)
 	}
 	return nil
 }
@@ -334,6 +369,8 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		{`SELECT COUNT(*) FROM judge_findings`, &st.JudgeFindings},
 		{`SELECT COUNT(*) FROM component_usage`, &st.ComponentUsage},
 		{`SELECT COUNT(*) FROM lesson_usage`, &st.LessonUsage},
+		{`SELECT COUNT(*) FROM review_crosschecks`, &st.CrossChecks},
+		{`SELECT COUNT(*) FROM review_crosscheck_findings`, &st.CrossCheckFinds},
 	}
 	for _, c := range counts {
 		if err := s.db.QueryRowContext(ctx, c.query).Scan(c.dst); err != nil {

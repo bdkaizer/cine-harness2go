@@ -109,6 +109,28 @@ func TestWebGemVMAndSQLiteDBEndpoints(t *testing.T) {
 		t.Fatalf("GET /api/db/lessons = %d %s", rec.Code, rec.Body.String())
 	}
 
+	// 2b. GET /api/db/crosschecks
+	if _, err := srv.db.UpsertCrossCheck(ctx, store.CrossCheckRecord{
+		Repo:             "demo-repo",
+		Branch:           "feat/web-xc",
+		Workflow:         "interactive_build",
+		CIPassedBeforeP2: true,
+		PassesRun:        3,
+		EarlyTerminated:  false,
+		Pass2Blocking:    1,
+		FixedCount:       1,
+		Findings: []store.CrossCheckFindingRecord{
+			{PassNum: 2, Severity: "blocking", Axis: "cli_config_wiring", Title: "Dropped flag", H2GoGap: "gap_layer2_ast"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, getLoopback("/api/db/crosschecks?repo=demo-repo&findings=1"))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "feat/web-xc") || !strings.Contains(rec.Body.String(), "gap_layer2_ast") {
+		t.Fatalf("GET /api/db/crosschecks = %d %s", rec.Code, rec.Body.String())
+	}
+
 	// 3. POST /api/gemvm/pack
 	packBody, _ := json.Marshal(map[string]any{
 		"repo":          "demo-repo",

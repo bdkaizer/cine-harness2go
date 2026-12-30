@@ -18,7 +18,7 @@ Applies whenever the user invokes **"fast flow token saver"** (e.g., *"run track
 
 - Run the requested tracks sequentially in one warm session on a single branch (`review/<slug>` off `main`) so overlapping files are edited cohesively with zero merge conflicts.
 - Extend each package's canonical `*_test.go` files rather than creating session-named `*_sN_test.go` files.
-- Use `convergence-queue` (shared binary from `bdkaizer/cine-tools` reading `docs/review-tracks.json`, when installed) strictly for local checkpointing during the run. Before exporting, record the session summary in `docs/REVIEW_LEDGER.md`, append any genuine design forks to `docs/REVIEW_BACKLOG.md` (`## Deferred`), and remove `.convergence-queue.json*`.
+- Use `convergence-queue` (shared binary from `bdkaizer/cine-tools` reading `docs/review-tracks.json`, when installed) strictly for local checkpointing during the run. Before exporting, record the session summary in `docs/REVIEW_LEDGER.md`, append any genuine design forks to `docs/REVIEW_BACKLOG.md` (`## Deferred`), log Pass 2/3 ROI & `h2go` gap telemetry via `~/cine/.bin/h2go crosscheck record --repo cine-harness2go --branch <branch> --subagents <pass2-id[,pass3-id]> ...`, and remove `.convergence-queue.json*`.
 - Never weaken answer-free taint isolation, fail-closed judging, stdlib-first `depguard`, formal-spec hygiene, or hermetic test boundaries without explicit user sign-off.
 
 ## 3. 0-Blocking Early Termination (No Redundant Pass 3)

@@ -331,3 +331,59 @@ func (s *Server) handleGemVMIntegrate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusAccepted, job)
 }
+
+func (s *Server) handleDBCrossChecks(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"stats":       store.CrossCheckStats{},
+			"crosschecks": []any{},
+			"open_gaps":   []any{},
+		})
+		return
+	}
+	q := r.URL.Query()
+	repo := strings.TrimSpace(q.Get("repo"))
+	workflow := strings.TrimSpace(q.Get("workflow"))
+	limit := 25
+	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	includeFindings := q.Get("findings") == "1" || strings.EqualFold(q.Get("findings"), "true")
+
+	stats, err := s.db.ComputeCrossCheckStats(r.Context(), store.CrossCheckFilter{
+		Repo:     repo,
+		Workflow: workflow,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	rows, err := s.db.ListCrossChecks(r.Context(), store.CrossCheckFilter{
+		Repo:            repo,
+		Workflow:        workflow,
+		IncludeFindings: includeFindings,
+		Limit:           limit,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if rows == nil {
+		rows = []store.CrossCheckRecord{}
+	}
+	gaps, err := s.db.SummarizeCrossCheckGaps(r.Context(), repo, true)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if gaps == nil {
+		gaps = []store.CrossCheckGapSummary{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"stats":       stats,
+		"crosschecks": rows,
+		"open_gaps":   gaps,
+	})
+}

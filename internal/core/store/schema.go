@@ -4,7 +4,7 @@
 // and web job history, with atomic VACUUM INTO backups for Google Drive.
 package store
 
-const currentSchemaVersion = 4
+const currentSchemaVersion = 5
 
 const schemaV1SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -366,4 +366,68 @@ CREATE TABLE IF NOT EXISTS broker_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_broker_messages_session ON broker_messages(session_id, seq);
+`
+
+// schemaV5SQL adds multi-pass review cross-check tracking (`review_crosschecks`
+// and `review_crosscheck_findings`) so interactive Pass 2/3 subagent audits,
+// Fast-Flow Token Saver runs, and GemVM review sweeps are measured for token/time
+// ROI and mapped to `h2go` verification blind spots (`h2go_gap`).
+const schemaV5SQL = `
+CREATE TABLE IF NOT EXISTS review_crosschecks (
+	check_id            TEXT PRIMARY KEY,
+	repo                TEXT NOT NULL,
+	branch              TEXT NOT NULL,
+	base_sha            TEXT NOT NULL DEFAULT '',
+	landed_sha          TEXT NOT NULL DEFAULT '',
+	pr_url              TEXT NOT NULL DEFAULT '',
+	workflow            TEXT NOT NULL DEFAULT 'interactive_build',
+	linked_run_id       TEXT NOT NULL DEFAULT '',
+	ci_passed_before_p2 INTEGER NOT NULL DEFAULT 1,
+	passes_run          INTEGER NOT NULL DEFAULT 2,
+	early_terminated    INTEGER NOT NULL DEFAULT 1,
+	pass2_blocking      INTEGER NOT NULL DEFAULT 0,
+	pass2_minor         INTEGER NOT NULL DEFAULT 0,
+	pass3_blocking      INTEGER NOT NULL DEFAULT 0,
+	pass3_minor         INTEGER NOT NULL DEFAULT 0,
+	false_positives     INTEGER NOT NULL DEFAULT 0,
+	fixed_count         INTEGER NOT NULL DEFAULT 0,
+	deferred_count      INTEGER NOT NULL DEFAULT 0,
+	reviewer_models     TEXT NOT NULL DEFAULT '',
+	subagent_ids_json   TEXT NOT NULL DEFAULT '[]',
+	parent_conv_id      TEXT NOT NULL DEFAULT '',
+	input_tokens        INTEGER NOT NULL DEFAULT 0,
+	output_tokens       INTEGER NOT NULL DEFAULT 0,
+	cache_read_tokens   INTEGER NOT NULL DEFAULT 0,
+	tool_calls          INTEGER NOT NULL DEFAULT 0,
+	duration_sec        REAL NOT NULL DEFAULT 0,
+	est_cost_usd        REAL NOT NULL DEFAULT 0,
+	outcome             TEXT NOT NULL DEFAULT 'clean_pass2',
+	notes               TEXT NOT NULL DEFAULT '',
+	created_at          TEXT NOT NULL,
+	updated_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_review_crosschecks_repo_created ON review_crosschecks(repo, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_review_crosschecks_repo_branch ON review_crosschecks(repo, branch);
+CREATE INDEX IF NOT EXISTS idx_review_crosschecks_workflow ON review_crosschecks(workflow, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS review_crosscheck_findings (
+	finding_id      TEXT PRIMARY KEY,
+	check_id        TEXT NOT NULL,
+	pass_num        INTEGER NOT NULL DEFAULT 2,
+	severity        TEXT NOT NULL,
+	disposition     TEXT NOT NULL DEFAULT 'fixed',
+	axis            TEXT NOT NULL DEFAULT 'spec_completeness',
+	file_path       TEXT NOT NULL DEFAULT '',
+	line_num        INTEGER NOT NULL DEFAULT 0,
+	title           TEXT NOT NULL DEFAULT '',
+	detail          TEXT NOT NULL DEFAULT '',
+	h2go_gap        TEXT NOT NULL DEFAULT 'unclassified',
+	remediation_ref TEXT NOT NULL DEFAULT '',
+	created_at      TEXT NOT NULL,
+	FOREIGN KEY (check_id) REFERENCES review_crosschecks(check_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_review_crosscheck_findings_check ON review_crosscheck_findings(check_id, pass_num);
+CREATE INDEX IF NOT EXISTS idx_review_crosscheck_findings_gap ON review_crosscheck_findings(h2go_gap, severity);
 `
