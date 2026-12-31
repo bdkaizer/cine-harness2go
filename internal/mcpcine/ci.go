@@ -201,6 +201,12 @@ func runCI(ctx context.Context, s *Server, args json.RawMessage, th *TaskHandle)
 	return toolOutput{Data: data}, nil
 }
 
+// GitTreeFingerprint returns (HEAD SHA, sha256(HEAD + status + diff)) when dir
+// is a git checkout, or ("", "") otherwise.
+func GitTreeFingerprint(ctx context.Context, dir string) (headSHA, treeHash string) {
+	return gitTreeFingerprint(ctx, dir)
+}
+
 // gitTreeFingerprint returns (HEAD SHA, sha256(HEAD + status + diff)) when dir
 // is a git checkout, or ("", "") otherwise.
 func gitTreeFingerprint(ctx context.Context, dir string) (headSHA, treeHash string) {

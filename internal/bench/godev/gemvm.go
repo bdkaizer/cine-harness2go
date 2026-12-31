@@ -422,11 +422,7 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 		_ = allocatedAtomically
 	}
 
-	plus := ""
-	if opts.UseSpannerCG {
-		plus = "+"
-	}
-	connectCmd := fmt.Sprintf("connect %s%s download gdrive/gem/git/in/%s.md and execute it end-to-end", repo, plus, dispatchID)
+	connectCmd := fmt.Sprintf("connect brief %s", dispatchID)
 
 	return PackVMResult{
 		Dispatch:              rec,
@@ -487,15 +483,14 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, w
 	}
 
 	fmt.Fprintf(&b, "\n## Verification & Outbound Export Contract (Workflow v3)\n\n")
-	fmt.Fprintf(&b, "1. Clone into a fresh isolated directory (`/tmp/work/%s` from `/tmp/cine-bundles/%s.bundle`) and create branch `%s` from `%s` (warn if `cine-workspace.tar.gz` `manifest.json` HEAD differs; never run destructive `git reset --hard`, `git clean -fd`, or `git branch -D`).\n", dispatchID, repo, branch, short)
-	fmt.Fprintf(&b, "2. Implement, write thorough tests, and verify with `golangci-lint` enforced (`spannercg-omni-boot-gemvm.sh` installs `/tmp/h2go/bin/golangci-lint` v2.15.0 + `/tmp/h2go/bin/gopls-mcp`, and `scripts/ci.sh` auto-bootstraps `golangci-lint` into `/tmp/h2go/bin/` if missing):\n")
-	fmt.Fprintf(&b, "   ```bash\n   REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh\n   ```\n")
-	fmt.Fprintf(&b, "3. Commit cleanly on `%s`, stage all output files locally in `/tmp/gem-out/`, and upload to `gdrive/gem/git/out/` in one final batch (`mime_type: \"application/octet-stream\"`):\n", branch)
-	fmt.Fprintf(&b, "   - Patch: `%s__<YYYYMMDD-HHMMSSZ>__%s__%s.patch` (`git format-patch --binary %s..HEAD`)\n", repo, short, slug, short)
-	fmt.Fprintf(&b, "   - Sidecar: `<same-stem>.meta.json` (`created_at_utc` MUST be strict RFC3339 UTC from `date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ`, NOT the compact filename timestamp):\n")
-	fmt.Fprintf(&b, "     ```json\n     {\n       \"version\": 1,\n       \"repo\": %q,\n       \"branch\": %q,\n       \"base_sha\": %q,\n       \"pr_title\": %q,\n       \"ci_passed\": true,\n       \"created_at_utc\": \"2026-12-25T16:55:46Z\",\n       \"dispatch_id\": %q,\n       \"origin\": \"gemvm\"\n     }\n     ```\n", repo, branch, short, prTitle, dispatchID)
-	fmt.Fprintf(&b, "   - Optional metrics/lessons sidecar `<same-stem>.result.json`:\n")
-	fmt.Fprintf(&b, "     ```json\n     {\n       \"dispatch_id\": %q,\n       \"ci_passed\": true,\n       \"test_passed\": 0,\n       \"test_total\": 0,\n       \"coverage_pct\": 0.0,\n       \"req_summary\": {\"total\": 0, \"verified\": 0},\n       \"notes\": \"\",\n       \"lessons\": [\n         {\"cue\": \"when ...\", \"lesson\": \"...\", \"evidence\": \"...\"}\n       ]\n     }\n     ```\n", dispatchID)
+	fmt.Fprintf(&b, "1. Start the isolated stage clone via `h2go-vm` (clones `/tmp/cine-bundles/%s.bundle` into `/tmp/work/%s` at exact base `%s` on branch `%s` and saves stage metadata):\n", repo, dispatchID, short, branch)
+	fmt.Fprintf(&b, "   ```bash\n   /tmp/h2go/bin/h2go-vm start --brief downloads/%s.md\n   ```\n", dispatchID)
+	fmt.Fprintf(&b, "2. Implement, write thorough tests, and run a Pass 2 diff review (never run destructive `git reset --hard`, `git clean -fd`, or `git branch -D`).\n")
+	fmt.Fprintf(&b, "3. Run single-command export (cleans `.convergence-queue.json*`, formats touched Go files, runs `AP-01..05` AST + taint audit, commits, runs `REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh` + `ci_receipt`, and writes `.patch` + `.meta.json` + `.result.json` into `/tmp/gem-out/%s/`):\n", dispatchID)
+	fmt.Fprintf(&b, "   ```bash\n   /tmp/h2go/bin/h2go-vm export /tmp/work/%s --notes \"<concise summary>\"\n   ```\n", dispatchID)
+	fmt.Fprintf(&b, "   *(Pass repeatable `--lesson \"cue|lesson|evidence\"` flags if any reusable lesson emerged.)*\n")
+	fmt.Fprintf(&b, "4. Upload only the printed files from `/tmp/gem-out/%s/` to `gdrive/gem/git/out/` in one batch with `mime_type: \"application/octet-stream\"` (leave `gdrive/gem/git/in/%s.md` untouched).\n", dispatchID, dispatchID)
+	_ = slug
 	return b.String()
 }
 

@@ -157,7 +157,7 @@ func TestWebGemVMAndSQLiteDBEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &packResp); err != nil {
 		t.Fatal(err)
 	}
-	if packResp.Dispatch.DispatchID == "" || packResp.LessonsIncluded != 1 || !strings.Contains(packResp.ConnectCommand, "connect demo-repo+") {
+	if packResp.Dispatch.DispatchID == "" || packResp.LessonsIncluded != 1 || !strings.Contains(packResp.ConnectCommand, "connect brief ") {
 		t.Fatalf("unexpected packResp: %+v", packResp)
 	}
 

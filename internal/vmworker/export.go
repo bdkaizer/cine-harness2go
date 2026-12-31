@@ -1,0 +1,727 @@
+package vmworker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/bdkaizer/cine-harness2go/internal/bench/godev"
+	"github.com/bdkaizer/cine-harness2go/internal/config"
+	"github.com/bdkaizer/cine-harness2go/internal/core/tree"
+	"github.com/bdkaizer/cine-harness2go/internal/fsx"
+	"github.com/bdkaizer/cine-harness2go/internal/mcpcine"
+	"github.com/bdkaizer/cine-harness2go/internal/procx"
+	"github.com/bdkaizer/cine-harness2go/internal/v3drive"
+)
+
+const (
+	maxUntrackedFileBytes  = 2 << 20 // 2 MiB guard against accidentally committing scratch binaries/archives
+	defaultExportCITimeout = 30 * time.Minute
+)
+
+// ExportOptions configures [Export] (`h2go vm export` / `h2go vm pack`).
+type ExportOptions struct {
+	StageDir          string
+	Repo              string   // optional override (auto-inferred from stage state or go.mod)
+	Branch            string   // optional override (auto-inherited from stage state or current branch)
+	Title             string   // PR / commit title (auto-inherited from stage state / brief / HEAD)
+	Body              string   // optional PR body
+	BriefPath         string   // optional vm-<id>.md brief override
+	DispatchID        string   // optional dispatch ID override
+	Notes             string   // optional concise notes for .result.json
+	Lessons           []string // repeatable "cue|lesson|evidence" or plain string lessons
+	OutDir            string   // output directory (default /tmp/gem-out/<stage-id>)
+	StateDir          string   // state directory for stage bookkeeping & ci_receipt vault (default /tmp/h2go/state)
+	BaseRef           string   // optional explicit base git ref override (default saved base_sha or main)
+	StrictLedgerFence bool     // fail export if shared ledgers (PLAN.md/REVIEW_BACKLOG.md/REVIEW_LEDGER.md) were modified
+	SkipCommit        bool     // require working tree to be already committed
+	AllowBinary       bool     // allow staging untracked binary or >2 MiB files
+	NoResult          bool     // skip emitting <stem>.result.json sidecar
+	CITimeout         time.Duration
+	CIRunner          func(ctx context.Context, stageDir string, env []string, timeout time.Duration) (int, string, error) // optional test hook
+	Now               time.Time
+}
+
+// ExportResult summarizes one completed `h2go vm export` run.
+type ExportResult struct {
+	StageID        string   `json:"stage_id"`
+	StageDir       string   `json:"stage_dir"`
+	Repo           string   `json:"repo"`
+	Branch         string   `json:"branch"`
+	BaseSHA        string   `json:"base_sha"`
+	HeadSHA        string   `json:"head_sha"`
+	DispatchID     string   `json:"dispatch_id,omitempty"`
+	CIPassed       bool     `json:"ci_passed"`
+	CIReceipt      string   `json:"ci_receipt,omitempty"`
+	CoveragePct    float64  `json:"coverage_pct,omitempty"`
+	TestPassed     int      `json:"test_passed,omitempty"`
+	TestTotal      int      `json:"test_total,omitempty"`
+	DurationSec    float64  `json:"duration_sec,omitempty"`
+	OutDir         string   `json:"out_dir"`
+	PatchPath      string   `json:"patch_path"`
+	MetaPath       string   `json:"meta_path"`
+	ResultPath     string   `json:"result_path,omitempty"`
+	OutputFiles    []string `json:"output_files"`
+	CleanedFiles   []string `json:"cleaned_files,omitempty"`
+	FormattedFiles []string `json:"formatted_files,omitempty"`
+	LedgerWarnings []string `json:"ledger_warnings,omitempty"`
+}
+
+// Export runs the deterministic single-command VM export pipeline on
+// `opts.StageDir`: cleans `.convergence-queue.json*`, formats changed Go files
+// (excluding `internal/oracle/` and `runs/`), checks for stray untracked
+// binaries, non-destructively creates the target branch if still on `main`,
+// runs [mcpcine.AuditWorkspaceDiff], commits changes, runs `scripts/ci.sh` with
+// `REQUIRE_LINT=1`, mints a tree-hash `ci_receipt`, and writes `.patch`,
+// `.meta.json`, and (unless `NoResult`) `.result.json` into a per-stage output
+// directory.
+func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
+	nowFn := func() time.Time {
+		if !opts.Now.IsZero() {
+			return opts.Now.UTC()
+		}
+		return time.Now().UTC()
+	}
+	stageDirRaw := strings.TrimSpace(opts.StageDir)
+	if stageDirRaw == "" {
+		return ExportResult{}, errors.New("vmworker export: stage directory is required")
+	}
+	stageDir, err := filepath.Abs(stageDirRaw)
+	if err != nil {
+		return ExportResult{}, fmt.Errorf("vmworker export: resolve stage dir: %w", err)
+	}
+	if st, sErr := os.Stat(filepath.Join(stageDir, ".git")); sErr != nil || !st.IsDir() {
+		return ExportResult{}, fmt.Errorf("vmworker export: %s is not a git checkout", stageDir)
+	}
+
+	stateDir := strings.TrimSpace(opts.StateDir)
+	if stateDir == "" {
+		stateDir = DefaultStateDir
+	}
+	stageID := filepath.Base(stageDir)
+	if !ValidStageID(stageID) {
+		return ExportResult{}, fmt.Errorf("vmworker export: stage directory name %q is not a valid stage id", stageID)
+	}
+
+	saved, hasSaved, err := LoadStageState(stateDir, stageID)
+	if err != nil {
+		return ExportResult{}, err
+	}
+
+	recordFailure := func(e error) (ExportResult, error) {
+		if hasSaved {
+			saved.Status = StageStatusFailed
+			saved.UpdatedAtUTC = nowFn().Format(time.RFC3339)
+			saved.LastError = e.Error()
+			_ = SaveStageState(stateDir, saved)
+		}
+		return ExportResult{}, e
+	}
+
+	// Merge metadata: CLI flags > --brief > saved stage state > inferred defaults.
+	repo := strings.TrimSpace(opts.Repo)
+	branch := strings.TrimSpace(opts.Branch)
+	title := strings.TrimSpace(opts.Title)
+	dispatchID := strings.TrimSpace(opts.DispatchID)
+	baseRef := strings.TrimSpace(opts.BaseRef)
+
+	if bp := strings.TrimSpace(opts.BriefPath); bp != "" {
+		fm, bErr := ParseBriefFile(bp)
+		if bErr != nil {
+			return recordFailure(bErr)
+		}
+		if repo == "" {
+			repo = fm.Repo
+		}
+		if branch == "" {
+			branch = fm.Branch
+		}
+		if title == "" {
+			title = fm.PRTitle
+		}
+		if dispatchID == "" {
+			dispatchID = fm.DispatchID
+		}
+		if baseRef == "" && fm.BaseSHA != "" {
+			baseRef = fm.BaseSHA
+		}
+	}
+	if hasSaved {
+		if repo == "" {
+			repo = saved.Repo
+		}
+		if branch == "" {
+			branch = saved.Branch
+		}
+		if title == "" {
+			title = saved.PRTitle
+		}
+		if dispatchID == "" {
+			dispatchID = saved.DispatchID
+		}
+		if baseRef == "" && saved.BaseSHA != "" {
+			baseRef = saved.BaseSHA
+		}
+	}
+	if repo == "" {
+		repo = inferRepoName(stageDir)
+	}
+	if err := v3drive.ValidateRepoName(repo); err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: cannot determine valid repo name (%w); pass --repo", err))
+	}
+	if dispatchID != "" && !ValidStageID(dispatchID) {
+		return recordFailure(fmt.Errorf("vmworker export: invalid dispatch_id %q", dispatchID))
+	}
+
+	curBranch, err := runGitOut(ctx, stageDir, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: current branch: %w", err))
+	}
+	if branch == "" && curBranch != "" && curBranch != "HEAD" && curBranch != "main" && curBranch != "master" {
+		branch = curBranch
+	}
+	if branch == "" || branch == "main" || branch == "master" {
+		return recordFailure(errors.New("vmworker export: target --branch (e.g. feat/my-change or fix/my-bug) is required when exporting from main"))
+	}
+	if err := v3drive.ValidateRef(branch); err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: invalid branch %q: %w", branch, err))
+	}
+	if baseRef == "" {
+		baseRef = "main"
+	}
+	if !ValidGitRef(baseRef) {
+		return recordFailure(fmt.Errorf("vmworker export: invalid base ref %q", baseRef))
+	}
+	baseSHA, err := runGitOut(ctx, stageDir, "rev-parse", "--verify", "--end-of-options", baseRef+"^{commit}")
+	if err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: resolve base ref %q: %w", baseRef, err))
+	}
+
+	// Step 1: Delete temporary .convergence-queue.json* checkpoint files.
+	cleaned, err := cleanConvergenceQueueFiles(stageDir)
+	if err != nil {
+		return recordFailure(err)
+	}
+
+	// Step 2: Run gofmt -s -w strictly on modified/untracked .go files (excluding internal/oracle/ and runs/).
+	formatted, err := formatTouchedGoFiles(ctx, stageDir, baseSHA)
+	if err != nil {
+		return recordFailure(err)
+	}
+
+	// Step 3: Guard against accidentally committing stray binary or oversized untracked artifacts.
+	if !opts.AllowBinary {
+		if bErr := checkUntrackedArtifacts(ctx, stageDir); bErr != nil {
+			return recordFailure(bErr)
+		}
+	}
+
+	// Step 4: Ensure HEAD is on target branch (non-destructively creating it if
+	// currently on main/master/detached HEAD or switching/branching on override).
+	if curBranch != branch {
+		if bErr := ensureBranchCheckedOut(ctx, stageDir, branch); bErr != nil {
+			return recordFailure(bErr)
+		}
+	}
+
+	// Step 5: Run shared Go AST AP-01..05 + answer-free taint + ledger-fence audit.
+	auditRes, err := mcpcine.AuditWorkspaceDiff(ctx, mcpcine.WorkspaceDiffAuditOptions{
+		Repo:             repo,
+		Dir:              stageDir,
+		BaseRef:          baseSHA,
+		Mode:             godev.StaticAuditModeBlocking,
+		CheckWorkerFence: true,
+	})
+	if err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: diff audit: %w", err))
+	}
+	if !auditRes.VerdictClean {
+		return recordFailure(fmt.Errorf("vmworker export: blocked by answer-free taint check: %s", auditRes.VerdictError))
+	}
+	if auditRes.BlockingCount > 0 {
+		return recordFailure(fmt.Errorf("vmworker export: blocked by %d AST static anti-pattern finding(s):\n%s", auditRes.BlockingCount, auditRes.Summary))
+	}
+	if opts.StrictLedgerFence && len(auditRes.LedgerWarnings) > 0 {
+		return recordFailure(fmt.Errorf("vmworker export: blocked by --strict-ledger-fence: %s", strings.Join(auditRes.LedgerWarnings, "; ")))
+	}
+
+	// Step 6: Stage and commit changes if working tree has uncommitted edits.
+	statusOut, err := runGitOut(ctx, stageDir, "status", "--porcelain=v1", "-uall")
+	if err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: git status: %w", err))
+	}
+	if statusOut != "" {
+		if opts.SkipCommit {
+			return recordFailure(fmt.Errorf("vmworker export: working tree has uncommitted changes with --skip-commit:\n%s", statusOut))
+		}
+		if title == "" {
+			return recordFailure(errors.New("vmworker export: --title is required to commit changes"))
+		}
+		if err := runGitOK(ctx, stageDir, "add", "-A"); err != nil {
+			return recordFailure(fmt.Errorf("vmworker export: git add: %w", err))
+		}
+		if err := runGitOK(ctx, stageDir, "commit", "-q", "-m", title); err != nil {
+			return recordFailure(fmt.Errorf("vmworker export: git commit: %w", err))
+		}
+	}
+	if title == "" {
+		if subj, sErr := runGitOut(ctx, stageDir, "log", "-1", "--format=%s"); sErr == nil && subj != "" {
+			title = subj
+		}
+	}
+	if title == "" {
+		return recordFailure(errors.New("vmworker export: --title is required"))
+	}
+
+	preHead, preTree := mcpcine.GitTreeFingerprint(ctx, stageDir)
+	if preHead == "" || preHead == baseSHA {
+		return recordFailure(fmt.Errorf("vmworker export: no committed changes between %s and HEAD", shortSHA(baseSHA)))
+	}
+
+	// Step 7: Run full CI (REQUIRE_LINT=1 BASH_ENV= GOWORK=off bash scripts/ci.sh) and mint ci_receipt.
+	ciTimeout := opts.CITimeout
+	if ciTimeout <= 0 {
+		ciTimeout = defaultExportCITimeout
+	}
+	ciEnv := buildExportCIEnv()
+	var (
+		ciExit   int
+		ciOutput string
+	)
+	if opts.CIRunner != nil {
+		ciExit, ciOutput, err = opts.CIRunner(ctx, stageDir, ciEnv, ciTimeout)
+	} else {
+		ciRes, runErr := procx.Run(ctx, procx.Spec{
+			Bin:     "bash",
+			Args:    []string{"scripts/ci.sh"},
+			Dir:     stageDir,
+			Env:     ciEnv,
+			Timeout: ciTimeout,
+			Grace:   5 * time.Second,
+		})
+		ciExit = ciRes.ExitCode
+		ciOutput = ciRes.Stdout + ciRes.Stderr
+		err = runErr
+		if ciRes.TimedOut {
+			err = fmt.Errorf("scripts/ci.sh timed out after %s", ciTimeout)
+		}
+	}
+	if err != nil && ciExit == 0 {
+		return recordFailure(fmt.Errorf("vmworker export: run scripts/ci.sh: %w", err))
+	}
+	if ciExit != 0 {
+		return recordFailure(fmt.Errorf("vmworker export: scripts/ci.sh failed (exit %d):\n%s", ciExit, mcpcine.SummarizeCI(ciOutput, false)))
+	}
+
+	postHead, postTree := mcpcine.GitTreeFingerprint(ctx, stageDir)
+	if postHead != preHead || postTree != preTree {
+		return recordFailure(errors.New("vmworker export: working tree changed during scripts/ci.sh; keep CI side-effect free and retry"))
+	}
+
+	doneNow := nowFn()
+	vault, err := mcpcine.OpenApprovalVault(stateDir, func() time.Time { return doneNow })
+	if err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: open ci_receipt vault: %w", err))
+	}
+	receiptTok, err := vault.MintCIReceipt(repo, postHead, postTree, 0)
+	if err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: mint ci_receipt: %w", err))
+	}
+	// Verify in-memory with explicit token so concurrent same-repo exports in one VM never race on disk slot.
+	if _, ok := vault.VerifyCIReceipt(receiptTok, repo, postHead, postTree); !ok {
+		return recordFailure(errors.New("vmworker export: minted ci_receipt failed self-verification"))
+	}
+
+	// Step 8: Emit format-patch --binary and export .patch + .meta.json via godev.ExportGemPatch.
+	fpRes, err := procx.Run(ctx, procx.Spec{
+		Bin:     "git",
+		Args:    []string{"format-patch", "--stdout", "--binary", baseSHA + "..HEAD"},
+		Dir:     stageDir,
+		Timeout: 30 * time.Second,
+	})
+	if err != nil || fpRes.ExitCode != 0 {
+		return recordFailure(fmt.Errorf("vmworker export: git format-patch failed (err=%v): %s", err, strings.TrimSpace(fpRes.Stderr)))
+	}
+	if int64(len(fpRes.Stdout)) > v3drive.DefaultMaxArchiveBytes {
+		return recordFailure(fmt.Errorf("vmworker export: patch size %d bytes exceeds %d-byte Workflow v3 limit", len(fpRes.Stdout), v3drive.DefaultMaxArchiveBytes))
+	}
+	for _, m := range tree.GraderVerdictMarkers {
+		if strings.Contains(fpRes.Stdout, m) {
+			return recordFailure(fmt.Errorf("vmworker export: formatted patch contains forbidden grader-verdict marker %q", m))
+		}
+	}
+
+	outDir := strings.TrimSpace(opts.OutDir)
+	if outDir == "" {
+		outDir = filepath.Join(DefaultOutRoot, stageID)
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: create out dir %s: %w", outDir, err))
+	}
+
+	tmpPatch, err := os.CreateTemp(outDir, ".raw-*.patch")
+	if err != nil {
+		return recordFailure(err)
+	}
+	tmpPatchPath := tmpPatch.Name()
+	defer func() { _ = os.Remove(tmpPatchPath) }()
+	if _, err := tmpPatch.WriteString(fpRes.Stdout); err != nil {
+		_ = tmpPatch.Close()
+		return recordFailure(err)
+	}
+	if err := tmpPatch.Close(); err != nil {
+		return recordFailure(err)
+	}
+
+	patchPath, metaPath, err := godev.ExportGemPatch(godev.GemExportOptions{
+		OutDir:          outDir,
+		RepoName:        repo,
+		Branch:          branch,
+		BaseSHA:         baseSHA,
+		FormatPatchPath: tmpPatchPath,
+		PRTitle:         title,
+		PRBody:          strings.TrimSpace(opts.Body),
+		CIPassed:        true,
+		DispatchID:      dispatchID,
+		Origin:          "gemvm",
+		Timestamp:       doneNow,
+	})
+	if err != nil {
+		return recordFailure(fmt.Errorf("vmworker export: %w", err))
+	}
+
+	// Step 9: Parse best-effort CI metrics and write <same-stem>.result.json unless --no-result.
+	covPct, testPassed, testTotal := parseCIMetrics(ciOutput)
+	durationSec := computeDurationSec(saved.StartedAtUTC, doneNow)
+
+	outputFiles := []string{patchPath, metaPath}
+	resultPath := ""
+	if !opts.NoResult {
+		resultPath = strings.TrimSuffix(patchPath, ".patch") + ".result.json"
+		rep := godev.VMResultReport{
+			DispatchID:  dispatchID,
+			CIPassed:    true,
+			TestPassed:  testPassed,
+			TestTotal:   testTotal,
+			CoveragePct: covPct,
+			DurationSec: durationSec,
+			Notes:       strings.TrimSpace(opts.Notes),
+			Lessons:     parseLessonFlags(opts.Lessons),
+		}
+		rawRep, mErr := json.MarshalIndent(rep, "", "  ")
+		if mErr != nil {
+			return recordFailure(mErr)
+		}
+		if wErr := fsx.AtomicWrite(resultPath, append(rawRep, '\n'), 0o644); wErr != nil {
+			return recordFailure(fmt.Errorf("vmworker export: write %s: %w", resultPath, wErr))
+		}
+		outputFiles = append(outputFiles, resultPath)
+	}
+
+	// Step 10: Persist updated stage bookkeeping.
+	stRec := saved
+	if !hasSaved {
+		stRec = StageState{
+			StageID:      stageID,
+			StageDir:     stageDir,
+			StartedAtUTC: doneNow.Format(time.RFC3339),
+		}
+	}
+	stRec.Repo = repo
+	stRec.Branch = branch
+	stRec.BaseSHA = baseSHA
+	stRec.DispatchID = dispatchID
+	stRec.PRTitle = title
+	stRec.Status = StageStatusExported
+	stRec.UpdatedAtUTC = doneNow.Format(time.RFC3339)
+	stRec.ExportedFiles = outputFiles
+	stRec.LastError = ""
+	_ = SaveStageState(stateDir, stRec)
+
+	return ExportResult{
+		StageID:        stageID,
+		StageDir:       stageDir,
+		Repo:           repo,
+		Branch:         branch,
+		BaseSHA:        baseSHA,
+		HeadSHA:        postHead,
+		DispatchID:     dispatchID,
+		CIPassed:       true,
+		CIReceipt:      receiptTok,
+		CoveragePct:    covPct,
+		TestPassed:     testPassed,
+		TestTotal:      testTotal,
+		DurationSec:    durationSec,
+		OutDir:         outDir,
+		PatchPath:      patchPath,
+		MetaPath:       metaPath,
+		ResultPath:     resultPath,
+		OutputFiles:    outputFiles,
+		CleanedFiles:   cleaned,
+		FormattedFiles: formatted,
+		LedgerWarnings: auditRes.LedgerWarnings,
+	}, nil
+}
+
+// FormatExport renders a concise upload checklist for ExportResult.
+func FormatExport(res ExportResult) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Exported %s (%s @ %s -> %s, ci_passed=true", res.Repo, res.StageID, shortSHA(res.BaseSHA), res.Branch)
+	if res.CoveragePct > 0 {
+		fmt.Fprintf(&b, ", cov=%.1f%%", res.CoveragePct)
+	}
+	if res.TestTotal > 0 {
+		fmt.Fprintf(&b, ", tests=%d/%d", res.TestPassed, res.TestTotal)
+	}
+	b.WriteString(")\n")
+	if len(res.CleanedFiles) > 0 {
+		fmt.Fprintf(&b, "  cleaned:  %s\n", strings.Join(res.CleanedFiles, ", "))
+	}
+	for _, w := range res.LedgerWarnings {
+		fmt.Fprintf(&b, "  WARN:     %s\n", w)
+	}
+	b.WriteString("  upload to gdrive/gem/git/out/ (mime_type: application/octet-stream):\n")
+	for _, f := range res.OutputFiles {
+		fmt.Fprintf(&b, "    - %s\n", f)
+	}
+	return b.String()
+}
+
+func cleanConvergenceQueueFiles(stageDir string) ([]string, error) {
+	entries, err := os.ReadDir(stageDir)
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), ".convergence-queue.json") {
+			continue
+		}
+		if rmErr := os.Remove(filepath.Join(stageDir, e.Name())); rmErr != nil {
+			return removed, fmt.Errorf("vmworker export: remove %s: %w", e.Name(), rmErr)
+		}
+		removed = append(removed, e.Name())
+	}
+	slices.Sort(removed)
+	return removed, nil
+}
+
+func formatTouchedGoFiles(ctx context.Context, stageDir, baseSHA string) ([]string, error) {
+	namesOut, _ := runGitOut(ctx, stageDir, "diff", "--name-only", baseSHA)
+	untrackedOut, _ := runGitOut(ctx, stageDir, "ls-files", "--others", "--exclude-standard")
+	seen := map[string]bool{}
+	var targets []string
+	for _, raw := range []string{namesOut, untrackedOut} {
+		for ln := range strings.SplitSeq(raw, "\n") {
+			rel := filepath.ToSlash(strings.TrimSpace(ln))
+			if rel == "" || seen[rel] || !strings.HasSuffix(rel, ".go") {
+				continue
+			}
+			// Never touch generated Dafny oracle files or local runs/ artifacts.
+			if strings.HasPrefix(rel, "internal/oracle/") || strings.HasPrefix(rel, "runs/") {
+				continue
+			}
+			full := filepath.Join(stageDir, filepath.FromSlash(rel))
+			// Use Lstat + IsRegular so symlinks pointing outside stageDir are never overwritten.
+			if st, err := os.Lstat(full); err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			seen[rel] = true
+			targets = append(targets, rel)
+		}
+	}
+	slices.Sort(targets)
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	args := append([]string{"-s", "-w", "--"}, targets...)
+	res, err := procx.Run(ctx, procx.Spec{
+		Bin:     "gofmt",
+		Args:    args,
+		Dir:     stageDir,
+		Timeout: 30 * time.Second,
+	})
+	if err != nil || res.ExitCode != 0 {
+		return nil, fmt.Errorf("vmworker export: gofmt failed (err=%v): %s", err, strings.TrimSpace(res.Stderr))
+	}
+	return targets, nil
+}
+
+func checkUntrackedArtifacts(ctx context.Context, stageDir string) error {
+	out, err := runGitOut(ctx, stageDir, "ls-files", "--others", "--exclude-standard")
+	if err != nil || out == "" {
+		return nil
+	}
+	var bad []string
+	for ln := range strings.SplitSeq(out, "\n") {
+		rel := strings.TrimSpace(ln)
+		if rel == "" {
+			continue
+		}
+		full := filepath.Join(stageDir, filepath.FromSlash(rel))
+		st, sErr := os.Lstat(full)
+		if sErr != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		if st.Size() > maxUntrackedFileBytes {
+			bad = append(bad, fmt.Sprintf("%s (%d bytes > %d)", rel, st.Size(), maxUntrackedFileBytes))
+			continue
+		}
+		if isBinaryFile(full) {
+			bad = append(bad, fmt.Sprintf("%s (binary file)", rel))
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("vmworker export: refusing to auto-stage suspicious untracked file(s): %s (remove them or pass --allow-binary)", strings.Join(bad, ", "))
+	}
+	return nil
+}
+
+func isBinaryFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	buf := make([]byte, 8192)
+	n, _ := io.ReadFull(f, buf)
+	return bytes.IndexByte(buf[:n], 0) >= 0
+}
+
+func ensureBranchCheckedOut(ctx context.Context, stageDir, branch string) error {
+	// If branch already exists locally, only switch to it if it points to the
+	// current HEAD (never silently discard or jump away from commits made on main).
+	if err := runGitOK(ctx, stageDir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		headSHA, hErr := runGitOut(ctx, stageDir, "rev-parse", "HEAD")
+		branchSHA, bErr := runGitOut(ctx, stageDir, "rev-parse", "refs/heads/"+branch)
+		if hErr != nil || bErr != nil || headSHA != branchSHA {
+			return fmt.Errorf("vmworker export: target branch %q already exists at %s (HEAD is %s); pass a new --branch name", branch, shortSHA(branchSHA), shortSHA(headSHA))
+		}
+		return runGitOK(ctx, stageDir, "checkout", "-q", branch)
+	}
+	return runGitOK(ctx, stageDir, "checkout", "-q", "-b", branch)
+}
+
+func inferRepoName(stageDir string) string {
+	raw, err := os.ReadFile(filepath.Join(stageDir, "go.mod"))
+	if err == nil {
+		for ln := range strings.SplitSeq(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+			t := strings.TrimSpace(ln)
+			if strings.HasPrefix(t, "module ") {
+				mod := strings.Trim(strings.TrimSpace(strings.TrimPrefix(t, "module ")), `"`)
+				parts := strings.Split(mod, "/")
+				if len(parts) > 0 && parts[len(parts)-1] != "" {
+					return parts[len(parts)-1]
+				}
+			}
+		}
+	}
+	return filepath.Base(stageDir)
+}
+
+func buildExportCIEnv() []string {
+	base := config.ScrubEnv(nil)
+	hasSpark := false
+	if st, err := os.Stat("/home/spark"); err == nil && st.IsDir() {
+		if os.MkdirAll("/home/spark/gotmp", 0o755) == nil {
+			hasSpark = true
+		}
+	}
+	env := make([]string, 0, len(base)+7)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "BASH_ENV=") ||
+			strings.HasPrefix(kv, "GOWORK=") ||
+			strings.HasPrefix(kv, "REQUIRE_LINT=") ||
+			strings.HasPrefix(kv, "GOPRIVATE=") ||
+			strings.HasPrefix(kv, "GONOSUMDB=") ||
+			(hasSpark && (strings.HasPrefix(kv, "GOTMPDIR=") || strings.HasPrefix(kv, "TMPDIR="))) {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env,
+		"BASH_ENV=",
+		"GOWORK=off",
+		"REQUIRE_LINT=1",
+		"GOPRIVATE=github.com/bdkaizer/*",
+		"GONOSUMDB=github.com/bdkaizer/*",
+	)
+	if hasSpark {
+		env = append(env, "GOTMPDIR=/home/spark/gotmp", "TMPDIR=/home/spark/gotmp")
+	}
+	return env
+}
+
+var (
+	rxTotalCov = regexp.MustCompile(`(?m)^total:\s+\(statements\)\s+([0-9]+(?:\.[0-9]+)?)%`)
+	rxTestPass = regexp.MustCompile(`(?m)^--- PASS:`)
+	rxTestFail = regexp.MustCompile(`(?m)^--- FAIL:`)
+)
+
+func parseCIMetrics(output string) (covPct float64, testPassed, testTotal int) {
+	if matches := rxTotalCov.FindAllStringSubmatch(output, -1); len(matches) > 0 {
+		last := matches[len(matches)-1]
+		if v, err := strconv.ParseFloat(last[1], 64); err == nil {
+			covPct = v
+		}
+	}
+	passed := len(rxTestPass.FindAllStringIndex(output, -1))
+	failed := len(rxTestFail.FindAllStringIndex(output, -1))
+	if passed+failed > 0 {
+		testPassed = passed
+		testTotal = passed + failed
+	}
+	return covPct, testPassed, testTotal
+}
+
+func computeDurationSec(startedAtUTC string, now time.Time) float64 {
+	if strings.TrimSpace(startedAtUTC) == "" {
+		return 0
+	}
+	t, err := time.Parse(time.RFC3339, startedAtUTC)
+	if err != nil {
+		return 0
+	}
+	d := now.Sub(t).Seconds()
+	if d < 0 {
+		return 0
+	}
+	return float64(int(d*10+0.5)) / 10.0
+}
+
+func parseLessonFlags(raw []string) []godev.VMResultLesson {
+	var out []godev.VMResultLesson
+	for _, item := range raw {
+		t := strings.TrimSpace(item)
+		if t == "" {
+			continue
+		}
+		parts := strings.SplitN(t, "|", 3)
+		switch len(parts) {
+		case 1:
+			out = append(out, godev.VMResultLesson{Lesson: strings.TrimSpace(parts[0])})
+		case 2:
+			out = append(out, godev.VMResultLesson{
+				Cue:    strings.TrimSpace(parts[0]),
+				Lesson: strings.TrimSpace(parts[1]),
+			})
+		default:
+			out = append(out, godev.VMResultLesson{
+				Cue:      strings.TrimSpace(parts[0]),
+				Lesson:   strings.TrimSpace(parts[1]),
+				Evidence: strings.TrimSpace(parts[2]),
+			})
+		}
+	}
+	return out
+}

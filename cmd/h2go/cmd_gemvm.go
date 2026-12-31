@@ -67,7 +67,7 @@ func runGemVMPackCmd(ctx context.Context, args []string, stdout, stderr io.Write
 	workspaceTar := fs.String("workspace-tar", "", "Path to cine-workspace.tar.gz")
 	reposRoot := fs.String("repos-root", "", "Parent directory of local git repos")
 	baseHarness := fs.String("base-harness", "", "Base harness directory for guardrails")
-	spannercg := fs.Bool("spannercg", true, "Recommend connect <repo>+ with local SQLite SpannerCG")
+	spannercg := fs.Bool("spannercg", true, "Include SpannerCG/gopls-mcp/h2go-mcp guidance in brief")
 	maxLessons := fs.Int("max-lessons", 0, "Maximum FTS5 domain lessons to embed (default from config or 5)")
 	dryRun := fs.Bool("dry-run", false, "Render brief without writing to disk or SQLite")
 	noBackup := fs.Bool("no-backup", false, "Skip automatic VACUUM INTO backup to Drive state/")

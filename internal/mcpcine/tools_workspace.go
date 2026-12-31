@@ -34,33 +34,53 @@ var reservedWorkerLedgers = []string{
 	"docs/REVIEW_LEDGER.md",
 }
 
-func runWorkspaceDiffAudit(ctx context.Context, s *Server, args json.RawMessage, _ *TaskHandle) (toolOutput, error) {
-	var a struct {
-		Repo    string `json:"repo"`
-		BaseRef string `json:"base_ref"`
-		Mode    string `json:"mode"`
+// WorkspaceDiffAuditOptions configures [AuditWorkspaceDiff].
+type WorkspaceDiffAuditOptions struct {
+	Repo             string
+	Dir              string
+	BaseRef          string
+	Mode             string
+	CheckWorkerFence bool
+}
+
+// WorkspaceDiffAuditResult holds the structured output of [AuditWorkspaceDiff].
+type WorkspaceDiffAuditResult struct {
+	Repo           string                `json:"repo"`
+	HeadSHA        string                `json:"head_sha"`
+	HasChanges     bool                  `json:"has_changes"`
+	ChangedFiles   []string              `json:"changed_files"`
+	LedgerWarnings []string              `json:"ledger_warnings,omitempty"`
+	VerdictClean   bool                  `json:"verdict_clean"`
+	VerdictError   string                `json:"verdict_error,omitempty"`
+	FilesScanned   int                   `json:"files_scanned"`
+	BlockingCount  int                   `json:"blocking_count"`
+	AdvisoryCount  int                   `json:"advisory_count"`
+	Findings       []godev.StaticFinding `json:"findings,omitempty"`
+	Summary        string                `json:"summary"`
+}
+
+// AuditWorkspaceDiff runs the shared Go AST static anti-pattern audit (AP-01..05),
+// answer-free grader-verdict taint scan, and optional worker ledger-fence check
+// against dir relative to opts.BaseRef (default "HEAD").
+func AuditWorkspaceDiff(ctx context.Context, opts WorkspaceDiffAuditOptions) (WorkspaceDiffAuditResult, error) {
+	dir := strings.TrimSpace(opts.Dir)
+	if dir == "" {
+		return WorkspaceDiffAuditResult{}, fmt.Errorf("mcpcine: audit dir is required")
 	}
-	if err := decode(args, &a); err != nil {
-		return toolOutput{}, err
-	}
-	dir, err := s.reg.RepoDir(a.Repo)
-	if err != nil {
-		return toolOutput{}, err
-	}
-	baseRef := strings.TrimSpace(a.BaseRef)
+	baseRef := strings.TrimSpace(opts.BaseRef)
 	if baseRef == "" {
 		baseRef = "HEAD"
 	} else if !validGitRef(baseRef) {
-		return toolOutput{}, fmt.Errorf("invalid base_ref %q", baseRef)
+		return WorkspaceDiffAuditResult{}, fmt.Errorf("invalid base_ref %q", baseRef)
 	}
-	mode := strings.TrimSpace(a.Mode)
+	mode := strings.TrimSpace(opts.Mode)
 	if mode == "" {
 		mode = godev.StaticAuditModeBlocking
 	}
 
 	headSHA, _ := gitTreeFingerprint(ctx, dir)
 	if headSHA == "" {
-		return toolOutput{}, fmt.Errorf("repository %s at %s is not a git checkout", a.Repo, dir)
+		return WorkspaceDiffAuditResult{}, fmt.Errorf("repository %s at %s is not a git checkout", opts.Repo, dir)
 	}
 
 	diffRes, err := procx.Run(ctx, procx.Spec{
@@ -70,7 +90,7 @@ func runWorkspaceDiffAudit(ctx context.Context, s *Server, args json.RawMessage,
 		Timeout: 15 * time.Second,
 	})
 	if err != nil || diffRes.ExitCode != 0 {
-		return toolOutput{}, fmt.Errorf("git diff %s failed: %s", baseRef, strings.TrimSpace(diffRes.Stderr))
+		return WorkspaceDiffAuditResult{}, fmt.Errorf("git diff %s failed: %s", baseRef, strings.TrimSpace(diffRes.Stderr))
 	}
 
 	namesRes, _ := procx.Run(ctx, procx.Spec{
@@ -85,6 +105,13 @@ func runWorkspaceDiffAudit(ctx context.Context, s *Server, args json.RawMessage,
 		Dir:     dir,
 		Timeout: 10 * time.Second,
 	})
+
+	trackedChanged := map[string]bool{}
+	for ln := range strings.SplitSeq(namesRes.Stdout, "\n") {
+		if f := filepath.ToSlash(strings.TrimSpace(ln)); f != "" {
+			trackedChanged[f] = true
+		}
+	}
 
 	seenFiles := map[string]bool{}
 	var changed []string
@@ -104,7 +131,7 @@ func runWorkspaceDiffAudit(ctx context.Context, s *Server, args json.RawMessage,
 	var synthPatch bytes.Buffer
 	synthPatch.WriteString(diffRes.Stdout)
 	for _, rel := range changed {
-		if !strings.HasSuffix(rel, ".go") || strings.Contains(namesRes.Stdout, rel) {
+		if !strings.HasSuffix(rel, ".go") || trackedChanged[rel] {
 			continue
 		}
 		rawFile, rErr := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
@@ -122,7 +149,7 @@ func runWorkspaceDiffAudit(ctx context.Context, s *Server, args json.RawMessage,
 
 	auditRep, err := godev.AnalyzeStaticAntiPatterns(dir, synthPatch.Bytes(), mode)
 	if err != nil {
-		return toolOutput{}, fmt.Errorf("static AST audit: %w", err)
+		return WorkspaceDiffAuditResult{}, fmt.Errorf("static AST audit: %w", err)
 	}
 
 	verdictClean := true
@@ -141,7 +168,7 @@ func runWorkspaceDiffAudit(ctx context.Context, s *Server, args json.RawMessage,
 	}
 
 	var ledgerWarnings []string
-	if s.role == RoleWorker {
+	if opts.CheckWorkerFence {
 		for _, rel := range changed {
 			if slices.Contains(reservedWorkerLedgers, rel) {
 				ledgerWarnings = append(ledgerWarnings, fmt.Sprintf("%s modified in worker role (orchestrator owns shared ledgers in parallel batches)", rel))
@@ -153,23 +180,10 @@ func runWorkspaceDiffAudit(ctx context.Context, s *Server, args json.RawMessage,
 	if len(findings) > 16 {
 		findings = findings[:16]
 	}
-	data := map[string]any{
-		"repo":            a.Repo,
-		"head_sha":        headSHA,
-		"has_changes":     len(changed) > 0,
-		"changed_files":   changed,
-		"ledger_warnings": ledgerWarnings,
-		"verdict_clean":   verdictClean,
-		"verdict_error":   verdictErr,
-		"files_scanned":   auditRep.FilesScanned,
-		"blocking_count":  auditRep.BlockingCount,
-		"advisory_count":  auditRep.AdvisoryCount,
-		"findings":        findings,
-	}
 
 	var md strings.Builder
 	fmt.Fprintf(&md, "Diff audit on `%s` (`%s`): %d changed file(s), %d blocking / %d advisory AST finding(s).",
-		a.Repo, headSHA[:min(7, len(headSHA))], len(changed), auditRep.BlockingCount, auditRep.AdvisoryCount)
+		opts.Repo, headSHA[:min(7, len(headSHA))], len(changed), auditRep.BlockingCount, auditRep.AdvisoryCount)
 	if !verdictClean {
 		fmt.Fprintf(&md, "\n- **BLOCKING TAINT**: %s", verdictErr)
 	}
@@ -179,7 +193,60 @@ func runWorkspaceDiffAudit(ctx context.Context, s *Server, args json.RawMessage,
 	for _, f := range findings[:min(8, len(findings))] {
 		fmt.Fprintf(&md, "\n- [%s/%s] `%s:%d` %s — %s", f.RuleID, f.Severity, f.File, f.Line, f.Title, f.SuggestedFix)
 	}
-	return toolOutput{Summary: md.String(), Data: data}, nil
+
+	return WorkspaceDiffAuditResult{
+		Repo:           opts.Repo,
+		HeadSHA:        headSHA,
+		HasChanges:     len(changed) > 0,
+		ChangedFiles:   changed,
+		LedgerWarnings: ledgerWarnings,
+		VerdictClean:   verdictClean,
+		VerdictError:   verdictErr,
+		FilesScanned:   auditRep.FilesScanned,
+		BlockingCount:  auditRep.BlockingCount,
+		AdvisoryCount:  auditRep.AdvisoryCount,
+		Findings:       findings,
+		Summary:        md.String(),
+	}, nil
+}
+
+func runWorkspaceDiffAudit(ctx context.Context, s *Server, args json.RawMessage, _ *TaskHandle) (toolOutput, error) {
+	var a struct {
+		Repo    string `json:"repo"`
+		BaseRef string `json:"base_ref"`
+		Mode    string `json:"mode"`
+	}
+	if err := decode(args, &a); err != nil {
+		return toolOutput{}, err
+	}
+	dir, err := s.reg.RepoDir(a.Repo)
+	if err != nil {
+		return toolOutput{}, err
+	}
+	res, err := AuditWorkspaceDiff(ctx, WorkspaceDiffAuditOptions{
+		Repo:             a.Repo,
+		Dir:              dir,
+		BaseRef:          a.BaseRef,
+		Mode:             a.Mode,
+		CheckWorkerFence: s.role == RoleWorker,
+	})
+	if err != nil {
+		return toolOutput{}, err
+	}
+	data := map[string]any{
+		"repo":            res.Repo,
+		"head_sha":        res.HeadSHA,
+		"has_changes":     res.HasChanges,
+		"changed_files":   res.ChangedFiles,
+		"ledger_warnings": res.LedgerWarnings,
+		"verdict_clean":   res.VerdictClean,
+		"verdict_error":   res.VerdictError,
+		"files_scanned":   res.FilesScanned,
+		"blocking_count":  res.BlockingCount,
+		"advisory_count":  res.AdvisoryCount,
+		"findings":        res.Findings,
+	}
+	return toolOutput{Summary: res.Summary, Data: data}, nil
 }
 
 func runPatchExport(ctx context.Context, s *Server, args json.RawMessage, _ *TaskHandle) (toolOutput, error) {

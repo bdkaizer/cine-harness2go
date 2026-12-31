@@ -94,7 +94,7 @@ func TestGemVMPackAndIngestEndToEnd(t *testing.T) {
 	if !strings.Contains(packed.BriefMarkdown, "REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh") {
 		t.Fatalf("brief missing REQUIRE_LINT=1 verification command")
 	}
-	if !strings.Contains(packed.ConnectCommand, "connect demo-repo+") {
+	if !strings.Contains(packed.ConnectCommand, "connect brief vm-20261225-001") {
 		t.Fatalf("unexpected connect command: %q", packed.ConnectCommand)
 	}
 	if _, err := os.Stat(packed.BriefPath); err != nil {
@@ -216,8 +216,8 @@ func TestVMResultReportPlainStringLessonsAndBriefRFC3339(t *testing.T) {
 	}
 
 	brief := renderVMBriefMarkdown("vm-20261225-001", "cine-fx", "general", "feat/demo", "d413af3b97be210576f4c81ceb5af2566e7052e1", "feat: demo", "greenfield", true, "Do work", nil, "")
-	if !strings.Contains(brief, `"created_at_utc"`) || !strings.Contains(brief, "RFC3339") {
-		t.Fatalf("expected brief template to pin RFC3339 created_at_utc, got:\n%s", brief)
+	if !strings.Contains(brief, "h2go-vm start --brief downloads/vm-20261225-001.md") || !strings.Contains(brief, "h2go-vm export /tmp/work/vm-20261225-001") {
+		t.Fatalf("expected brief template to use h2go-vm start/export, got:\n%s", brief)
 	}
 	if !strings.Contains(brief, "Required 4-Phase Greenfield Execution Workflow") {
 		t.Fatalf("expected greenfield brief to contain 4-phase workflow section, got:\n%s", brief)

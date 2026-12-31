@@ -23,6 +23,12 @@
 #     for one-shot SpannerCG MCP queries from bash
 #   - Compiles `/tmp/h2go/bin/convergence-queue` offline from cine-tools.bundle (< 1s)
 #   - Installs `/tmp/h2go/bin/golangci-lint` v2.15.0 (verified tarball -> go install fallback)
+#   - Installs `/tmp/h2go/bin/h2go` + `/tmp/h2go/bin/h2go-vm` (`h2go vm <status|start|export>`)
+#     and `/tmp/h2go/bin/h2go-mcp` (`_mcp-cine --role worker`)
+#   - Hydrates private `github.com/bdkaizer/*` modules into GOMODCACHE offline via
+#     `go mod edit -json` + in-memory `GIT_CONFIG_COUNT` (zero `~/.gitconfig` mutation)
+#   - Parallelizes Stage 1 cold boot (Node/spannercg, golangci-lint, gopls) and
+#     short-circuits warm re-runs in <1s via `/tmp/h2go/.boot-stamp` (bypass with `--refresh` or `--force`)
 #   - Installs `/tmp/h2go/bin/gopls` + `/tmp/h2go/bin/gopls-mcp` one-shot CLI wrapper over
 #     `gopls mcp` (`diag`, `api`, `refs`, `context`, `search`, `rename`, `workspace`, `vulncheck`)
 #
@@ -63,6 +69,7 @@
 #   --graph-dir PATH              Unified shadow workspace dir (default: /tmp/cine-graph-all)
 #   --per-repo                    Index each repo in-place instead of unified shadow workspace
 #   --refresh                     Sync edited files from --repos-dir into shadow graph and re-index
+#   --force                       Bypass warm-boot SHA-256 stamp and re-run all bootstrap steps
 #   --node-version VER            Pin Node 22 version (default: auto-select latest v22.x)
 #   --golangci-lint-version VER   Pin golangci-lint v2 version (default: v2.15.0)
 #   --gopls-version VER           Pin gopls version (default: v0.25.0)
@@ -84,8 +91,17 @@ if ! command -v go >/dev/null 2>&1; then
   fi
   unset _latest_go_bin
 fi
+if [[ -d /home/spark ]]; then
+  mkdir -p /home/spark/gotmp
+  export GOTMPDIR="${GOTMPDIR:-/home/spark/gotmp}"
+  export TMPDIR="${TMPDIR:-/home/spark/gotmp}"
+fi
+export GOPRIVATE="${GOPRIVATE:-github.com/bdkaizer/*}"
+export GONOSUMDB="${GONOSUMDB:-github.com/bdkaizer/*}"
+export GOWORK="${GOWORK:-off}"
 
 UA='Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)'
+BOOT_SCRIPT_REV="v3.2-h2go-vm"
 H2GO_BIN_DIR="${H2GO_BIN_DIR:-${CINE_BIN_DIR:-/tmp/h2go/bin}}"
 RUNTIME_DIR="${RUNTIME_DIR:-/tmp/spannercg-runtime}"
 RUNTIME_TAR="${RUNTIME_TAR:-}"
@@ -103,13 +119,14 @@ SKIP_GOPLS=0
 SKIP_H2GO=0
 PER_REPO=0
 REFRESH=0
+FORCE=0
 
 log()  { printf '[h2go-gemvm] %s\n' "$*"; }
 warn() { printf '[h2go-gemvm] WARN: %s\n' "$*" >&2; }
 die()  { printf '[h2go-gemvm] ERROR: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,72p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -126,6 +143,7 @@ while [[ $# -gt 0 ]]; do
     --graph-dir)              GRAPH_DIR="$2"; shift 2 ;;
     --per-repo)               PER_REPO=1; shift ;;
     --refresh)                REFRESH=1; shift ;;
+    --force)                  FORCE=1; shift ;;
     --node-version)           NODE_VERSION="$2"; shift 2 ;;
     --golangci-lint-version)  GOLANGCI_LINT_VERSION="$2"; shift 2 ;;
     --gopls-version)          GOPLS_VERSION="$2"; shift 2 ;;
@@ -144,41 +162,264 @@ if [[ "$H2GO_BIN_DIR" == "/tmp/h2go/bin" && ! -e "/tmp/cine-bin" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Step 1: Bootstrap Node 22 + @google-cloud/spannercg (idempotent, no sudo)
+# Fast warm-boot check (<1s when bundle/SCIP archives and toolchain are unchanged)
 # ---------------------------------------------------------------------------
-if [[ -n "$RUNTIME_TAR" && -f "$RUNTIME_TAR" && ! -x "$RUNTIME_DIR/spannercg/node_modules/.bin/spannercg" ]]; then
-  log "Extracting pre-built runtime from ${RUNTIME_TAR}..."
-  tar -xf "$RUNTIME_TAR" -C "$RUNTIME_DIR"
+BOOT_STAMP_FILE="$(dirname "$H2GO_BIN_DIR")/.boot-stamp"
+file_sha256() {
+  local p="$1"
+  if [[ -n "$p" && -f "$p" ]]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum "$p" | awk '{print $1}'
+    else
+      stat -c '%s:%Y' "$p" 2>/dev/null || echo "present"
+    fi
+  else
+    echo "none"
+  fi
+}
+
+CURRENT_BOOT_STAMP="${BOOT_SCRIPT_REV}|bundle=$(file_sha256 "$BUNDLE_TAR")|scip=$(file_sha256 "$SCIP_TAR")|scip_dir=${SCIP_DIR}|repos_dir=${REPOS_DIR}|graph=${GRAPH_DIR}|bin=${H2GO_BIN_DIR}|rt=${RUNTIME_DIR}|filter=${REPOS_FILTER}|per_repo=${PER_REPO}|gl=${GOLANGCI_LINT_VERSION}|gopls=${GOPLS_VERSION}|skip_gl=${SKIP_GOLANGCI_LINT}|skip_gopls=${SKIP_GOPLS}|skip_h2go=${SKIP_H2GO}"
+if [[ "$REFRESH" -eq 0 && "$FORCE" -eq 0 && -f "$BOOT_STAMP_FILE" ]]; then
+  if [[ "$(cat "$BOOT_STAMP_FILE" 2>/dev/null || true)" == "$CURRENT_BOOT_STAMP" ]]; then
+    _warm_ok=1
+    [[ -x "${H2GO_BIN_DIR}/cg-explore" ]] || _warm_ok=0
+    if [[ "$PER_REPO" -eq 0 && ! -d "${GRAPH_DIR}/.spannercg" ]]; then _warm_ok=0; fi
+    if [[ "$SKIP_GOLANGCI_LINT" -eq 0 && ! -x "${H2GO_BIN_DIR}/golangci-lint" ]]; then _warm_ok=0; fi
+    if [[ "$SKIP_GOPLS" -eq 0 && ( ! -x "${H2GO_BIN_DIR}/gopls" || ! -x "${H2GO_BIN_DIR}/gopls-mcp" ) ]]; then _warm_ok=0; fi
+    if [[ "$SKIP_H2GO" -eq 0 && ( ! -x "${H2GO_BIN_DIR}/h2go" || ! -x "${H2GO_BIN_DIR}/h2go-vm" || ! -x "${H2GO_BIN_DIR}/h2go-mcp" ) ]]; then _warm_ok=0; fi
+    if [[ "$_warm_ok" -eq 1 ]]; then
+      log "GemVM toolchain warm-cached (<1s): ${H2GO_BIN_DIR}"
+      exit 0
+    fi
+  fi
 fi
 
-if [[ ! -x "$RUNTIME_DIR/node/bin/node" ]]; then
-  mkdir -p "$RUNTIME_DIR/node"
-  if [[ -z "$NODE_VERSION" ]]; then
-    NODE_VERSION="$(curl -fsSL -A "$UA" https://nodejs.org/dist/index.json | python3 -c '
+# ---------------------------------------------------------------------------
+# Stage 1 (Parallel Cold Boot): Node/SpannerCG, golangci-lint, and gopls binary
+# ---------------------------------------------------------------------------
+install_node_spannercg() {
+  if [[ -n "$RUNTIME_TAR" && -f "$RUNTIME_TAR" && ! -x "$RUNTIME_DIR/spannercg/node_modules/.bin/spannercg" ]]; then
+    log "Extracting pre-built runtime from ${RUNTIME_TAR}..."
+    tar -xf "$RUNTIME_TAR" -C "$RUNTIME_DIR"
+  fi
+
+  if [[ ! -x "$RUNTIME_DIR/node/bin/node" ]]; then
+    mkdir -p "$RUNTIME_DIR/node"
+    local nv="$NODE_VERSION"
+    if [[ -z "$nv" ]]; then
+      nv="$(curl -fsSL -A "$UA" https://nodejs.org/dist/index.json | python3 -c '
 import json, sys
 for entry in json.load(sys.stdin):
     if entry["version"].startswith("v22."):
         print(entry["version"])
         break
 ')"
+    fi
+    [[ -n "$nv" ]] || die "Failed to resolve Node v22.x version"
+    log "Installing Node ${nv} (linux-x64) into ${RUNTIME_DIR}/node..."
+    curl -fsSL -A "$UA" "https://nodejs.org/dist/${nv}/node-${nv}-linux-x64.tar.xz" \
+      | tar -xJf - --strip-components=1 -C "$RUNTIME_DIR/node"
   fi
-  [[ -n "$NODE_VERSION" ]] || die "Failed to resolve Node v22.x version"
-  log "Installing Node ${NODE_VERSION} (linux-x64) into ${RUNTIME_DIR}/node..."
-  curl -fsSL -A "$UA" "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz" \
-    | tar -xJf - --strip-components=1 -C "$RUNTIME_DIR/node"
+
+  export PATH="${H2GO_BIN_DIR}:${RUNTIME_DIR}/node/bin:${RUNTIME_DIR}/spannercg/node_modules/.bin:${RUNTIME_DIR}/bin:${PATH}"
+
+  if [[ ! -x "$RUNTIME_DIR/spannercg/node_modules/.bin/spannercg" ]]; then
+    mkdir -p "$RUNTIME_DIR/spannercg"
+    log "Installing @google-cloud/spannercg into ${RUNTIME_DIR}/spannercg..."
+    npm install --prefix "$RUNTIME_DIR/spannercg" --no-audit --no-fund --loglevel=error @google-cloud/spannercg
+  fi
+
+  ln -sf "$RUNTIME_DIR/node/bin/node" "${H2GO_BIN_DIR}/node"
+  ln -sf "$RUNTIME_DIR/spannercg/node_modules/.bin/spannercg" "${H2GO_BIN_DIR}/spannercg"
+  log "Runtime ready: node $(node -v), spannercg $(spannercg --version)"
+}
+
+golangci_lint_compatible() {
+  local bin="$1"
+  [[ -x "$bin" ]] || return 1
+  local out
+  out="$("$bin" --version 2>/dev/null || true)"
+  [[ -n "$out" ]] || return 1
+  if command -v go >/dev/null 2>&1; then
+    local host_minor lint_minor
+    host_minor="$(go env GOVERSION 2>/dev/null | sed -nE 's/^go1\.([0-9]+).*/\1/p')"
+    lint_minor="$(printf '%s\n' "$out" | sed -nE 's/.*built with go1\.([0-9]+).*/\1/p')"
+    if [[ -n "$host_minor" && -n "$lint_minor" && "$lint_minor" -lt "$host_minor" ]]; then
+      return 1
+    fi
+  fi
+  return 0
+}
+
+install_golangci_lint_bin() {
+  local gl_target="${H2GO_BIN_DIR}/golangci-lint"
+  local gl_ver="${GOLANGCI_LINT_VERSION}"
+  local gl_ver_no_v="${gl_ver#v}"
+  local gl_sha256_v2150_amd64="9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea"
+
+  if golangci_lint_compatible "$gl_target"; then
+    log "golangci-lint already ready: $("$gl_target" --version 2>/dev/null)"
+  elif command -v golangci-lint >/dev/null 2>&1 && golangci_lint_compatible "$(command -v golangci-lint)"; then
+    ln -sf "$(command -v golangci-lint)" "$gl_target"
+    log "Linked existing golangci-lint into ${gl_target}: $("$gl_target" --version 2>/dev/null)"
+  else
+    local gl_arch=""
+    case "$(uname -m)" in
+      x86_64|amd64)  gl_arch="amd64" ;;
+      aarch64|arm64) gl_arch="arm64" ;;
+    esac
+    local gl_installed=0
+
+    if [[ -n "$gl_arch" ]] && command -v curl >/dev/null 2>&1; then
+      local gl_tmp gl_tar gl_url gl_hash_ok got_hash gl_cand
+      gl_tmp="$(mktemp -d /tmp/golangci-lint-dl.XXXXXX)"
+      gl_tar="${gl_tmp}/golangci-lint.tar.gz"
+      gl_url="https://github.com/golangci/golangci-lint/releases/download/${gl_ver}/golangci-lint-${gl_ver_no_v}-linux-${gl_arch}.tar.gz"
+      log "Installing golangci-lint ${gl_ver} (linux-${gl_arch}) from release tarball..."
+      if curl -fsSL --max-time 45 -A "$UA" -o "$gl_tar" "$gl_url" 2>/dev/null; then
+        gl_hash_ok=1
+        if [[ "$gl_ver" == "v2.15.0" && "$gl_arch" == "amd64" ]] && command -v sha256sum >/dev/null 2>&1; then
+          got_hash="$(sha256sum "$gl_tar" | awk '{print tolower($1)}')"
+          if [[ "$got_hash" != "$gl_sha256_v2150_amd64" ]]; then
+            warn "golangci-lint tarball SHA-256 mismatch (got ${got_hash}); falling back to go install"
+            gl_hash_ok=0
+          fi
+        fi
+        if [[ "$gl_hash_ok" -eq 1 ]] && tar -xzf "$gl_tar" -C "$gl_tmp" 2>/dev/null; then
+          gl_cand="${gl_tmp}/golangci-lint-${gl_ver_no_v}-linux-${gl_arch}/golangci-lint"
+          if [[ -f "$gl_cand" ]]; then
+            chmod 0755 "$gl_cand"
+            if golangci_lint_compatible "$gl_cand"; then
+              mv -f "$gl_cand" "$gl_target"
+              gl_installed=1
+              log "Installed golangci-lint via tarball: $("$gl_target" --version 2>/dev/null)"
+            else
+              warn "Prebuilt golangci-lint ${gl_ver} was built with an older Go toolchain; falling back to go install"
+            fi
+          fi
+        fi
+      else
+        warn "Failed to download golangci-lint ${gl_ver} tarball; falling back to go install"
+      fi
+      rm -rf "$gl_tmp"
+    fi
+
+    if [[ "$gl_installed" -eq 0 ]] && command -v go >/dev/null 2>&1 && [[ "${GOPROXY:-}" != "off" ]]; then
+      log "Installing golangci-lint ${gl_ver} via go install into ${H2GO_BIN_DIR}..."
+      if GOBIN="$H2GO_BIN_DIR" GOWORK=off go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${gl_ver}"; then
+        if golangci_lint_compatible "$gl_target"; then
+          gl_installed=1
+          log "Installed golangci-lint via go install: $("$gl_target" --version 2>/dev/null)"
+        fi
+      else
+        warn "go install golangci-lint@${gl_ver} failed"
+      fi
+    fi
+
+    if [[ "$gl_installed" -eq 0 ]]; then
+      warn "golangci-lint could not be installed into ${gl_target}"
+    fi
+  fi
+
+  if [[ -x "$gl_target" && -d "${RUNTIME_DIR}/bin" ]]; then
+    ln -sf "$gl_target" "${RUNTIME_DIR}/bin/golangci-lint"
+  fi
+}
+
+install_gopls_bin() {
+  local gopls_target="${H2GO_BIN_DIR}/gopls"
+  if [[ -x "$gopls_target" ]] && "$gopls_target" version >/dev/null 2>&1; then
+    log "gopls already ready: $("$gopls_target" version 2>/dev/null | head -n 1)"
+    return 0
+  fi
+  local existing_gopls=""
+  if command -v gopls >/dev/null 2>&1 && [[ "$(command -v gopls)" != "$gopls_target" ]]; then
+    existing_gopls="$(command -v gopls)"
+  else
+    local _cand
+    for _cand in \
+      "$HOME/go/bin/gopls" \
+      "$HOME/.local/bin/gopls" \
+      /home/spark/go*/go/bin/gopls \
+      /home/spark/go*/bin/gopls \
+      /home/spark/sdk/go/bin/gopls; do
+      if [[ -x "$_cand" ]]; then
+        existing_gopls="$_cand"
+        break
+      fi
+    done
+  fi
+
+  if [[ -n "$existing_gopls" ]] && "$existing_gopls" mcp -help >/dev/null 2>&1; then
+    ln -sf "$existing_gopls" "$gopls_target"
+    log "Linked existing gopls into ${gopls_target}: $("$gopls_target" version 2>/dev/null | head -n 1)"
+  elif command -v go >/dev/null 2>&1 && [[ "${GOPROXY:-}" != "off" ]]; then
+    log "Installing golang.org/x/tools/gopls@${GOPLS_VERSION} into ${H2GO_BIN_DIR}..."
+    if GOBIN="$H2GO_BIN_DIR" GOWORK=off go install "golang.org/x/tools/gopls@${GOPLS_VERSION}" \
+       || GOBIN="$H2GO_BIN_DIR" GOWORK=off go install "golang.org/x/tools/gopls@latest"; then
+      log "Installed gopls: $("$gopls_target" version 2>/dev/null | head -n 1)"
+    else
+      warn "go install gopls failed"
+    fi
+  else
+    warn "gopls not found and GOPROXY=off; skipping gopls binary install"
+  fi
+}
+
+STAGE1_LOG_DIR="$(mktemp -d /tmp/h2go-stage1.XXXXXX)"
+PID_NODE=""
+PID_GL=""
+PID_GOPLS=""
+cleanup_stage1() {
+  for _p in "$PID_NODE" "$PID_GL" "$PID_GOPLS"; do
+    if [[ -n "$_p" ]] && kill -0 "$_p" 2>/dev/null; then
+      kill "$_p" 2>/dev/null || true
+      wait "$_p" 2>/dev/null || true
+    fi
+  done
+  rm -rf "$STAGE1_LOG_DIR"
+}
+trap cleanup_stage1 EXIT
+
+install_node_spannercg >"${STAGE1_LOG_DIR}/node.log" 2>&1 &
+PID_NODE=$!
+
+if [[ "$SKIP_GOLANGCI_LINT" -eq 0 ]]; then
+  install_golangci_lint_bin >"${STAGE1_LOG_DIR}/gl.log" 2>&1 &
+  PID_GL=$!
+fi
+
+if [[ "$SKIP_GOPLS" -eq 0 ]]; then
+  install_gopls_bin >"${STAGE1_LOG_DIR}/gopls.log" 2>&1 &
+  PID_GOPLS=$!
+fi
+
+NODE_RC=0
+wait "$PID_NODE" || NODE_RC=$?
+cat "${STAGE1_LOG_DIR}/node.log"
+if [[ "$NODE_RC" -ne 0 ]]; then
+  die "Node/spannercg bootstrap failed (exit ${NODE_RC})"
+fi
+
+if [[ -n "$PID_GL" ]]; then
+  GL_RC=0
+  wait "$PID_GL" || GL_RC=$?
+  cat "${STAGE1_LOG_DIR}/gl.log"
+  if [[ "$GL_RC" -ne 0 ]]; then
+    warn "golangci-lint background install exited ${GL_RC} (continuing)"
+  fi
+fi
+
+if [[ -n "$PID_GOPLS" ]]; then
+  GOPLS_RC=0
+  wait "$PID_GOPLS" || GOPLS_RC=$?
+  cat "${STAGE1_LOG_DIR}/gopls.log"
+  if [[ "$GOPLS_RC" -ne 0 ]]; then
+    warn "gopls background install exited ${GOPLS_RC} (continuing)"
+  fi
 fi
 
 export PATH="${H2GO_BIN_DIR}:${RUNTIME_DIR}/node/bin:${RUNTIME_DIR}/spannercg/node_modules/.bin:${RUNTIME_DIR}/bin:${PATH}"
-
-if [[ ! -x "$RUNTIME_DIR/spannercg/node_modules/.bin/spannercg" ]]; then
-  mkdir -p "$RUNTIME_DIR/spannercg"
-  log "Installing @google-cloud/spannercg into ${RUNTIME_DIR}/spannercg..."
-  npm install --prefix "$RUNTIME_DIR/spannercg" --no-audit --no-fund --loglevel=error @google-cloud/spannercg
-fi
-
-ln -sf "$RUNTIME_DIR/node/bin/node" "${H2GO_BIN_DIR}/node"
-ln -sf "$RUNTIME_DIR/spannercg/node_modules/.bin/spannercg" "${H2GO_BIN_DIR}/spannercg"
-log "Runtime ready: node $(node -v), spannercg $(spannercg --version)"
 
 # ---------------------------------------------------------------------------
 # Step 2: Install cg-explore one-shot SpannerCG MCP query helper into /tmp/h2go/bin
@@ -447,7 +688,7 @@ fi
 # ---------------------------------------------------------------------------
 # Step 5: Build shared `convergence-queue` CLI into /tmp/h2go/bin (pure Go stdlib)
 # ---------------------------------------------------------------------------
-if [[ ! -x "${H2GO_BIN_DIR}/convergence-queue" ]] && command -v go >/dev/null 2>&1; then
+if [[ ( ! -x "${H2GO_BIN_DIR}/convergence-queue" || "$FORCE" -eq 1 || "$REFRESH" -eq 0 ) ]] && command -v go >/dev/null 2>&1; then
   CQ_SRC=""
   CQ_TMP=""
   if [[ -n "${REPO_PATHS[cine-tools]:-}" && -d "${REPO_PATHS[cine-tools]}/cmd/convergence-queue" ]]; then
@@ -469,142 +710,10 @@ if [[ ! -x "${H2GO_BIN_DIR}/convergence-queue" ]] && command -v go >/dev/null 2>
 fi
 
 # ---------------------------------------------------------------------------
-# Step 6: Install `golangci-lint` v2 into /tmp/h2go/bin (tarball -> go install)
-# ---------------------------------------------------------------------------
-golangci_lint_compatible() {
-  local bin="$1"
-  [[ -x "$bin" ]] || return 1
-  local out
-  out="$("$bin" --version 2>/dev/null || true)"
-  [[ -n "$out" ]] || return 1
-  if command -v go >/dev/null 2>&1; then
-    local host_minor lint_minor
-    host_minor="$(go env GOVERSION 2>/dev/null | sed -nE 's/^go1\.([0-9]+).*/\1/p')"
-    lint_minor="$(printf '%s\n' "$out" | sed -nE 's/.*built with go1\.([0-9]+).*/\1/p')"
-    if [[ -n "$host_minor" && -n "$lint_minor" && "$lint_minor" -lt "$host_minor" ]]; then
-      return 1
-    fi
-  fi
-  return 0
-}
-
-if [[ "$SKIP_GOLANGCI_LINT" -eq 0 ]]; then
-  GL_TARGET="${H2GO_BIN_DIR}/golangci-lint"
-  GL_VER="${GOLANGCI_LINT_VERSION}"
-  GL_VER_NO_V="${GL_VER#v}"
-  GL_SHA256_V2150_AMD64="9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea"
-
-  if golangci_lint_compatible "$GL_TARGET"; then
-    log "golangci-lint already ready: $("$GL_TARGET" --version 2>/dev/null)"
-  elif command -v golangci-lint >/dev/null 2>&1 && golangci_lint_compatible "$(command -v golangci-lint)"; then
-    ln -sf "$(command -v golangci-lint)" "$GL_TARGET"
-    log "Linked existing golangci-lint into ${GL_TARGET}: $("$GL_TARGET" --version 2>/dev/null)"
-  else
-    GL_ARCH=""
-    case "$(uname -m)" in
-      x86_64|amd64)  GL_ARCH="amd64" ;;
-      aarch64|arm64) GL_ARCH="arm64" ;;
-    esac
-    GL_INSTALLED=0
-
-    # Tier 1: Fast prebuilt GitHub release tarball (with SHA-256 check for pinned v2.15.0 amd64).
-    if [[ -n "$GL_ARCH" ]] && command -v curl >/dev/null 2>&1; then
-      GL_TMP="$(mktemp -d /tmp/golangci-lint-dl.XXXXXX)"
-      GL_TAR="${GL_TMP}/golangci-lint.tar.gz"
-      GL_URL="https://github.com/golangci/golangci-lint/releases/download/${GL_VER}/golangci-lint-${GL_VER_NO_V}-linux-${GL_ARCH}.tar.gz"
-      log "Installing golangci-lint ${GL_VER} (linux-${GL_ARCH}) from release tarball..."
-      if curl -fsSL --max-time 45 -A "$UA" -o "$GL_TAR" "$GL_URL" 2>/dev/null; then
-        GL_HASH_OK=1
-        if [[ "$GL_VER" == "v2.15.0" && "$GL_ARCH" == "amd64" ]] && command -v sha256sum >/dev/null 2>&1; then
-          GOT_HASH="$(sha256sum "$GL_TAR" | awk '{print tolower($1)}')"
-          if [[ "$GOT_HASH" != "$GL_SHA256_V2150_AMD64" ]]; then
-            warn "golangci-lint tarball SHA-256 mismatch (got ${GOT_HASH}); falling back to go install"
-            GL_HASH_OK=0
-          fi
-        fi
-        if [[ "$GL_HASH_OK" -eq 1 ]] && tar -xzf "$GL_TAR" -C "$GL_TMP" 2>/dev/null; then
-          GL_CAND="${GL_TMP}/golangci-lint-${GL_VER_NO_V}-linux-${GL_ARCH}/golangci-lint"
-          if [[ -f "$GL_CAND" ]]; then
-            chmod 0755 "$GL_CAND"
-            if golangci_lint_compatible "$GL_CAND"; then
-              mv -f "$GL_CAND" "$GL_TARGET"
-              GL_INSTALLED=1
-              log "Installed golangci-lint via tarball: $("$GL_TARGET" --version 2>/dev/null)"
-            else
-              warn "Prebuilt golangci-lint ${GL_VER} was built with an older Go toolchain; falling back to go install"
-            fi
-          fi
-        fi
-      else
-        warn "Failed to download golangci-lint ${GL_VER} tarball; falling back to go install"
-      fi
-      rm -rf "$GL_TMP"
-    fi
-
-    # Tier 2: Build natively via `go install` with the VM's Go toolchain.
-    if [[ "$GL_INSTALLED" -eq 0 ]] && command -v go >/dev/null 2>&1 && [[ "${GOPROXY:-}" != "off" ]]; then
-      log "Installing golangci-lint ${GL_VER} via go install into ${H2GO_BIN_DIR}..."
-      if GOBIN="$H2GO_BIN_DIR" GOWORK=off go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GL_VER}"; then
-        if golangci_lint_compatible "$GL_TARGET"; then
-          GL_INSTALLED=1
-          log "Installed golangci-lint via go install: $("$GL_TARGET" --version 2>/dev/null)"
-        fi
-      else
-        warn "go install golangci-lint@${GL_VER} failed"
-      fi
-    fi
-
-    if [[ "$GL_INSTALLED" -eq 0 ]]; then
-      warn "golangci-lint could not be installed into ${GL_TARGET}"
-    fi
-  fi
-
-  if [[ -x "$GL_TARGET" && -d "${RUNTIME_DIR}/bin" ]]; then
-    ln -sf "$GL_TARGET" "${RUNTIME_DIR}/bin/golangci-lint"
-  fi
-fi
-
-# ---------------------------------------------------------------------------
-# Step 7: Install `gopls` + `gopls-mcp` CLI wrapper into /tmp/h2go/bin
+# Step 6: Install `gopls-mcp` CLI wrapper into /tmp/h2go/bin
+# (golangci-lint & gopls binaries were installed in parallel during Stage 1)
 # ---------------------------------------------------------------------------
 if [[ "$SKIP_GOPLS" -eq 0 ]]; then
-  GOPLS_TARGET="${H2GO_BIN_DIR}/gopls"
-  if [[ -x "$GOPLS_TARGET" ]] && "$GOPLS_TARGET" version >/dev/null 2>&1; then
-    log "gopls already ready: $("$GOPLS_TARGET" version 2>/dev/null | head -n 1)"
-  else
-    EXISTING_GOPLS=""
-    if command -v gopls >/dev/null 2>&1 && [[ "$(command -v gopls)" != "$GOPLS_TARGET" ]]; then
-      EXISTING_GOPLS="$(command -v gopls)"
-    else
-      for _cand in \
-        "$HOME/go/bin/gopls" \
-        "$HOME/.local/bin/gopls" \
-        /home/spark/go*/go/bin/gopls \
-        /home/spark/go*/bin/gopls \
-        /home/spark/sdk/go/bin/gopls; do
-        if [[ -x "$_cand" ]]; then
-          EXISTING_GOPLS="$_cand"
-          break
-        fi
-      done
-    fi
-
-    if [[ -n "$EXISTING_GOPLS" ]] && "$EXISTING_GOPLS" mcp -help >/dev/null 2>&1; then
-      ln -sf "$EXISTING_GOPLS" "$GOPLS_TARGET"
-      log "Linked existing gopls into ${GOPLS_TARGET}: $("$GOPLS_TARGET" version 2>/dev/null | head -n 1)"
-    elif command -v go >/dev/null 2>&1 && [[ "${GOPROXY:-}" != "off" ]]; then
-      log "Installing golang.org/x/tools/gopls@${GOPLS_VERSION} into ${H2GO_BIN_DIR}..."
-      if GOBIN="$H2GO_BIN_DIR" GOWORK=off go install "golang.org/x/tools/gopls@${GOPLS_VERSION}" \
-         || GOBIN="$H2GO_BIN_DIR" GOWORK=off go install "golang.org/x/tools/gopls@latest"; then
-        log "Installed gopls: $("$GOPLS_TARGET" version 2>/dev/null | head -n 1)"
-      else
-        warn "go install gopls failed"
-      fi
-    else
-      warn "gopls not found and GOPROXY=off; skipping gopls binary install"
-    fi
-  fi
-
   cat << 'GOPLS_MCP_EOF' > "${H2GO_BIN_DIR}/gopls-mcp"
 #!/usr/bin/env bash
 # gopls-mcp — One-shot CLI wrapper around `gopls mcp` (Google's official Go MCP server).
@@ -894,7 +1003,7 @@ fi
 # ---------------------------------------------------------------------------
 if [[ "$SKIP_H2GO" -eq 0 ]]; then
   H2GO_TARGET="${H2GO_BIN_DIR}/h2go"
-  if [[ ! -x "$H2GO_TARGET" ]] && command -v go >/dev/null 2>&1; then
+  if [[ ( ! -x "$H2GO_TARGET" || "$FORCE" -eq 1 || "$REFRESH" -eq 0 ) ]] && command -v go >/dev/null 2>&1; then
     H2GO_SRC=""
     H2GO_TMP=""
     if [[ -n "${REPO_PATHS[cine-harness2go]:-}" && -d "${REPO_PATHS[cine-harness2go]}/cmd/h2go" ]]; then
@@ -1431,7 +1540,112 @@ PY_EOF
 H2GO_MCP_EOF
   chmod 0755 "${H2GO_BIN_DIR}/h2go-mcp"
   log "Installed h2go-mcp CLI wrapper: ${H2GO_BIN_DIR}/h2go-mcp"
+
+  cat << 'H2GO_VM_EOF' > "${H2GO_BIN_DIR}/h2go-vm"
+#!/usr/bin/env bash
+# h2go-vm — Pure-Go GemVM lifecycle wrapper (`h2go vm <status|start|export>`).
+# Installed in /tmp/h2go/bin/h2go-vm by spannercg-omni-boot-gemvm.sh.
+set -euo pipefail
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_latest_go_bin="$(ls -d /home/spark/go*/go/bin 2>/dev/null | sort -V | tail -n 1 || true)"
+if [[ -n "$_latest_go_bin" && -x "$_latest_go_bin/go" ]]; then
+  export PATH="${SELF_DIR}:/tmp/h2go/bin:${_latest_go_bin}:${PATH}"
+elif [[ -x /home/spark/sdk/go/bin/go ]]; then
+  export PATH="${SELF_DIR}:/tmp/h2go/bin:/home/spark/sdk/go/bin:${PATH}"
+else
+  export PATH="${SELF_DIR}:/tmp/h2go/bin:${PATH}"
 fi
+unset _latest_go_bin
+if [[ -d /home/spark ]]; then
+  mkdir -p /home/spark/gotmp
+  export GOTMPDIR="${GOTMPDIR:-/home/spark/gotmp}"
+  export TMPDIR="${TMPDIR:-/home/spark/gotmp}"
+fi
+export GOPRIVATE="${GOPRIVATE:-github.com/bdkaizer/*}"
+export GONOSUMDB="${GONOSUMDB:-github.com/bdkaizer/*}"
+export GOWORK="${GOWORK:-off}"
+exec "${SELF_DIR}/h2go" vm "$@"
+H2GO_VM_EOF
+  chmod 0755 "${H2GO_BIN_DIR}/h2go-vm"
+  log "Installed h2go-vm CLI wrapper: ${H2GO_BIN_DIR}/h2go-vm"
+fi
+
+# ---------------------------------------------------------------------------
+# Step 9: Offline private `github.com/bdkaizer/*` GOMODCACHE hydration
+# Uses `go mod edit -json` + in-memory `GIT_CONFIG_COUNT` (zero ~/.gitconfig edits)
+# ---------------------------------------------------------------------------
+hydrate_private_gomodcache() {
+  command -v go >/dev/null 2>&1 || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+
+  declare -A seen_deps=()
+  for rname in $(printf '%s\n' "${!REPO_PATHS[@]}" | sort); do
+    local rdir="${REPO_PATHS[$rname]}"
+    [[ -f "${rdir}/go.mod" ]] || continue
+    local mod_json
+    mod_json="$(cd "$rdir" && GOWORK=off go mod edit -json 2>/dev/null || true)"
+    [[ -n "$mod_json" ]] || continue
+    while IFS=$'\t' read -r dep_path dep_ver; do
+      [[ -n "$dep_path" && -n "$dep_ver" ]] || continue
+      seen_deps["${dep_path}@${dep_ver}"]=1
+    done < <(printf '%s' "$mod_json" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for req in data.get("Require") or []:
+    p = req.get("Path", "")
+    v = req.get("Version", "")
+    if p.startswith("github.com/bdkaizer/") and v:
+        print(f"{p}\t{v}")
+')
+  done
+
+  if [[ ${#seen_deps[@]} -eq 0 ]]; then
+    return 0
+  fi
+
+  local mod_cache
+  mod_cache="$(go env GOMODCACHE 2>/dev/null || true)"
+  for dep_spec in $(printf '%s\n' "${!seen_deps[@]}" | sort); do
+    local mod_path="${dep_spec%@*}"
+    local mod_ver="${dep_spec#*@}"
+    local dep_repo="${mod_path#github.com/bdkaizer/}"
+    dep_repo="${dep_repo%%/*}"
+    if [[ -n "$mod_cache" && -d "${mod_cache}/${mod_path}@${mod_ver}" ]]; then
+      continue
+    fi
+    local local_dep="${REPO_PATHS[$dep_repo]:-}"
+    if [[ -z "$local_dep" || ! -d "${local_dep}/.git" ]]; then
+      warn "Private Go dependency ${dep_spec} has no hydrated local repo for ${dep_repo}; skipping offline cache"
+      continue
+    fi
+    log "Hydrating private Go module ${dep_spec} offline from ${local_dep}..."
+    if ! (
+      cd /tmp
+      GIT_CONFIG_COUNT=3 \
+      GIT_CONFIG_KEY_0="url.file://${local_dep}.insteadOf" \
+      GIT_CONFIG_VALUE_0="https://github.com/bdkaizer/${dep_repo}.git" \
+      GIT_CONFIG_KEY_1="url.file://${local_dep}.insteadOf" \
+      GIT_CONFIG_VALUE_1="https://github.com/bdkaizer/${dep_repo}" \
+      GIT_CONFIG_KEY_2="protocol.file.allow" \
+      GIT_CONFIG_VALUE_2="always" \
+      GOPRIVATE="github.com/bdkaizer/*" \
+      GONOPROXY="github.com/bdkaizer/*" \
+      GONOSUMDB="github.com/bdkaizer/*" \
+      GOWORK=off \
+      go mod download "${dep_spec}"
+    ); then
+      warn "Offline go mod download failed for ${dep_spec}"
+    fi
+  done
+}
+
+hydrate_private_gomodcache
+
+# Record warm-boot stamp for <1s subsequent invocations in this VM.
+printf '%s\n' "$CURRENT_BOOT_STAMP" > "${BOOT_STAMP_FILE}.tmp.$$" && mv -f "${BOOT_STAMP_FILE}.tmp.$$" "$BOOT_STAMP_FILE"
 
 log "GemVM toolchain ready in ${H2GO_BIN_DIR}:"
 log "  export PATH=\"${H2GO_BIN_DIR}:\$PATH\""
