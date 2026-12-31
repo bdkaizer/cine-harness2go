@@ -66,16 +66,17 @@ Legacy Docker / Spanner Omni (`127.0.0.1:15000` and per-repo `spannercg.json`) i
   4. Offline-compiled `/tmp/h2go/bin/convergence-queue` (from `cine-tools.bundle` in `< 1s`)
   5. Verified `/tmp/h2go/bin/golangci-lint` `v2.15.0`
   6. Official Go language MCP server `/tmp/h2go/bin/gopls` + `/tmp/h2go/bin/gopls-mcp` (`diag`, `api`, `refs`, `context`, `search`, `rename`, `workspace`, `vulncheck`)
-  7. Native `/tmp/h2go/bin/h2go` + `/tmp/h2go/bin/h2go-mcp` worker-role `cine-mcp` wrapper (`audit`, `ci`, `export`, `vocab`, `impact`, `plan`, `backlog`)
-- **Querying SpannerCG, `gopls-mcp`, & `h2go-mcp` on GemVM:**
+  7. Native `/tmp/h2go/bin/h2go`, `/tmp/h2go/bin/h2go-vm` (`h2go vm <status|start|export>` lifecycle helper), and `/tmp/h2go/bin/h2go-mcp` worker-role `cine-mcp` wrapper (`audit`, `ci`, `export`, `vocab`, `impact`, `plan`, `backlog`)
+  8. Automatic offline private `github.com/bdkaizer/*` `GOMODCACHE` hydration + `<1s` warm-boot SHA-256 stamp (`/tmp/h2go/.boot-stamp`)
+- **Querying SpannerCG, `gopls-mcp`, `h2go-mcp`, & `h2go-vm` on GemVM:**
   ```bash
   export PATH="/tmp/h2go/bin:$PATH"
+  h2go-vm status
+  h2go-vm start --repo cine-fx          # Case 2 interactive (or --brief downloads/vm-<id>.md for Case 1)
   cg-explore /tmp/cine-graph-all "Mailbox.Renew Supervisor"
   gopls-mcp api "$WORKDIR/cine-fx" github.com/bdkaizer/cine-domain/pkg/cine
   gopls-mcp diag "$WORKDIR/cine-fx"
-  h2go-mcp audit "$WORKDIR/cine-fx" --base main
-  h2go-mcp ci "$WORKDIR/cine-fx"
-  h2go-mcp export "$WORKDIR/cine-fx" --branch feat/my-change --title "feat: ..."
+  h2go-vm export "$STAGE_DIR" --branch feat/my-change --title "feat: ..."
   ```
 - **Refreshing After Edits in `$WORKDIR`:**
   ```bash

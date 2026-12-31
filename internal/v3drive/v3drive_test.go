@@ -539,14 +539,19 @@ func TestGemVMH2GoMCPWrapperAuditCIReceiptAndExport(t *testing.T) {
 	}
 	// Verify h2go-connect.md was synced cleanly to gem/git/h2go-connect.md.
 	connectRaw, err := os.ReadFile(filepath.Join(gemRoot, "git", "h2go-connect.md"))
-	if err != nil || !strings.Contains(string(connectRaw), "name: h2go-connect") || !strings.Contains(string(connectRaw), "h2go-mcp export") {
-		t.Fatalf("expected synced h2go-connect.md with h2go-mcp export, err=%v", err)
+	if err != nil || !strings.Contains(string(connectRaw), "name: h2go-connect") || !strings.Contains(string(connectRaw), "h2go-vm export") {
+		t.Fatalf("expected synced h2go-connect.md with h2go-vm export, err=%v", err)
 	}
 
 	bootPath := filepath.Join(gemRoot, "git", "spannercg-omni-boot-gemvm.sh")
 	bootRaw, err := os.ReadFile(bootPath)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Verify the h2go-vm wrapper script block is embedded cleanly.
+	if !strings.Contains(string(bootRaw), "cat << 'H2GO_VM_EOF' > \"${H2GO_BIN_DIR}/h2go-vm\"\n") ||
+		!strings.Contains(string(bootRaw), "\nH2GO_VM_EOF\n") {
+		t.Fatalf("spannercg-omni-boot-gemvm.sh missing H2GO_VM_EOF wrapper block")
 	}
 	const startMarker = "cat << 'H2GO_MCP_EOF' > \"${H2GO_BIN_DIR}/h2go-mcp\"\n"
 	const endMarker = "\nH2GO_MCP_EOF\n"

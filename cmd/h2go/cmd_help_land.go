@@ -88,6 +88,8 @@ func subcommandsForGroup(cmd string) []string {
 		return []string{"land", "status", "sync", "pack", "export", "apply", "graph-sync"}
 	case "gemvm":
 		return []string{"pack", "ingest", "land", "status", "integrate"}
+	case "vm":
+		return []string{"status", "start", "export"}
 	case "config":
 		return []string{"init", "install", "validate", "show", "schema", "mcp-snippet"}
 	case "db":
