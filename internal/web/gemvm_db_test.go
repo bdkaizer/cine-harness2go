@@ -179,7 +179,7 @@ func TestWebGemVMAndSQLiteDBEndpoints(t *testing.T) {
 	bakReq.Host = "127.0.0.1:8787"
 	bakReq.Header.Set("Content-Type", "application/json")
 	srv.Handler().ServeHTTP(rec, bakReq)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "charness-latest.db") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "h2go-latest.db") {
 		t.Fatalf("POST /api/db/backup = %d %s", rec.Code, rec.Body.String())
 	}
 

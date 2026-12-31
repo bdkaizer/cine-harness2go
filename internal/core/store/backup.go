@@ -28,9 +28,9 @@ type BackupResult struct {
 
 // BackupTo creates an atomic, self-contained, zero-WAL snapshot of the SQLite
 // database via `VACUUM INTO` in a local temp file, then atomically writes:
-//   - `<dstDir>/charness-latest.db`
-//   - `<dstDir>/charness-latest.db.sha256`
-//   - `<dstDir>/charness-<YYYYMMDD-HHMMSSZ>.db`
+//   - `<dstDir>/h2go-latest.db`
+//   - `<dstDir>/h2go-latest.db.sha256`
+//   - `<dstDir>/h2go-<YYYYMMDD-HHMMSSZ>.db`
 //
 // Older timestamped snapshots beyond `keep` (default 10) are pruned.
 func (s *Store) BackupTo(ctx context.Context, dstDir string, keep int) (BackupResult, error) {
@@ -48,13 +48,13 @@ func (s *Store) BackupTo(ctx context.Context, dstDir string, keep int) (BackupRe
 		return BackupResult{}, fmt.Errorf("store: create backup dir %s: %w", dstDir, err)
 	}
 
-	tmpDir, err := os.MkdirTemp("", "charness-vacuum-*")
+	tmpDir, err := os.MkdirTemp("", "h2go-vacuum-*")
 	if err != nil {
 		return BackupResult{}, fmt.Errorf("store: create temp dir for vacuum: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	tmpSnap := filepath.Join(tmpDir, "charness-snapshot.db")
+	tmpSnap := filepath.Join(tmpDir, "h2go-snapshot.db")
 	escaped := strings.ReplaceAll(tmpSnap, "'", "''")
 	if _, err := s.db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); err != nil {
 		return BackupResult{}, fmt.Errorf("store: VACUUM INTO failed: %w", err)
@@ -68,9 +68,9 @@ func (s *Store) BackupTo(ctx context.Context, dstDir string, keep int) (BackupRe
 	now := time.Now().UTC()
 	ts := now.Format("20060102-150405Z")
 
-	latestPath := filepath.Join(dstDir, "charness-latest.db")
-	shaPath := filepath.Join(dstDir, "charness-latest.db.sha256")
-	snapPath := filepath.Join(dstDir, fmt.Sprintf("charness-%s.db", ts))
+	latestPath := filepath.Join(dstDir, "h2go-latest.db")
+	shaPath := filepath.Join(dstDir, "h2go-latest.db.sha256")
+	snapPath := filepath.Join(dstDir, fmt.Sprintf("h2go-%s.db", ts))
 
 	if err := fsx.AtomicWrite(snapPath, raw, 0o644); err != nil {
 		return BackupResult{}, fmt.Errorf("store: write snapshot %s: %w", snapPath, err)
@@ -78,7 +78,7 @@ func (s *Store) BackupTo(ctx context.Context, dstDir string, keep int) (BackupRe
 	if err := fsx.AtomicWrite(latestPath, raw, 0o644); err != nil {
 		return BackupResult{}, fmt.Errorf("store: write latest %s: %w", latestPath, err)
 	}
-	shaLine := fmt.Sprintf("%s  charness-latest.db\n", digest)
+	shaLine := fmt.Sprintf("%s  h2go-latest.db\n", digest)
 	if err := fsx.AtomicWrite(shaPath, []byte(shaLine), 0o644); err != nil {
 		return BackupResult{}, fmt.Errorf("store: write sha256 %s: %w", shaPath, err)
 	}
@@ -95,7 +95,7 @@ func (s *Store) BackupTo(ctx context.Context, dstDir string, keep int) (BackupRe
 	}, nil
 }
 
-var rxSnapshotFile = regexp.MustCompile(`^charness-\d{8}-\d{6}Z\.db$`)
+var rxSnapshotFile = regexp.MustCompile(`^h2go-\d{8}-\d{6}Z\.db$`)
 
 func pruneOldSnapshots(dstDir string, keep int) int {
 	entries, err := os.ReadDir(dstDir)
@@ -186,4 +186,74 @@ func RestoreFrom(ctx context.Context, snapshotPath, targetPath string) error {
 	_ = os.Remove(absTarget + "-wal")
 	_ = os.Remove(absTarget + "-shm")
 	return nil
+}
+
+// MigrateLegacyDB atomically copies legacyPath (e.g. `charness.db`) into
+// targetPath (e.g. `h2go.db`) via SQLite `VACUUM INTO` when targetPath does not
+// exist yet and legacyPath exists. All WAL frames from legacyPath are preserved
+// cleanly while legacyPath itself is left untouched as a fallback.
+func MigrateLegacyDB(ctx context.Context, legacyPath, targetPath string) (bool, error) {
+	legacyPath = strings.TrimSpace(legacyPath)
+	targetPath = strings.TrimSpace(targetPath)
+	if legacyPath == "" || targetPath == "" {
+		return false, nil
+	}
+	absLegacy, err := filepath.Abs(legacyPath)
+	if err != nil {
+		return false, err
+	}
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return false, err
+	}
+	if absLegacy == absTarget {
+		return false, nil
+	}
+	if _, err := os.Stat(absTarget); err == nil {
+		return false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("store: stat target db %s: %w", absTarget, err)
+	}
+	if st, err := os.Stat(absLegacy); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("store: stat legacy db %s: %w", absLegacy, err)
+	} else if st.IsDir() {
+		return false, nil
+	}
+	if IsDrivePath(absTarget) {
+		return false, fmt.Errorf("%w: %s", ErrDriveMountPath, absTarget)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "h2go-migrate-*")
+	if err != nil {
+		return false, fmt.Errorf("store: create temp dir for migration: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	srcDB, err := sql.Open("sqlite", absLegacy)
+	if err != nil {
+		return false, fmt.Errorf("store: open legacy db %s: %w", absLegacy, err)
+	}
+	defer func() { _ = srcDB.Close() }()
+	_, _ = srcDB.ExecContext(ctx, `PRAGMA busy_timeout = 5000`)
+
+	tmpSnap := filepath.Join(tmpDir, "migrated.db")
+	escaped := strings.ReplaceAll(tmpSnap, "'", "''")
+	if _, err := srcDB.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped)); err != nil {
+		return false, fmt.Errorf("store: migrate legacy db VACUUM INTO failed: %w", err)
+	}
+
+	raw, err := os.ReadFile(tmpSnap)
+	if err != nil {
+		return false, fmt.Errorf("store: read migrated snapshot: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(absTarget), 0o755); err != nil {
+		return false, fmt.Errorf("store: create target db dir: %w", err)
+	}
+	if err := fsx.AtomicWrite(absTarget, raw, 0o644); err != nil {
+		return false, fmt.Errorf("store: write migrated db %s: %w", absTarget, err)
+	}
+	return true, nil
 }

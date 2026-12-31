@@ -58,7 +58,7 @@ Post-hoc evaluation (`h2go judge`) is strictly isolated from refinement and sele
 
 ## SQLite Store, `gemvm` & Web UI
 
-- **SQLite (`h2go db`):** Manages `~/.local/share/cine-harness2go/charness.db` (`migrate`, `status`, `backup`, `restore`, `lessons`), with rolling backups to `db_backup_dir`.
+- **SQLite (`h2go db`):** Manages `~/.local/share/cine-harness2go/h2go.db` (`migrate`, `status`, `backup`, `restore`, `lessons`), with rolling backups to `db_backup_dir`.
 - **Gemini VM handoff (`h2go gemvm`):** Packs workspace bundles (`pack-workspace`), ingests/verifies `.patch` + `.meta.json` packages from `gemvm.out_dir`, and lands verified branches (`h2go gemvm land`).
 - **Web UI (`h2go web`):** Launches a local browser UI for inspecting `charness.json`, launching jobs, comparing evals, reviewing `gemvm` runs, and managing promotions.
 

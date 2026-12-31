@@ -18,12 +18,18 @@ func runVMCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return code
 	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: h2go vm <status|start|export> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: h2go vm <status|next|start|export|vocab|impact|plan|backlog|audit> [flags]")
 		_, _ = fmt.Fprintln(stdout, "")
-		_, _ = fmt.Fprintln(stdout, "Inside-GemVM worker lifecycle (aliased as `h2go-vm` in /tmp/h2go/bin):")
-		_, _ = fmt.Fprintln(stdout, "  status  Inspect bundle manifest, repo backlogs, pending Gram briefs, and local VM stages")
-		_, _ = fmt.Fprintln(stdout, "  start   Clone an isolated /tmp/work/<stage-id> checkout (Case 1 --brief or Case 2 --repo)")
-		_, _ = fmt.Fprintln(stdout, "  export  Format, audit, commit, run CI + receipt, and populate /tmp/gem-out/<stage-id>/ (alias: pack)")
+		_, _ = fmt.Fprintln(stdout, "Inside-GemVM worker lifecycle & code/ledger intelligence (aliased as `h2go-vm` in /tmp/h2go/bin):")
+		_, _ = fmt.Fprintln(stdout, "  status   Inspect bundle manifest, repo backlogs, pending Gram briefs, and local VM stages")
+		_, _ = fmt.Fprintln(stdout, "  next     Case 1 queue driver: start next pending vm-*.md brief (supports --only lane pinning)")
+		_, _ = fmt.Fprintln(stdout, "  start    Clone an isolated /tmp/work/<stage-id> checkout (Case 1 --brief or Case 2 --repo)")
+		_, _ = fmt.Fprintln(stdout, "  export   Format, audit, commit, run CI + heartbeat + receipt, and populate /tmp/gem-out/<stage-id>/ (alias: pack)")
+		_, _ = fmt.Fprintln(stdout, "  vocab    Search cine-domain GLOSSARY.md and schemas/*.schema.json")
+		_, _ = fmt.Fprintln(stdout, "  impact   Run SpannerCG blast-radius analysis for one or more symbols")
+		_, _ = fmt.Fprintln(stdout, "  plan     Read a repository's PLAN.md (optionally filtered by section heading)")
+		_, _ = fmt.Fprintln(stdout, "  backlog  Read a repository's docs/REVIEW_BACKLOG.md (deferred|resolved|all)")
+		_, _ = fmt.Fprintln(stdout, "  audit    Run AP-01..05 AST + answer-free taint + ledger diff audit")
 		return 0
 	}
 
@@ -32,12 +38,24 @@ func runVMCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	switch sub {
 	case "status":
 		return runVMStatusCmd(ctx, rest, stdout, stderr)
+	case "next":
+		return runVMNextCmd(ctx, rest, stdout, stderr)
 	case "start":
 		return runVMStartCmd(ctx, rest, stdout, stderr)
 	case "export", "pack":
 		return runVMExportCmd(ctx, rest, stdout, stderr)
+	case "vocab":
+		return runVMVocabCmd(ctx, rest, stdout, stderr)
+	case "impact":
+		return runVMImpactCmd(ctx, rest, stdout, stderr)
+	case "plan":
+		return runVMPlanCmd(ctx, rest, stdout, stderr)
+	case "backlog":
+		return runVMBacklogCmd(ctx, rest, stdout, stderr)
+	case "audit":
+		return runVMAuditCmd(ctx, rest, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "h2go vm: unknown subcommand %q (expected status, start, export)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go vm: unknown subcommand %q (expected status, next, start, export, vocab, impact, plan, backlog, audit)\n", sub)
 		return 2
 	}
 }
@@ -151,6 +169,15 @@ func runVMExportCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	allowBinary := fs.Bool("allow-binary", false, "Allow staging untracked binary or >2 MiB files")
 	noResult := fs.Bool("no-result", false, "Skip writing <stem>.result.json sidecar")
 	timeoutSec := fs.Int("ci-timeout-sec", 0, "Optional CI timeout in seconds (default 1800)")
+	heartbeatSec := fs.Int("heartbeat-sec", 300, "CI proof-of-life heartbeat interval in seconds (<=0 disables)")
+	nextFlag := fs.Bool("next", false, "After export succeeds, automatically start the next pending Case 1 brief")
+	onlyFlag := fs.String("only", "", "Optional comma-separated dispatch IDs for multi-tab lane pinning (with --next)")
+	inDir := fs.String("in-dir", "", "Optional local directory containing downloaded vm-*.md briefs (with --next)")
+	inNames := fs.String("in-names", "", "Optional comma-separated filenames from gdrive/gem/git/in/ (with --next)")
+	outNames := fs.String("out-names", "", "Optional comma-separated filenames from gdrive/gem/git/out/ (with --next)")
+	bundlesDir := fs.String("bundles-dir", vmworker.DefaultBundlesDir, "Directory containing <repo>.bundle (with --next)")
+	reposRoot := fs.String("repos-root", vmworker.DefaultReposRoot, "Directory containing hydrated repo checkouts (with --next)")
+	workRoot := fs.String("work-root", vmworker.DefaultWorkRoot, "Parent directory for isolated stage clones (with --next)")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	if err := fs.Parse(parseArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -175,6 +202,15 @@ func runVMExportCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	if *timeoutSec > 0 {
 		ciTimeout = time.Duration(*timeoutSec) * time.Second
 	}
+	hbInterval := time.Duration(*heartbeatSec) * time.Second
+	if *heartbeatSec <= 0 {
+		hbInterval = -1
+	}
+
+	var eventOut io.Writer
+	if !*asJSON {
+		eventOut = stdout
+	}
 
 	res, err := vmworker.Export(ctx, vmworker.ExportOptions{
 		StageDir:          stageDir,
@@ -194,6 +230,83 @@ func runVMExportCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		AllowBinary:       *allowBinary,
 		NoResult:          *noResult,
 		CITimeout:         ciTimeout,
+		HeartbeatInterval: hbInterval,
+		EventOut:          eventOut,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if *nextFlag {
+		nextRes, nErr := vmworker.Next(ctx, vmworker.NextOptions{
+			InDir:      *inDir,
+			InNames:    splitCSV(*inNames),
+			OutDir:     *outDir,
+			OutNames:   splitCSV(*outNames),
+			Only:       splitCSV(*onlyFlag),
+			BundlesDir: *bundlesDir,
+			ReposRoot:  *reposRoot,
+			WorkRoot:   *workRoot,
+			StateDir:   *stateDir,
+			Out:        eventOut,
+		})
+		if nErr != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", nErr)
+			return 1
+		}
+		if *asJSON {
+			enc, _ := json.MarshalIndent(map[string]any{"export": res, "next": nextRes}, "", "  ")
+			_, _ = fmt.Fprintln(stdout, string(enc))
+			return 0
+		}
+		_, _ = fmt.Fprint(stdout, vmworker.FormatExport(res))
+		_, _ = fmt.Fprintln(stdout, "")
+		_, _ = fmt.Fprint(stdout, vmworker.FormatNext(nextRes))
+		return 0
+	}
+	if *asJSON {
+		enc, _ := json.MarshalIndent(res, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(enc))
+		return 0
+	}
+	_, _ = fmt.Fprint(stdout, vmworker.FormatExport(res))
+	return 0
+}
+
+func runVMNextCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("h2go vm next", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inDir := fs.String("in-dir", "", "Local directory containing downloaded vm-*.md briefs")
+	inNames := fs.String("in-names", "", "Optional comma-separated filenames from gdrive/gem/git/in/")
+	outDir := fs.String("out-dir", "", "Optional local outbox directory")
+	outNames := fs.String("out-names", "", "Optional comma-separated filenames from gdrive/gem/git/out/")
+	only := fs.String("only", "", "Optional comma-separated dispatch IDs for multi-tab lane pinning")
+	bundlesDir := fs.String("bundles-dir", vmworker.DefaultBundlesDir, "Directory containing <repo>.bundle")
+	reposRoot := fs.String("repos-root", vmworker.DefaultReposRoot, "Directory containing hydrated repo checkouts")
+	workRoot := fs.String("work-root", vmworker.DefaultWorkRoot, "Parent directory for isolated stage clones")
+	stateDir := fs.String("state-dir", vmworker.DefaultStateDir, "State directory for stage bookkeeping")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	var eventOut io.Writer
+	if !*asJSON {
+		eventOut = stdout
+	}
+	res, err := vmworker.Next(ctx, vmworker.NextOptions{
+		InDir:      *inDir,
+		InNames:    splitCSV(*inNames),
+		OutDir:     *outDir,
+		OutNames:   splitCSV(*outNames),
+		Only:       splitCSV(*only),
+		BundlesDir: *bundlesDir,
+		ReposRoot:  *reposRoot,
+		WorkRoot:   *workRoot,
+		StateDir:   *stateDir,
+		Out:        eventOut,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -204,7 +317,187 @@ func runVMExportCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		_, _ = fmt.Fprintln(stdout, string(enc))
 		return 0
 	}
-	_, _ = fmt.Fprint(stdout, vmworker.FormatExport(res))
+	_, _ = fmt.Fprint(stdout, vmworker.FormatNext(res))
+	return 0
+}
+
+func runVMVocabCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("h2go vm vocab", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	reposRoot := fs.String("repos-root", vmworker.DefaultReposRoot, "Directory containing hydrated cine-domain checkout")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	term := strings.Join(fs.Args(), " ")
+	out, err := vmworker.Vocab(ctx, vmworker.VocabOptions{
+		Term:      term,
+		ReposRoot: *reposRoot,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprint(stdout, out)
+	return 0
+}
+
+func runVMImpactCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var leadingTarget string
+	parseArgs := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		leadingTarget = args[0]
+		parseArgs = args[1:]
+	}
+	fs := flag.NewFlagSet("h2go vm impact", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	depth := fs.Int("depth", 2, "SpannerCG traversal depth (1..4)")
+	reposRoot := fs.String("repos-root", vmworker.DefaultReposRoot, "Directory containing hydrated repo checkouts")
+	graphDir := fs.String("graph-dir", vmworker.DefaultGraphDir, "Unified SQLite SpannerCG workspace directory")
+	if err := fs.Parse(parseArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	target := leadingTarget
+	symbols := fs.Args()
+	if target == "" && len(symbols) > 0 {
+		target = symbols[0]
+		symbols = symbols[1:]
+	}
+	out, err := vmworker.Impact(ctx, vmworker.ImpactOptions{
+		Target:    target,
+		Symbols:   symbols,
+		Depth:     *depth,
+		ReposRoot: *reposRoot,
+		GraphDir:  *graphDir,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprint(stdout, out)
+	return 0
+}
+
+func runVMPlanCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var leadingTarget string
+	parseArgs := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		leadingTarget = args[0]
+		parseArgs = args[1:]
+	}
+	fs := flag.NewFlagSet("h2go vm plan", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	reposRoot := fs.String("repos-root", vmworker.DefaultReposRoot, "Directory containing hydrated repo checkouts")
+	if err := fs.Parse(parseArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	target := leadingTarget
+	rest := fs.Args()
+	if target == "" && len(rest) > 0 {
+		target = rest[0]
+		rest = rest[1:]
+	}
+	out, err := vmworker.Plan(ctx, vmworker.PlanOptions{
+		Target:    target,
+		Section:   strings.Join(rest, " "),
+		ReposRoot: *reposRoot,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprint(stdout, out)
+	return 0
+}
+
+func runVMBacklogCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var leadingTarget string
+	parseArgs := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		leadingTarget = args[0]
+		parseArgs = args[1:]
+	}
+	fs := flag.NewFlagSet("h2go vm backlog", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bodies := fs.Bool("bodies", false, "Include full item bodies")
+	reposRoot := fs.String("repos-root", vmworker.DefaultReposRoot, "Directory containing hydrated repo checkouts")
+	if err := fs.Parse(parseArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	target := leadingTarget
+	rest := fs.Args()
+	if target == "" && len(rest) > 0 {
+		target = rest[0]
+		rest = rest[1:]
+	}
+	status := "deferred"
+	if len(rest) > 0 {
+		status = rest[0]
+	}
+	out, err := vmworker.Backlog(ctx, vmworker.BacklogOptions{
+		Target:        target,
+		Status:        status,
+		IncludeBodies: *bodies,
+		ReposRoot:     *reposRoot,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprint(stdout, out)
+	return 0
+}
+
+func runVMAuditCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var leadingTarget string
+	parseArgs := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		leadingTarget = args[0]
+		parseArgs = args[1:]
+	}
+	fs := flag.NewFlagSet("h2go vm audit", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	baseRef := fs.String("base", "main", "Base git ref to diff against")
+	mode := fs.String("mode", "blocking", "Static audit mode: blocking or advisory")
+	reposRoot := fs.String("repos-root", vmworker.DefaultReposRoot, "Directory containing hydrated repo checkouts")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	if err := fs.Parse(parseArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	target := leadingTarget
+	if target == "" && fs.NArg() > 0 {
+		target = fs.Arg(0)
+	}
+	res, summary, err := vmworker.Audit(ctx, vmworker.AuditOptions{
+		Target:    target,
+		BaseRef:   *baseRef,
+		Mode:      *mode,
+		ReposRoot: *reposRoot,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		enc, _ := json.MarshalIndent(res, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(enc))
+		return 0
+	}
+	_, _ = fmt.Fprint(stdout, summary)
 	return 0
 }
 

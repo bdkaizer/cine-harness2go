@@ -88,15 +88,19 @@ func (l *VMResultLesson) UnmarshalJSON(data []byte) error {
 // VMResultReport is the optional `<stem>.result.json` sidecar a Gemini VM run
 // may upload alongside `<stem>.patch` and `<stem>.meta.json`.
 type VMResultReport struct {
-	DispatchID  string           `json:"dispatch_id,omitempty"`
-	BriefID     string           `json:"brief_id,omitempty"`
-	CIPassed    bool             `json:"ci_passed"`
-	TestPassed  int              `json:"test_passed,omitempty"`
-	TestTotal   int              `json:"test_total,omitempty"`
-	CoveragePct float64          `json:"coverage_pct,omitempty"`
-	DurationSec float64          `json:"duration_sec,omitempty"`
-	Notes       string           `json:"notes,omitempty"`
-	Lessons     []VMResultLesson `json:"lessons,omitempty"`
+	DispatchID   string           `json:"dispatch_id,omitempty"`
+	BriefID      string           `json:"brief_id,omitempty"`
+	Host         string           `json:"host,omitempty"`
+	CIPassed     bool             `json:"ci_passed"`
+	TestPassed   int              `json:"test_passed,omitempty"`
+	TestTotal    int              `json:"test_total,omitempty"`
+	CoveragePct  float64          `json:"coverage_pct,omitempty"`
+	DurationSec  float64          `json:"duration_sec,omitempty"`
+	ASTBlocking  int              `json:"ast_blocking,omitempty"`
+	ASTAdvisory  int              `json:"ast_advisory,omitempty"`
+	VerdictClean *bool            `json:"verdict_clean,omitempty"`
+	Notes        string           `json:"notes,omitempty"`
+	Lessons      []VMResultLesson `json:"lessons,omitempty"`
 }
 
 // PackVMOptions configures `h2go gemvm pack`.
@@ -180,6 +184,7 @@ type LandVMOptions struct {
 	GemApply           GemApplyOptions
 	Force              bool
 	KeepResultSidecars bool
+	EventsLogPath      string // optional override for ~/cine/.log/events.log
 }
 
 // LandVMResult summarizes one `h2go gemvm land` run.
@@ -483,13 +488,12 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, w
 	}
 
 	fmt.Fprintf(&b, "\n## Verification & Outbound Export Contract (Workflow v3)\n\n")
-	fmt.Fprintf(&b, "1. Start the isolated stage clone via `h2go-vm` (clones `/tmp/cine-bundles/%s.bundle` into `/tmp/work/%s` at exact base `%s` on branch `%s` and saves stage metadata):\n", repo, dispatchID, short, branch)
-	fmt.Fprintf(&b, "   ```bash\n   /tmp/h2go/bin/h2go-vm start --brief downloads/%s.md\n   ```\n", dispatchID)
-	fmt.Fprintf(&b, "2. Implement, write thorough tests, and run a Pass 2 diff review (never run destructive `git reset --hard`, `git clean -fd`, or `git branch -D`).\n")
-	fmt.Fprintf(&b, "3. Run single-command export (cleans `.convergence-queue.json*`, formats touched Go files, runs `AP-01..05` AST + taint audit, commits, runs `REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh` + `ci_receipt`, and writes `.patch` + `.meta.json` + `.result.json` into `/tmp/gem-out/%s/`):\n", dispatchID)
-	fmt.Fprintf(&b, "   ```bash\n   /tmp/h2go/bin/h2go-vm export /tmp/work/%s --notes \"<concise summary>\"\n   ```\n", dispatchID)
-	fmt.Fprintf(&b, "   *(Pass repeatable `--lesson \"cue|lesson|evidence\"` flags if any reusable lesson emerged.)*\n")
-	fmt.Fprintf(&b, "4. Upload only the printed files from `/tmp/gem-out/%s/` to `gdrive/gem/git/out/` in one batch with `mime_type: \"application/octet-stream\"` (leave `gdrive/gem/git/in/%s.md` untouched).\n", dispatchID, dispatchID)
+	fmt.Fprintf(&b, "1. Start via `h2go-vm next --in-dir downloads` (or single-brief `h2go-vm start --brief downloads/%s.md`), which clones `/tmp/cine-bundles/%s.bundle` into `/tmp/work/%s` at exact base `%s` on branch `%s`.\n", dispatchID, repo, dispatchID, short, branch)
+	fmt.Fprintf(&b, "2. Implement, write thorough tests, and use pure-Go `h2go-vm` tools (`vocab`, `impact`, `plan`, `backlog`, `audit`) as needed (never run destructive `git reset --hard`, `git clean -fd`, or `git branch -D`).\n")
+	fmt.Fprintf(&b, "3. Run single-command export (cleans `.convergence-queue.json*`, formats touched Go files, runs `AP-01..05` AST + taint audit, commits, runs `REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh` + 5-min heartbeats + `ci_receipt`, and writes `.patch` + `.meta.json` + `.result.json` + `.audit.log` into `/tmp/gem-out/%s/`):\n", dispatchID)
+	fmt.Fprintf(&b, "   ```bash\n   /tmp/h2go/bin/h2go-vm export /tmp/work/%s --next --in-dir downloads --notes \"<concise summary>\"\n   ```\n", dispatchID)
+	fmt.Fprintf(&b, "   *(Pass `--only %s` in multi-tab simultaneous mode, and repeatable `--lesson \"cue|lesson|evidence\"` flags if any reusable lesson emerged.)*\n", dispatchID)
+	fmt.Fprintf(&b, "4. When `QUEUE_COMPLETE` prints, upload all listed files to `gdrive/gem/git/out/` in one batch with `mime_type: \"application/octet-stream\"` (leave `gdrive/gem/git/in/%s.md` untouched) and end with `ALL DONE — on Gram run h2go land`.\n", dispatchID)
 	_ = slug
 	return b.String()
 }
@@ -990,6 +994,12 @@ func LandVMOutputs(ctx context.Context, st *store.Store, opts LandVMOptions) (La
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	eventsLogPath := strings.TrimSpace(opts.EventsLogPath)
+	if eventsLogPath == "" {
+		if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+			eventsLogPath = filepath.Join(home, "cine", ".log", "events.log")
+		}
+	}
 	for _, it := range items {
 		if rec, gErr := st.GetDispatch(ctx, it.DispatchID); gErr == nil {
 			rec.Status = "integrated"
@@ -1002,14 +1012,44 @@ func LandVMOutputs(ctx context.Context, st *store.Store, opts LandVMOptions) (La
 			}
 		}
 		res.LandedCount++
-		if !opts.KeepResultSidecars && !gaOpts.KeepPatch && !gaOpts.NoPush && strings.HasSuffix(it.PatchPath, ".patch") {
-			resSidecar := strings.TrimSuffix(it.PatchPath, ".patch") + ".result.json"
-			if rmErr := os.Remove(resSidecar); rmErr == nil {
-				res.ResultsCleaned++
+		if strings.HasSuffix(it.PatchPath, ".patch") {
+			auditSidecar := strings.TrimSuffix(it.PatchPath, ".patch") + ".audit.log"
+			if eventsLogPath != "" {
+				appendLandAuditLog(eventsLogPath, auditSidecar, now, it)
+			}
+			if !opts.KeepResultSidecars && !gaOpts.KeepPatch && !gaOpts.NoPush {
+				resSidecar := strings.TrimSuffix(it.PatchPath, ".patch") + ".result.json"
+				if rmErr := os.Remove(resSidecar); rmErr == nil {
+					res.ResultsCleaned++
+				}
+				_ = os.Remove(auditSidecar)
 			}
 		}
 	}
 	return res, nil
+}
+
+func appendLandAuditLog(eventsLogPath, auditSidecar, nowUTC string, it IngestVMItem) {
+	if err := os.MkdirAll(filepath.Dir(eventsLogPath), 0o755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(eventsLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	if raw, rErr := os.ReadFile(auditSidecar); rErr == nil && len(raw) > 0 {
+		_, _ = f.Write(raw)
+		if raw[len(raw)-1] != '\n' {
+			_, _ = f.WriteString("\n")
+		}
+	}
+	stage := strings.TrimSpace(it.DispatchID)
+	if stage == "" {
+		stage = strings.TrimSuffix(filepath.Base(it.PatchPath), ".patch")
+	}
+	_, _ = fmt.Fprintf(f, "%s host=gram stage=%s repo=%s branch=%s event=LAND status=OK\n",
+		nowUTC, stage, strings.TrimSpace(it.Repo), strings.TrimSpace(it.Branch))
 }
 
 func resolveBundleForVMVerify(ctx context.Context, repo, baseSHA, reposRoot, workspaceTar string) (string, string, func(), error) {

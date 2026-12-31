@@ -225,6 +225,27 @@ func Pack(ctx context.Context, opts PackOptions) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("write manifest.json to archive: %w", err)
 	}
 
+	bootSrcRepo := strings.TrimSpace(opts.SourceRepoRoot)
+	if bootSrcRepo == "" {
+		cand := filepath.Join(opts.ReposRoot, "cine-harness2go")
+		if st, sErr := os.Stat(filepath.Join(cand, "internal", "v3drive", "assets", "sync-manifest.json")); sErr == nil && !st.IsDir() {
+			bootSrcRepo = cand
+		}
+	}
+	bootBytes, bErr := ReadEmbeddedGemVMBootScript(bootSrcRepo)
+	if bErr != nil {
+		_ = tw.Close()
+		_ = gzw.Close()
+		_ = tmpArchive.Close()
+		return Manifest{}, fmt.Errorf("read boot.sh for archive: %w", bErr)
+	}
+	if err := writeTarBytesMode(tw, "boot.sh", bootBytes, 0o755, now); err != nil {
+		_ = tw.Close()
+		_ = gzw.Close()
+		_ = tmpArchive.Close()
+		return Manifest{}, fmt.Errorf("write boot.sh to archive: %w", err)
+	}
+
 	for _, sb := range staged {
 		if err := writeTarFile(tw, sb.name, sb.path, sb.size, now); err != nil {
 			_ = tw.Close()
@@ -679,9 +700,13 @@ func listTags(ctx context.Context, repoDir string) []string {
 }
 
 func writeTarBytes(tw *tar.Writer, name string, data []byte, modTime time.Time) error {
+	return writeTarBytesMode(tw, name, data, 0o644, modTime)
+}
+
+func writeTarBytesMode(tw *tar.Writer, name string, data []byte, mode int64, modTime time.Time) error {
 	hdr := &tar.Header{
 		Name:    name,
-		Mode:    0o644,
+		Mode:    mode,
 		Size:    int64(len(data)),
 		ModTime: modTime,
 	}

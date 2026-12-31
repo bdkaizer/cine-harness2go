@@ -233,7 +233,7 @@ func DefaultProjectConfig() ProjectConfig {
 		SchemaVersion: ConfigSchemaVersion,
 		Runtime: RuntimeConfig{
 			RunsDir:        "./runs",
-			DBPath:         "~/.local/share/cine-harness2go/charness.db",
+			DBPath:         "~/.local/share/cine-harness2go/h2go.db",
 			DBBackupDir:    "~/gdrive/gem/git/state",
 			DBBackupKeep:   10,
 			AgySandbox:     false,
@@ -558,9 +558,9 @@ func (c ProjectConfig) ToRuntime(baseDir string) Runtime {
 	}
 }
 
-// DefaultDBPath returns the default local SSD SQLite path (`~/.local/share/cine-harness2go/charness.db`).
+// DefaultDBPath returns the default local SSD SQLite path (`~/.local/share/cine-harness2go/h2go.db`).
 func DefaultDBPath() string {
-	return expandHomePath("~/.local/share/cine-harness2go/charness.db")
+	return expandHomePath("~/.local/share/cine-harness2go/h2go.db")
 }
 
 // ResolveDBPath resolves the SQLite DB path using the precedence chain:
@@ -568,8 +568,8 @@ func DefaultDBPath() string {
 //  1. explicit flagDB (`--db`)
 //  2. explicit envDB (or `CHARNESS_DB` / `HARNESS2_DB_PATH` env vars)
 //  3. `cfg.Runtime.DBPath` (when explicitly non-default or when explicitRunsDir == "")
-//  4. `<explicitRunsDir>/charness.db` when an isolated `--runs-dir` was explicitly supplied
-//  5. DefaultDBPath() (`~/.local/share/cine-harness2go/charness.db`)
+//  4. `<explicitRunsDir>/h2go.db` when an isolated `--runs-dir` was explicitly supplied
+//  5. DefaultDBPath() (`~/.local/share/cine-harness2go/h2go.db`)
 func ResolveDBPath(flagDB, envDB string, cfg ProjectConfig, baseDir, explicitRunsDir string) string {
 	if s := strings.TrimSpace(flagDB); s != "" {
 		return ResolveHomeOrConfigPath("", s)
@@ -581,7 +581,7 @@ func ResolveDBPath(flagDB, envDB string, cfg ProjectConfig, baseDir, explicitRun
 		return ResolveHomeOrConfigPath("", v)
 	}
 	if r := strings.TrimSpace(explicitRunsDir); r != "" {
-		return filepath.Join(ResolveHomeOrConfigPath("", r), "charness.db")
+		return filepath.Join(ResolveHomeOrConfigPath("", r), "h2go.db")
 	}
 	if s := strings.TrimSpace(cfg.Runtime.DBPath); s != "" {
 		return ResolveHomeOrConfigPath(baseDir, s)

@@ -95,7 +95,7 @@ Legacy Docker / Spanner Omni (`127.0.0.1:15000` and per-repo `spannercg.json`) i
   ```bash
   h2go gdrive sync --archive-legacy
   ```
-- **Back Up or Restore the `charness.db` SQLite Experience Store:**
+- **Back Up or Restore the `h2go.db` SQLite Experience Store:**
   ```bash
   h2go db backup
   h2go db restore

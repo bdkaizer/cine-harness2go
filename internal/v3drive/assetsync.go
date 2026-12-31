@@ -484,6 +484,13 @@ func findLegacyClutter(gemRoot string, globs []string) ([]string, error) {
 	return out, nil
 }
 
+// ReadEmbeddedGemVMBootScript returns the LF-normalized `spannercg-omni-boot-gemvm.sh`
+// bootstrap script from sourceRepoRoot when present on disk, falling back to the
+// embedded copy compiled into `h2go`.
+func ReadEmbeddedGemVMBootScript(sourceRepoRoot string) ([]byte, error) {
+	return readAssetBytes(sourceRepoRoot, "assets/gemvm/spannercg-omni-boot-gemvm.sh")
+}
+
 // GraphSyncOptions configures [RunGraphSync] (`cine-graph-sync` / `h2go gdrive graph-sync`).
 type GraphSyncOptions struct {
 	Bin            string // optional external script/binary override; empty executes embedded cine-graph-sync.sh
@@ -729,10 +736,16 @@ func InspectStatus(ctx context.Context, opts DriveStatusOptions) (DriveStatusRep
 		sort.Strings(rep.PendingPatches)
 	}
 
-	latestDB := filepath.Join(gemRoot, "git", "state", "charness-latest.db")
+	latestDB := filepath.Join(gemRoot, "git", "state", "h2go-latest.db")
 	if st, sErr := os.Stat(latestDB); sErr == nil && !st.IsDir() {
 		rep.LatestDBBackup = latestDB
 		rep.LatestDBBytes = st.Size()
+	} else {
+		legacyDB := filepath.Join(gemRoot, "git", "state", "charness-latest.db")
+		if lst, lErr := os.Stat(legacyDB); lErr == nil && !lst.IsDir() {
+			rep.LatestDBBackup = legacyDB
+			rep.LatestDBBytes = lst.Size()
+		}
 	}
 
 	if rep.MountAccessible {
