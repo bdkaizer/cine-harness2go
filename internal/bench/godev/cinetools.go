@@ -428,6 +428,13 @@ func RunGemApply(ctx context.Context, opts GemApplyOptions) (string, error) {
 		tctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
+		_, hasPackOutEnv := os.LookupEnv("GEM_PACK_OUT")
+		_, hasReposListEnv := os.LookupEnv("GEM_REPOS_LIST")
+		packProfile := ""
+		if !hasPackOutEnv && !hasReposListEnv {
+			packProfile = "auto"
+		}
+
 		var buf bytes.Buffer
 		_, err := v3drive.RunBatchApply(tctx, v3drive.BatchApplyOptions{
 			InboxDir:       inbox,
@@ -440,6 +447,7 @@ func RunGemApply(ctx context.Context, opts GemApplyOptions) (string, error) {
 			KeepPatch:      opts.KeepPatch,
 			Merge:          opts.Merge,
 			Pack:           opts.Pack,
+			PackProfile:    packProfile,
 			PackOut:        packOut,
 			PackSCIPOut:    packSCIPOut,
 			PackMaxBytes:   v3drive.DefaultMaxArchiveBytes,

@@ -349,7 +349,39 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 		})
 	})
 	ciStart := time.Now()
-	ciEnv := buildExportCIEnv()
+	ciSpec, hasRepoCI := v3drive.ResolveRepoCI(stageDir)
+	if !hasRepoCI {
+		ciSpec = v3drive.RepoCISpec{
+			Label:          "go-test-fallback",
+			Bin:            "bash",
+			Args:           []string{"-c", "set -euo pipefail; go vet ./... && go test -count=1 ./..."},
+			ForceGoWorkOff: true,
+			DisplayCmd:     "GOWORK=off BASH_ENV= go vet ./... && go test -count=1 ./...",
+		}
+	}
+	ciEnv := v3drive.BuildRepoCIEnv(buildExportCIEnv(), ciSpec)
+	// When running gosmt-cmplt inside an isolated GemVM /tmp/work/<stage-id> dir,
+	// ../goplus-cmplt/std does not sit adjacent to stageDir. If a hydrated
+	// goplus-cmplt/std exists under DefaultReposRoot (/tmp/cine-gemvm-repos),
+	// synthesize a temporary go.work outside stageDir so scripts/check-all.sh
+	// resolves goforge.dev/goplus/std against the sibling bundle checkout.
+	var tmpGoWork string
+	if ciSpec.Label == "scripts/check-all.sh" {
+		if _, err := os.Stat(filepath.Join(stageDir, "..", "goplus-cmplt", "std", "go.mod")); err != nil {
+			candStd := filepath.Join(DefaultReposRoot, "goplus-cmplt", "std")
+			if st, sErr := os.Stat(filepath.Join(candStd, "go.mod")); sErr == nil && !st.IsDir() {
+				if wf, wErr := os.CreateTemp("", "h2go-gosmt-*.work"); wErr == nil {
+					tmpGoWork = wf.Name()
+					_, _ = fmt.Fprintf(wf, "go 1.26.0\n\nuse (\n\t%s\n\t%s\n)\n", stageDir, candStd)
+					_ = wf.Close()
+					ciEnv = append(ciEnv, "GOWORK="+tmpGoWork)
+				}
+			}
+		}
+	}
+	if tmpGoWork != "" {
+		defer func() { _ = os.Remove(tmpGoWork) }()
+	}
 	var (
 		ciExit   int
 		ciOutput string
@@ -358,8 +390,8 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 		ciExit, ciOutput, err = opts.CIRunner(ctx, stageDir, ciEnv, ciTimeout)
 	} else {
 		ciRes, runErr := procx.Run(ctx, procx.Spec{
-			Bin:     "bash",
-			Args:    []string{"scripts/ci.sh"},
+			Bin:     ciSpec.Bin,
+			Args:    ciSpec.Args,
 			Dir:     stageDir,
 			Env:     ciEnv,
 			Timeout: ciTimeout,
@@ -369,13 +401,13 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 		ciOutput = ciRes.Stdout + ciRes.Stderr
 		err = runErr
 		if ciRes.TimedOut {
-			err = fmt.Errorf("scripts/ci.sh timed out after %s", ciTimeout)
+			err = fmt.Errorf("%s timed out after %s", ciSpec.Label, ciTimeout)
 		}
 	}
 	stopHB()
 	ciElapsed := int(time.Since(ciStart).Seconds())
 	if err != nil && ciExit == 0 {
-		return recordFailure(fmt.Errorf("vmworker export: run scripts/ci.sh: %w", err))
+		return recordFailure(fmt.Errorf("vmworker export: run %s: %w", ciSpec.Label, err))
 	}
 	if ciExit != 0 {
 		_ = AppendAuditEvent(stateDir, stageID, opts.EventOut, AuditEvent{
@@ -391,12 +423,12 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 				{Key: "elapsed_s", Value: strconv.Itoa(ciElapsed)},
 			},
 		})
-		return recordFailure(fmt.Errorf("vmworker export: scripts/ci.sh failed (exit %d):\n%s", ciExit, mcpcine.SummarizeCI(ciOutput, false)))
+		return recordFailure(fmt.Errorf("vmworker export: %s failed (exit %d):\n%s", ciSpec.Label, ciExit, mcpcine.SummarizeCI(ciOutput, false)))
 	}
 
 	postHead, postTree := mcpcine.GitTreeFingerprint(ctx, stageDir)
 	if postHead != preHead || postTree != preTree {
-		return recordFailure(errors.New("vmworker export: working tree changed during scripts/ci.sh; keep CI side-effect free and retry"))
+		return recordFailure(fmt.Errorf("vmworker export: working tree changed during %s; keep CI side-effect free and retry", ciSpec.Label))
 	}
 
 	doneNow := nowFn()

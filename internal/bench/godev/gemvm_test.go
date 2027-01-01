@@ -215,7 +215,7 @@ func TestVMResultReportPlainStringLessonsAndBriefRFC3339(t *testing.T) {
 		t.Fatalf("structured lesson mismatch: %+v", rep.Lessons[1])
 	}
 
-	brief := renderVMBriefMarkdown("vm-20261225-001", "cine-fx", "general", "feat/demo", "d413af3b97be210576f4c81ceb5af2566e7052e1", "feat: demo", "greenfield", true, "Do work", nil, "")
+	brief := renderVMBriefMarkdown("vm-20261225-001", "cine-fx", "general", "feat/demo", "d413af3b97be210576f4c81ceb5af2566e7052e1", "feat: demo", "greenfield", "", true, "Do work", nil, "")
 	if !strings.Contains(brief, "h2go-vm start --brief downloads/vm-20261225-001.md") || !strings.Contains(brief, "h2go-vm export /tmp/work/vm-20261225-001") {
 		t.Fatalf("expected brief template to use h2go-vm start/export, got:\n%s", brief)
 	}

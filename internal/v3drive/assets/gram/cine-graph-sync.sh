@@ -156,6 +156,7 @@ for raw_name in "${WANTED_REPOS[@]}"; do
       --exclude='vendor/' \
       --exclude='h2go' \
       --exclude='charness2go' \
+      --exclude='*.test' \
       "$src/" "$dst/"
   else
     tar -C "$src" \
@@ -170,6 +171,7 @@ for raw_name in "${WANTED_REPOS[@]}"; do
       --exclude='vendor' \
       --exclude='h2go' \
       --exclude='charness2go' \
+      --exclude='*.test' \
       -cf - . | tar -C "$dst" -xf -
   fi
 

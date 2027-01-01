@@ -398,6 +398,13 @@ func stageSCIPArchive(
 		if _, err := os.Stat(filepath.Join(repoDir, "go.mod")); err == nil {
 			goRepos = append(goRepos, name)
 			goModDirs = append(goModDirs, repoDir)
+			// Include nested std module (e.g. goplus-cmplt/std) in the temporary
+			// go.work so sibling consumers like gosmt-cmplt resolve cross-repo
+			// SCIP edges against the local checkout.
+			stdDir := filepath.Join(repoDir, "std")
+			if st, sErr := os.Stat(filepath.Join(stdDir, "go.mod")); sErr == nil && !st.IsDir() {
+				goModDirs = append(goModDirs, stdDir)
+			}
 		}
 	}
 	if len(goRepos) == 0 {

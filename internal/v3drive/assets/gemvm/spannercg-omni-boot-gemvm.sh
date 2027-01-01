@@ -108,8 +108,10 @@ RUNTIME_TAR="${RUNTIME_TAR:-}"
 GRAPH_DIR="${GRAPH_DIR:-/tmp/cine-graph-all}"
 REPOS_DIR="${REPOS_DIR:-}"
 BUNDLE_TAR="${BUNDLE_TAR:-}"
+BUNDLE_TARS=()
 SCIP_DIR="${SCIP_DIR:-}"
 SCIP_TAR="${SCIP_TAR:-}"
+SCIP_TARS=()
 REPOS_FILTER="${REPOS_FILTER:-}"
 NODE_VERSION="${NODE_VERSION:-}"
 GOLANGCI_LINT_VERSION="${GOLANGCI_LINT_VERSION:-v2.15.0}"
@@ -133,9 +135,9 @@ usage() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --repos-dir)              REPOS_DIR="$2"; shift 2 ;;
-    --bundle)                 BUNDLE_TAR="$2"; shift 2 ;;
+    --bundle)                 BUNDLE_TARS+=("$2"); shift 2 ;;
     --scip-dir)               SCIP_DIR="$2"; shift 2 ;;
-    --scip-tar)               SCIP_TAR="$2"; shift 2 ;;
+    --scip-tar)               SCIP_TARS+=("$2"); shift 2 ;;
     --repos)                  REPOS_FILTER="$2"; shift 2 ;;
     --bin-dir)                H2GO_BIN_DIR="$2"; shift 2 ;;
     --runtime-dir)            RUNTIME_DIR="$2"; shift 2 ;;
@@ -178,7 +180,24 @@ file_sha256() {
   fi
 }
 
-CURRENT_BOOT_STAMP="${BOOT_SCRIPT_REV}|bundle=$(file_sha256 "$BUNDLE_TAR")|scip=$(file_sha256 "$SCIP_TAR")|scip_dir=${SCIP_DIR}|repos_dir=${REPOS_DIR}|graph=${GRAPH_DIR}|bin=${H2GO_BIN_DIR}|rt=${RUNTIME_DIR}|filter=${REPOS_FILTER}|per_repo=${PER_REPO}|gl=${GOLANGCI_LINT_VERSION}|gopls=${GOPLS_VERSION}|skip_gl=${SKIP_GOLANGCI_LINT}|skip_gopls=${SKIP_GOPLS}|skip_h2go=${SKIP_H2GO}"
+if [[ ${#BUNDLE_TARS[@]} -eq 0 && -n "$BUNDLE_TAR" ]]; then
+  BUNDLE_TARS=("$BUNDLE_TAR")
+fi
+if [[ ${#SCIP_TARS[@]} -eq 0 && -n "$SCIP_TAR" ]]; then
+  SCIP_TARS=("$SCIP_TAR")
+fi
+
+BUNDLE_STAMP=""
+for _bt in "${BUNDLE_TARS[@]}"; do
+  BUNDLE_STAMP+="${_bt}:$(file_sha256 "$_bt");"
+done
+SCIP_STAMP=""
+for _st in "${SCIP_TARS[@]}"; do
+  SCIP_STAMP+="${_st}:$(file_sha256 "$_st");"
+done
+unset _bt _st
+
+CURRENT_BOOT_STAMP="${BOOT_SCRIPT_REV}|bundle=${BUNDLE_STAMP:-none}|scip=${SCIP_STAMP:-none}|scip_dir=${SCIP_DIR}|repos_dir=${REPOS_DIR}|graph=${GRAPH_DIR}|bin=${H2GO_BIN_DIR}|rt=${RUNTIME_DIR}|filter=${REPOS_FILTER}|per_repo=${PER_REPO}|gl=${GOLANGCI_LINT_VERSION}|gopls=${GOPLS_VERSION}|skip_gl=${SKIP_GOLANGCI_LINT}|skip_gopls=${SKIP_GOPLS}|skip_h2go=${SKIP_H2GO}"
 if [[ "$REFRESH" -eq 0 && "$FORCE" -eq 0 && -f "$BOOT_STAMP_FILE" ]]; then
   if [[ "$(cat "$BOOT_STAMP_FILE" 2>/dev/null || true)" == "$CURRENT_BOOT_STAMP" ]]; then
     _warm_ok=1
@@ -552,21 +571,29 @@ chmod 0755 "$H2GO_BIN_DIR/cg-explore"
 ln -sf "$H2GO_BIN_DIR/cg-explore" "$RUNTIME_DIR/bin/cg-explore"
 
 # ---------------------------------------------------------------------------
-# Step 3: Resolve source repos and optional SCIP archive
+# Step 3: Resolve source repos and optional SCIP archive(s)
 # ---------------------------------------------------------------------------
-if [[ -n "$SCIP_TAR" && -f "$SCIP_TAR" ]]; then
+if [[ ${#SCIP_TARS[@]} -gt 0 ]]; then
   SCIP_DIR="${SCIP_DIR:-/tmp/cine-scip}"
   mkdir -p "$SCIP_DIR"
-  log "Extracting SCIP archive ${SCIP_TAR} into ${SCIP_DIR}..."
-  tar -xf "$SCIP_TAR" -C "$SCIP_DIR"
+  for _st in "${SCIP_TARS[@]}"; do
+    [[ -n "$_st" && -f "$_st" ]] || continue
+    log "Extracting SCIP archive ${_st} into ${SCIP_DIR}..."
+    tar -xf "$_st" -C "$SCIP_DIR"
+  done
+  unset _st
 fi
 
 STAGING_REPOS="/tmp/cine-gemvm-repos"
-if [[ -n "$BUNDLE_TAR" && -f "$BUNDLE_TAR" ]]; then
+if [[ ${#BUNDLE_TARS[@]} -gt 0 ]]; then
   BUNDLE_STAGE="/tmp/cine-bundles"
   mkdir -p "$BUNDLE_STAGE" "$STAGING_REPOS"
-  log "Extracting ${BUNDLE_TAR} into ${BUNDLE_STAGE}..."
-  tar -xf "$BUNDLE_TAR" -C "$BUNDLE_STAGE"
+  for _bt in "${BUNDLE_TARS[@]}"; do
+    [[ -n "$_bt" && -f "$_bt" ]] || continue
+    log "Extracting ${_bt} into ${BUNDLE_STAGE}..."
+    tar -xf "$_bt" -C "$BUNDLE_STAGE"
+  done
+  unset _bt
   if [[ -z "$SCIP_DIR" ]]; then
     SCIP_DIR="$BUNDLE_STAGE"
   fi
@@ -656,6 +683,7 @@ else
     rm -rf "${GRAPH_DIR}/${rname}/.git" "${GRAPH_DIR}/${rname}/.spannercg" \
       "${GRAPH_DIR}/${rname}/runs" "${GRAPH_DIR}/${rname}/workloads" \
       "${GRAPH_DIR}/${rname}/spec/lean/.lake" "${GRAPH_DIR}/${rname}/h2go" "${GRAPH_DIR}/${rname}/charness2go"
+    find "${GRAPH_DIR}/${rname}" -maxdepth 2 -name '*.test' -type f -delete 2>/dev/null || true
     if [[ -n "$SCIP_DIR" && -f "$SCIP_DIR/${rname}.scip" ]]; then
       SCIP_ARGS+=(--scip "$SCIP_DIR/${rname}.scip")
     fi

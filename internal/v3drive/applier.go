@@ -174,14 +174,15 @@ func (a *Applier) ApplyOne(ctx context.Context, pkg Package) (ApplyResult, error
 	}
 
 	if a.shouldRunCI(repoDir, res.MainMoved, pkg.Meta) {
-		_, _ = fmt.Fprintf(a.opts.Out, "[ci] running scripts/ci.sh in %s (main_moved=%t)\n", pkg.Repo, res.MainMoved)
+		ciSpec, _ := ResolveRepoCI(repoDir)
+		_, _ = fmt.Fprintf(a.opts.Out, "[ci] running %s in %s (main_moved=%t)\n", ciSpec.Label, pkg.Repo, res.MainMoved)
 		if err := runRepoCI(ctx, repoDir); err != nil {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 			defer cancel()
 			if rbErr := rollbackBranch(cleanupCtx, repoDir, branch, prevRef, prevSHA, preApplySHA, createdBranch); rbErr != nil {
-				return res, fmt.Errorf("scripts/ci.sh failed for %s (patch kept in inbox; rollback warning: %v): %w", pkg.Filename, rbErr, err)
+				return res, fmt.Errorf("%s failed for %s (patch kept in inbox; rollback warning: %v): %w", ciSpec.Label, pkg.Filename, rbErr, err)
 			}
-			return res, fmt.Errorf("scripts/ci.sh failed for %s (rolled back cleanly; patch kept in inbox): %w", pkg.Filename, err)
+			return res, fmt.Errorf("%s failed for %s (rolled back cleanly; patch kept in inbox): %w", ciSpec.Label, pkg.Filename, err)
 		}
 		res.CIRan = true
 	}
@@ -279,6 +280,7 @@ type BatchApplyOptions struct {
 	KeepPatch      bool
 	Merge          bool
 	Pack           bool
+	PackProfile    string // "", "auto", "cine", or "goforge" ("auto" routes by merged repos)
 	PackOut        string
 	PackSCIPOut    string
 	PackMaxBytes   int64
@@ -353,6 +355,7 @@ func RunBatchApply(ctx context.Context, opts BatchApplyOptions) (BatchApplyResul
 
 	var batchRes BatchApplyResult
 	mergedHarnessRepo := false
+	var mergedRepos []string
 	var batchErr error
 
 	for _, pkg := range pkgs {
@@ -367,6 +370,7 @@ func RunBatchApply(ctx context.Context, opts BatchApplyOptions) (BatchApplyResul
 		}
 		if res.Merged {
 			batchRes.MergedCount++
+			mergedRepos = append(mergedRepos, pkg.Repo)
 			if pkg.Repo == "cine-harness2go" {
 				mergedHarnessRepo = true
 			}
@@ -395,36 +399,91 @@ func RunBatchApply(ctx context.Context, opts BatchApplyOptions) (BatchApplyResul
 			gemRoot = inferGemRootFromOutDir(opts.InboxDir)
 		}
 
-		_, pErr := Pack(ctx, PackOptions{
-			ReposRoot:       opts.ReposRoot,
-			Repos:           opts.PackRepos,
-			OutputPath:      opts.PackOut,
-			SCIPOutputPath:  strings.TrimSpace(opts.PackSCIPOut),
-			MaxArchiveBytes: opts.PackMaxBytes,
-			SyncAssets:      gemRoot != "",
-			GemRoot:         gemRoot,
-			SourceRepoRoot:  harnessDir,
-			Out:             out,
-		})
-		if pErr != nil {
-			return batchRes, errors.Join(batchErr, fmt.Errorf("repack after merge: %w", pErr))
+		type packTarget struct {
+			repos    []string
+			outPath  string
+			scipOut  string
+			graphDir string
 		}
-		batchRes.Packed = true
-		batchRes.AssetsSynced = gemRoot != ""
-
-		if !opts.NoGraphSync {
-			gErr := RunGraphSync(ctx, GraphSyncOptions{
-				Bin:       strings.TrimSpace(opts.GraphSyncBin),
-				ReposRoot: opts.ReposRoot,
-				SCIPTar:   strings.TrimSpace(opts.PackSCIPOut),
-				Repos:     opts.PackRepos,
-				GraphDir:  strings.TrimSpace(opts.GraphDir),
-				Out:       out,
-			})
-			if gErr != nil {
-				return batchRes, errors.Join(batchErr, fmt.Errorf("graph sync after merge: %w", gErr))
+		var targets []packTarget
+		packProfile := strings.ToLower(strings.TrimSpace(opts.PackProfile))
+		switch packProfile {
+		case "auto":
+			for _, prof := range ProfilesForRepos(mergedRepos) {
+				scipOut := ""
+				if strings.TrimSpace(opts.PackSCIPOut) != "" {
+					scipOut = prof.SCIPPath(gemRoot)
+				}
+				graphDir := strings.TrimSpace(opts.GraphDir)
+				if graphDir == "" {
+					graphDir = prof.DefaultGraphDir()
+				}
+				targets = append(targets, packTarget{
+					repos:    prof.Repos,
+					outPath:  prof.ArchivePath(gemRoot),
+					scipOut:  scipOut,
+					graphDir: graphDir,
+				})
 			}
-			batchRes.GraphSynced = true
+		case "cine", "goforge":
+			prof, _ := LookupWorkspaceProfile(packProfile)
+			scipOut := ""
+			if strings.TrimSpace(opts.PackSCIPOut) != "" {
+				scipOut = prof.SCIPPath(gemRoot)
+			}
+			graphDir := strings.TrimSpace(opts.GraphDir)
+			if graphDir == "" {
+				graphDir = prof.DefaultGraphDir()
+			}
+			targets = append(targets, packTarget{
+				repos:    prof.Repos,
+				outPath:  prof.ArchivePath(gemRoot),
+				scipOut:  scipOut,
+				graphDir: graphDir,
+			})
+		default:
+			targets = append(targets, packTarget{
+				repos:    opts.PackRepos,
+				outPath:  opts.PackOut,
+				scipOut:  strings.TrimSpace(opts.PackSCIPOut),
+				graphDir: strings.TrimSpace(opts.GraphDir),
+			})
+		}
+
+		for i, tgt := range targets {
+			_, pErr := Pack(ctx, PackOptions{
+				ReposRoot:       opts.ReposRoot,
+				Repos:           tgt.repos,
+				OutputPath:      tgt.outPath,
+				SCIPOutputPath:  tgt.scipOut,
+				MaxArchiveBytes: opts.PackMaxBytes,
+				SyncAssets:      i == 0 && gemRoot != "",
+				GemRoot:         gemRoot,
+				SourceRepoRoot:  harnessDir,
+				Out:             out,
+			})
+			if pErr != nil {
+				return batchRes, errors.Join(batchErr, fmt.Errorf("repack after merge: %w", pErr))
+			}
+			batchRes.Packed = true
+			if i == 0 && gemRoot != "" {
+				batchRes.AssetsSynced = true
+			}
+
+			if !opts.NoGraphSync {
+				gErr := RunGraphSync(ctx, GraphSyncOptions{
+					Bin:       strings.TrimSpace(opts.GraphSyncBin),
+					ReposRoot: opts.ReposRoot,
+					SCIPTar:   tgt.scipOut,
+					Repos:     tgt.repos,
+					GraphDir:  tgt.graphDir,
+					Out:       out,
+				})
+				if gErr != nil {
+					return batchRes, errors.Join(batchErr, fmt.Errorf("graph sync after merge: %w", gErr))
+				}
+				batchRes.GraphSynced = true
+			}
 		}
 	}
 
@@ -512,8 +571,7 @@ func (a *Applier) shouldRunCI(repoDir string, mainMoved bool, meta *Metadata) bo
 	if a.opts.CIMode == CINever {
 		return false
 	}
-	ciScript := filepath.Join(repoDir, "scripts", "ci.sh")
-	if _, err := os.Stat(ciScript); err != nil {
+	if _, ok := ResolveRepoCI(repoDir); !ok {
 		return false
 	}
 	if a.opts.CIMode == CIAlways {
@@ -682,14 +740,18 @@ func rollbackBranch(ctx context.Context, repoDir, branch, prevRef, prevSHA, preA
 }
 
 func runRepoCI(ctx context.Context, repoDir string) error {
-	cmd := exec.CommandContext(ctx, "bash", "scripts/ci.sh")
+	spec, ok := ResolveRepoCI(repoDir)
+	if !ok {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, spec.Bin, spec.Args...)
 	cmd.Dir = repoDir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "BASH_ENV=")
+	cmd.Env = BuildRepoCIEnv(os.Environ(), spec)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("scripts/ci.sh: %w (%s)", err, strings.TrimSpace(out.String()))
+		return fmt.Errorf("%s: %w (%s)", spec.Label, err, strings.TrimSpace(out.String()))
 	}
 	return nil
 }
