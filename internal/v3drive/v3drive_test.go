@@ -105,7 +105,7 @@ func TestSyncAssetsInspectDriftAndArchiveLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncAssets: %v", err)
 	}
-	if res.Created != 6 || res.Updated != 0 || len(res.ArchivedFiles) != 5 {
+	if res.Created != 7 || res.Updated != 0 || len(res.ArchivedFiles) != 5 {
 		t.Fatalf("unexpected SyncAssets result: %+v", res)
 	}
 
@@ -126,13 +126,27 @@ func TestSyncAssetsInspectDriftAndArchiveLegacy(t *testing.T) {
 		t.Fatalf("expected LF-only line endings in synced boot script")
 	}
 
-	// Idempotent second sync reports 0 updates and 6 unchanged.
+	// Idempotent second sync reports 0 updates and 7 unchanged.
 	res2, err := v3drive.SyncAssets(ctx, v3drive.AssetSyncOptions{GemRoot: gemRoot, Now: fixedNow})
 	if err != nil {
 		t.Fatalf("SyncAssets second run: %v", err)
 	}
-	if res2.Created != 0 || res2.Updated != 0 || res2.Unchanged != 6 {
+	if res2.Created != 0 || res2.Updated != 0 || res2.Unchanged != 7 {
 		t.Fatalf("expected idempotent 2nd sync, got %+v", res2)
+	}
+
+	// Verify synced SKILL.md supports connect+ and embedded boot.sh (no standalone script download).
+	skillMD, err := os.ReadFile(filepath.Join(gemRoot, "git", "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read synced git/SKILL.md: %v", err)
+	}
+	for _, want := range []string{"connect+", "boot.sh", "goforge-workspace.tar.gz", "boot.events.log"} {
+		if !strings.Contains(string(skillMD), want) {
+			t.Fatalf("synced git/SKILL.md missing %q", want)
+		}
+	}
+	if strings.Contains(string(skillMD), "downloads/spannercg-omni-boot-gemvm.sh") {
+		t.Fatalf("synced git/SKILL.md should invoke embedded boot.sh instead of downloading standalone spannercg-omni-boot-gemvm.sh")
 	}
 
 	// Mutate one file on Drive -> InspectStatus detects drift -> SyncAssets heals it.
