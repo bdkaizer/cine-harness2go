@@ -72,13 +72,24 @@ func Status(_ context.Context, opts StatusOptions) (StatusResult, error) {
 
 	var res StatusResult
 
-	manifestPath := filepath.Join(bundlesDir, "manifest.json")
-	if raw, err := os.ReadFile(manifestPath); err == nil {
+	manifestPaths := []string{filepath.Join(bundlesDir, "manifest.json")}
+	if extra, gErr := filepath.Glob(filepath.Join(bundlesDir, "manifest.*.json")); gErr == nil {
+		slices.Sort(extra)
+		manifestPaths = append(manifestPaths, extra...)
+	}
+	repoByName := map[string]RepoStatus{}
+	for _, mp := range manifestPaths {
+		raw, err := os.ReadFile(mp)
+		if err != nil {
+			continue
+		}
 		var m godev.WorkspaceManifest
 		if err := json.Unmarshal(raw, &m); err != nil {
-			return StatusResult{}, fmt.Errorf("vmworker status: parse %s: %w", manifestPath, err)
+			return StatusResult{}, fmt.Errorf("vmworker status: parse %s: %w", mp, err)
 		}
-		res.ManifestGeneratedUTC = m.GeneratedUTC
+		if m.GeneratedUTC > res.ManifestGeneratedUTC {
+			res.ManifestGeneratedUTC = m.GeneratedUTC
+		}
 		for _, r := range m.Repos {
 			latestTag := ""
 			if len(r.Tags) > 0 {
@@ -91,14 +102,43 @@ func Status(_ context.Context, opts StatusOptions) (StatusResult, error) {
 				}
 			}
 			repoDir := filepath.Join(reposRoot, r.Name)
-			res.Repos = append(res.Repos, RepoStatus{
+			repoByName[r.Name] = RepoStatus{
 				Name:          r.Name,
 				HeadSHA:       shortSHA(r.HeadSHA),
 				LatestTag:     latestTag,
 				OpenDeferred:  countOpenDeferred(repoDir),
 				ActivePlan:    summarizeActivePlan(repoDir),
 				BundlePresent: bundleOK,
-			})
+			}
+		}
+	}
+	if entries, rErr := os.ReadDir(bundlesDir); rErr == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".bundle") {
+				continue
+			}
+			name := strings.TrimSuffix(e.Name(), ".bundle")
+			if _, ok := repoByName[name]; ok || name == "" {
+				continue
+			}
+			repoDir := filepath.Join(reposRoot, name)
+			repoByName[name] = RepoStatus{
+				Name:          name,
+				OpenDeferred:  countOpenDeferred(repoDir),
+				ActivePlan:    summarizeActivePlan(repoDir),
+				BundlePresent: true,
+			}
+		}
+	}
+	if len(repoByName) > 0 {
+		names := make([]string, 0, len(repoByName))
+		for n := range repoByName {
+			names = append(names, n)
+		}
+		slices.Sort(names)
+		res.Repos = make([]RepoStatus, 0, len(names))
+		for _, n := range names {
+			res.Repos = append(res.Repos, repoByName[n])
 		}
 	}
 

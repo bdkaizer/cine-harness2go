@@ -916,3 +916,64 @@ func TestBootEventsLoggedOnStartFailAndIncludedInAuditLog(t *testing.T) {
 		t.Fatalf("exported audit.log missing combined boot + stage events:\n%s", auditStr)
 	}
 }
+
+func TestStatusMergesMultiBundleManifestsAndExtraBundles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	bundlesDir := filepath.Join(tmp, "bundles")
+	reposRoot := filepath.Join(tmp, "repos")
+	if err := os.MkdirAll(bundlesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(reposRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Primary manifest has cine-fx; secondary manifest.*.json has gosmt-cmplt & goplus-cmplt;
+	// staged.bundle exists on disk without any manifest entry.
+	write(filepath.Join(bundlesDir, "manifest.json"), `{
+  "version": 1,
+  "generated_utc": "2027-01-01T10:00:00Z",
+  "repos": [{"name": "cine-fx", "bundle_file": "cine-fx.bundle", "head_sha": "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+}`)
+	write(filepath.Join(bundlesDir, "manifest.goforge-workspace.json"), `{
+  "version": 1,
+  "generated_utc": "2027-01-01T11:00:00Z",
+  "repos": [
+    {"name": "goplus-cmplt", "bundle_file": "goplus-cmplt.bundle", "head_sha": "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"name": "gosmt-cmplt", "bundle_file": "gosmt-cmplt.bundle", "head_sha": "3333333ccccccccccccccccccccccccccccccccc"}
+  ]
+}`)
+	for _, b := range []string{"cine-fx.bundle", "goplus-cmplt.bundle", "gosmt-cmplt.bundle", "staged.bundle"} {
+		write(filepath.Join(bundlesDir, b), "bundle")
+	}
+
+	st, err := vmworker.Status(ctx, vmworker.StatusOptions{
+		BundlesDir: bundlesDir,
+		ReposRoot:  reposRoot,
+		StateDir:   filepath.Join(tmp, "state"),
+	})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.ManifestGeneratedUTC != "2027-01-01T11:00:00Z" {
+		t.Fatalf("ManifestGeneratedUTC = %q, want newest 2027-01-01T11:00:00Z", st.ManifestGeneratedUTC)
+	}
+	wantNames := []string{"cine-fx", "goplus-cmplt", "gosmt-cmplt", "staged"}
+	if len(st.Repos) != len(wantNames) {
+		t.Fatalf("len(Repos) = %d (%+v), want %d", len(st.Repos), st.Repos, len(wantNames))
+	}
+	for i, w := range wantNames {
+		if st.Repos[i].Name != w || !st.Repos[i].BundlePresent {
+			t.Fatalf("Repos[%d] = %+v, want name=%q BundlePresent=true", i, st.Repos[i], w)
+		}
+	}
+}

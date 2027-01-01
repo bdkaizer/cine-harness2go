@@ -14,7 +14,14 @@
       "source": "assets/gemvm/h2go-connect.md",
       "gdrive_rel": "git/h2go-connect.md",
       "mode": "0644",
-      "description": "Canonical h2go-connect (bare connect / connect <repo>) Gemini App skill specification"
+      "description": "Canonical h2go-connect (bare connect / connect+ / connect <repo>) compact reference"
+    },
+    {
+      "id": "gemvm-skill-md",
+      "source": "assets/gemvm/SKILL.md",
+      "gdrive_rel": "git/SKILL.md",
+      "mode": "0644",
+      "description": "Gemini App h2go-connect SKILL.md (connect+, connect brief, connect <repo>, startup debug logger)"
     },
     {
       "id": "gram-graph-sync",

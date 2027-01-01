@@ -10,6 +10,7 @@ Download `cine-workspace.tar.gz`, `cine-scip.tar.xz`, and any pending `vm-*.md` 
   ```bash
   tar -xzOf downloads/cine-workspace.tar.gz boot.sh | BASH_ENV= bash -s -- --bundle downloads/cine-workspace.tar.gz --scip-tar downloads/cine-scip.tar.xz && /tmp/h2go/bin/h2go-vm start --repo <repo>
   ```
+- **Case 3 (`connect+` — warm-standby all 9 repos):** Download `cine-workspace.tar.gz`, `cine-scip.tar.xz`, `goforge-workspace.tar.gz`, and `goforge-scip.tar.xz`, boot once with both `--bundle` + both `--scip-tar` flags into unified `/tmp/cine-graph-all`, run `/tmp/h2go/bin/h2go-vm status --in-names "<in-csv>" --out-names "<out-csv>"`, then pause and wait for user instructions (lazily run `h2go-vm start --repo <repo>` when editing and wait until asked to export/upload for `h2go land`).
 - **GoForge forks (`gosmt-cmplt` / `goplus-cmplt`):** Check pending `vm-*.md` `repo:` first — if it targets `gosmt-cmplt`/`goplus-cmplt` (or `connect gosmt-cmplt`/`goplus-cmplt`), download `goforge-workspace.tar.gz` + `goforge-scip.tar.xz` BEFORE booting, then pass `--bundle downloads/goforge-workspace.tar.gz --bundle downloads/cine-workspace.tar.gz --scip-tar downloads/goforge-scip.tar.xz --graph-dir /tmp/goforge-graph-all --repos goplus-cmplt,gosmt-cmplt` to `boot.sh`. `boot.sh` auto-provisions pinned Z3 `4.16.0` and logs startup events to `/tmp/h2go/boot.events.log` + `/tmp/h2go/boot.log` (auto-merged into `<stem>.audit.log`). Never commit Workflow v3 files (`AGENTS.md`, `.agents/`, `scripts/ci.sh`) into fork history.
 
 ## 2. Work & Export

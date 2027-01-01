@@ -647,12 +647,52 @@ STAGING_REPOS="/tmp/cine-gemvm-repos"
 if [[ ${#BUNDLE_TARS[@]} -gt 0 ]]; then
   BUNDLE_STAGE="/tmp/cine-bundles"
   mkdir -p "$BUNDLE_STAGE" "$STAGING_REPOS"
+  rm -f "$BUNDLE_STAGE"/manifest.*.json
   for _bt in "${BUNDLE_TARS[@]}"; do
     [[ -n "$_bt" && -f "$_bt" ]] || continue
     log "Extracting ${_bt} into ${BUNDLE_STAGE}..."
     tar -xf "$_bt" -C "$BUNDLE_STAGE"
+    if [[ -f "${BUNDLE_STAGE}/manifest.json" ]]; then
+      _mstem="$(basename "$_bt" .tar.gz)"
+      _mstem="${_mstem%.tar.xz}"
+      cp -f "${BUNDLE_STAGE}/manifest.json" "${BUNDLE_STAGE}/manifest.${_mstem}.json"
+    fi
   done
-  unset _bt
+  unset _bt _mstem
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$BUNDLE_STAGE" << 'PY_MANIFEST_EOF' || true
+import glob, json, os, sys
+stage = sys.argv[1]
+paths = sorted(glob.glob(os.path.join(stage, "manifest.*.json")))
+if len(paths) < 2:
+    sys.exit(0)
+merged = {"version": 1, "generated_utc": "", "repos": []}
+by_name = {}
+for p in paths:
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            m = json.load(f)
+    except Exception:
+        continue
+    ts = str(m.get("generated_utc") or "")
+    if ts > merged["generated_utc"]:
+        merged["generated_utc"] = ts
+        if m.get("host"):
+            merged["host"] = m["host"]
+        if m.get("repos_root"):
+            merged["repos_root"] = m["repos_root"]
+    for r in m.get("repos") or []:
+        name = str(r.get("name") or "").strip()
+        if name:
+            by_name[name] = r
+merged["repos"] = [by_name[k] for k in sorted(by_name)]
+tmp = os.path.join(stage, ".manifest.merged.json")
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(merged, f, indent=2)
+    f.write("\n")
+os.replace(tmp, os.path.join(stage, "manifest.json"))
+PY_MANIFEST_EOF
+  fi
   if [[ -z "$SCIP_DIR" ]]; then
     SCIP_DIR="$BUNDLE_STAGE"
   fi
