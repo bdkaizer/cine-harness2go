@@ -48,6 +48,8 @@ type ExportOptions struct {
 	AllowBinary       bool     // allow staging untracked binary or >2 MiB files
 	NoResult          bool     // skip emitting <stem>.result.json sidecar
 	CITimeout         time.Duration
+	HeartbeatInterval time.Duration                                                                                        // 0 defaults to 5m; < 0 disables heartbeat
+	EventOut          io.Writer                                                                                            // optional writer for single-line audit events
 	CIRunner          func(ctx context.Context, stageDir string, env []string, timeout time.Duration) (int, string, error) // optional test hook
 	Now               time.Time
 }
@@ -71,6 +73,7 @@ type ExportResult struct {
 	PatchPath      string   `json:"patch_path"`
 	MetaPath       string   `json:"meta_path"`
 	ResultPath     string   `json:"result_path,omitempty"`
+	AuditLogPath   string   `json:"audit_log_path,omitempty"`
 	OutputFiles    []string `json:"output_files"`
 	CleanedFiles   []string `json:"cleaned_files,omitempty"`
 	FormattedFiles []string `json:"formatted_files,omitempty"`
@@ -118,7 +121,24 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 		return ExportResult{}, err
 	}
 
+	var (
+		repo       = strings.TrimSpace(opts.Repo)
+		branch     = strings.TrimSpace(opts.Branch)
+		title      = strings.TrimSpace(opts.Title)
+		dispatchID = strings.TrimSpace(opts.DispatchID)
+		baseRef    = strings.TrimSpace(opts.BaseRef)
+	)
+
 	recordFailure := func(e error) (ExportResult, error) {
+		_ = AppendAuditEvent(stateDir, stageID, opts.EventOut, AuditEvent{
+			Timestamp: nowFn(),
+			Host:      "gemvm",
+			Stage:     stageID,
+			Repo:      repo,
+			Branch:    branch,
+			Event:     "FAIL",
+			Fields:    []AuditKV{{Key: "error", Value: e.Error()}},
+		})
 		if hasSaved {
 			saved.Status = StageStatusFailed
 			saved.UpdatedAtUTC = nowFn().Format(time.RFC3339)
@@ -129,11 +149,6 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 	}
 
 	// Merge metadata: CLI flags > --brief > saved stage state > inferred defaults.
-	repo := strings.TrimSpace(opts.Repo)
-	branch := strings.TrimSpace(opts.Branch)
-	title := strings.TrimSpace(opts.Title)
-	dispatchID := strings.TrimSpace(opts.DispatchID)
-	baseRef := strings.TrimSpace(opts.BaseRef)
 
 	if bp := strings.TrimSpace(opts.BriefPath); bp != "" {
 		fm, bErr := ParseBriefFile(bp)
@@ -245,6 +260,28 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 	if err != nil {
 		return recordFailure(fmt.Errorf("vmworker export: diff audit: %w", err))
 	}
+	auditStatus := "OK"
+	taintVal := "clean"
+	if !auditRes.VerdictClean {
+		auditStatus = "BLOCKED"
+		taintVal = "dirty"
+	} else if auditRes.BlockingCount > 0 {
+		auditStatus = "BLOCKED"
+	}
+	_ = AppendAuditEvent(stateDir, stageID, opts.EventOut, AuditEvent{
+		Timestamp: nowFn(),
+		Host:      "gemvm",
+		Stage:     stageID,
+		Repo:      repo,
+		Branch:    branch,
+		Event:     "AUDIT",
+		Fields: []AuditKV{
+			{Key: "status", Value: auditStatus},
+			{Key: "blocking", Value: strconv.Itoa(auditRes.BlockingCount)},
+			{Key: "advisory", Value: strconv.Itoa(auditRes.AdvisoryCount)},
+			{Key: "taint", Value: taintVal},
+		},
+	})
 	if !auditRes.VerdictClean {
 		return recordFailure(fmt.Errorf("vmworker export: blocked by answer-free taint check: %s", auditRes.VerdictError))
 	}
@@ -293,6 +330,25 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 	if ciTimeout <= 0 {
 		ciTimeout = defaultExportCITimeout
 	}
+	hbInterval := opts.HeartbeatInterval
+	if hbInterval == 0 {
+		hbInterval = DefaultHeartbeatInterval
+	}
+	stopHB := StartHeartbeat(ctx, hbInterval, func(elapsedSec int) {
+		_ = AppendAuditEvent(stateDir, stageID, opts.EventOut, AuditEvent{
+			Timestamp: time.Now().UTC(),
+			Host:      "gemvm",
+			Stage:     stageID,
+			Repo:      repo,
+			Branch:    branch,
+			Event:     "HEARTBEAT",
+			Fields: []AuditKV{
+				{Key: "phase", Value: "ci"},
+				{Key: "elapsed_s", Value: strconv.Itoa(elapsedSec)},
+			},
+		})
+	})
+	ciStart := time.Now()
 	ciEnv := buildExportCIEnv()
 	var (
 		ciExit   int
@@ -316,10 +372,25 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 			err = fmt.Errorf("scripts/ci.sh timed out after %s", ciTimeout)
 		}
 	}
+	stopHB()
+	ciElapsed := int(time.Since(ciStart).Seconds())
 	if err != nil && ciExit == 0 {
 		return recordFailure(fmt.Errorf("vmworker export: run scripts/ci.sh: %w", err))
 	}
 	if ciExit != 0 {
+		_ = AppendAuditEvent(stateDir, stageID, opts.EventOut, AuditEvent{
+			Timestamp: nowFn(),
+			Host:      "gemvm",
+			Stage:     stageID,
+			Repo:      repo,
+			Branch:    branch,
+			Event:     "CI",
+			Fields: []AuditKV{
+				{Key: "status", Value: "FAIL"},
+				{Key: "exit", Value: strconv.Itoa(ciExit)},
+				{Key: "elapsed_s", Value: strconv.Itoa(ciElapsed)},
+			},
+		})
 		return recordFailure(fmt.Errorf("vmworker export: scripts/ci.sh failed (exit %d):\n%s", ciExit, mcpcine.SummarizeCI(ciOutput, false)))
 	}
 
@@ -404,19 +475,39 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 	covPct, testPassed, testTotal := parseCIMetrics(ciOutput)
 	durationSec := computeDurationSec(saved.StartedAtUTC, doneNow)
 
+	_ = AppendAuditEvent(stateDir, stageID, opts.EventOut, AuditEvent{
+		Timestamp: doneNow,
+		Host:      "gemvm",
+		Stage:     stageID,
+		Repo:      repo,
+		Branch:    branch,
+		Event:     "CI",
+		Fields: []AuditKV{
+			{Key: "status", Value: "PASS"},
+			{Key: "cov", Value: fmt.Sprintf("%.1f", covPct)},
+			{Key: "tests", Value: fmt.Sprintf("%d/%d", testPassed, testTotal)},
+			{Key: "elapsed_s", Value: strconv.Itoa(ciElapsed)},
+		},
+	})
+
 	outputFiles := []string{patchPath, metaPath}
 	resultPath := ""
 	if !opts.NoResult {
 		resultPath = strings.TrimSuffix(patchPath, ".patch") + ".result.json"
+		vc := auditRes.VerdictClean
 		rep := godev.VMResultReport{
-			DispatchID:  dispatchID,
-			CIPassed:    true,
-			TestPassed:  testPassed,
-			TestTotal:   testTotal,
-			CoveragePct: covPct,
-			DurationSec: durationSec,
-			Notes:       strings.TrimSpace(opts.Notes),
-			Lessons:     parseLessonFlags(opts.Lessons),
+			DispatchID:   dispatchID,
+			Host:         "gemvm",
+			CIPassed:     true,
+			TestPassed:   testPassed,
+			TestTotal:    testTotal,
+			CoveragePct:  covPct,
+			DurationSec:  durationSec,
+			ASTBlocking:  auditRes.BlockingCount,
+			ASTAdvisory:  auditRes.AdvisoryCount,
+			VerdictClean: &vc,
+			Notes:        strings.TrimSpace(opts.Notes),
+			Lessons:      parseLessonFlags(opts.Lessons),
 		}
 		rawRep, mErr := json.MarshalIndent(rep, "", "  ")
 		if mErr != nil {
@@ -426,6 +517,31 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 			return recordFailure(fmt.Errorf("vmworker export: write %s: %w", resultPath, wErr))
 		}
 		outputFiles = append(outputFiles, resultPath)
+	}
+
+	_ = AppendAuditEvent(stateDir, stageID, opts.EventOut, AuditEvent{
+		Timestamp: doneNow,
+		Host:      "gemvm",
+		Stage:     stageID,
+		Repo:      repo,
+		Branch:    branch,
+		Event:     "EXPORT",
+		Fields: []AuditKV{
+			{Key: "status", Value: "OK"},
+			{Key: "files", Value: strconv.Itoa(len(outputFiles) + 1)},
+			{Key: "patch", Value: filepath.Base(patchPath)},
+		},
+	})
+
+	auditLogPath := ""
+	if stageLog, lErr := StageAuditLogPath(stateDir, stageID); lErr == nil {
+		if rawLog, rErr := os.ReadFile(stageLog); rErr == nil && len(rawLog) > 0 {
+			auditLogPath = strings.TrimSuffix(patchPath, ".patch") + ".audit.log"
+			if wErr := fsx.AtomicWrite(auditLogPath, rawLog, 0o644); wErr != nil {
+				return recordFailure(fmt.Errorf("vmworker export: write %s: %w", auditLogPath, wErr))
+			}
+			outputFiles = append(outputFiles, auditLogPath)
+		}
 	}
 
 	// Step 10: Persist updated stage bookkeeping.
@@ -466,6 +582,7 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 		PatchPath:      patchPath,
 		MetaPath:       metaPath,
 		ResultPath:     resultPath,
+		AuditLogPath:   auditLogPath,
 		OutputFiles:    outputFiles,
 		CleanedFiles:   cleaned,
 		FormattedFiles: formatted,

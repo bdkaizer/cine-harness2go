@@ -537,3 +537,72 @@ func TestIngestVMOutputsAcceptsISOTimestampAndWarnsMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestLandVMOutputsAppendsAuditLogAndCleansSidecar(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	outDir := filepath.Join(tmp, "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stem := "demo__20261231-150000Z__0a24fcd__fix-demo"
+	patchPath := filepath.Join(outDir, stem+".patch")
+	metaPath := filepath.Join(outDir, stem+".meta.json")
+	resPath := filepath.Join(outDir, stem+".result.json")
+	auditPath := filepath.Join(outDir, stem+".audit.log")
+
+	if err := os.WriteFile(patchPath, []byte("diff --git a/x b/x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metaPath, []byte(`{"repo":"demo","branch":"fix/demo","base_sha":"0a24fcd","dispatch_id":"vm-20261231-001","ci_passed":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resPath, []byte(`{"dispatch_id":"vm-20261231-001","ci_passed":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(auditPath, []byte("2026-12-31T15:00:01Z host=gemvm stage=vm-20261231-001 repo=demo branch=fix/demo event=EXPORT status=OK\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeGemApply := filepath.Join(tmp, "fake-gem-apply.sh")
+	if err := os.WriteFile(fakeGemApply, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(tmp, "h2go.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	eventsLog := filepath.Join(tmp, "logs", "events.log")
+	res, err := LandVMOutputs(ctx, st, LandVMOptions{
+		Ingest: IngestVMOptions{
+			OutDir:     outDir,
+			SkipVerify: true,
+		},
+		GemApply: GemApplyOptions{
+			Bin:    fakeGemApply,
+			OutDir: outDir,
+		},
+		EventsLogPath: eventsLog,
+	})
+	if err != nil {
+		t.Fatalf("LandVMOutputs: %v", err)
+	}
+	if res.LandedCount != 1 || res.ResultsCleaned != 1 {
+		t.Fatalf("LandVMOutputs counts = (%d, %d), want (1, 1)", res.LandedCount, res.ResultsCleaned)
+	}
+	if _, err := os.Stat(auditPath); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be removed after landing", auditPath)
+	}
+	rawEvents, err := os.ReadFile(eventsLog)
+	if err != nil {
+		t.Fatalf("read events.log: %v", err)
+	}
+	for _, want := range []string{"host=gemvm", "event=EXPORT", "host=gram", "event=LAND status=OK"} {
+		if !strings.Contains(string(rawEvents), want) {
+			t.Fatalf("events.log missing %q:\n%s", want, string(rawEvents))
+		}
+	}
+}

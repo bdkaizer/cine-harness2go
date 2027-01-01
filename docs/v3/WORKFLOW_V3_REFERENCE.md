@@ -40,8 +40,8 @@
 │   │   ├── <repo>__<ts>__<sha7>__<slug>.meta.json
 │   │   └── <repo>__<ts>__<sha7>__<slug>.result.json   # Optional GemVM structured run telemetry
 │   └── state/
-│       ├── charness-latest.db            # Atomic VACUUM INTO SQLite backup of charness.db
-│       ├── charness-latest.db.sha256     # SHA-256 integrity receipt
+│       ├── h2go-latest.db                # Atomic VACUUM INTO SQLite backup of h2go.db
+│       ├── h2go-latest.db.sha256         # SHA-256 integrity receipt
 │       └── charness-<YYYYMMDD-HHMMSSZ>.db
 └── _archive/<YYYYMMDD>/                  # Non-destructive quarantine for retired v1/v2/prev files
 ```

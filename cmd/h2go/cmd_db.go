@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/bdkaizer/cine-harness2go/internal/config"
@@ -34,6 +36,12 @@ func openCLIStore(cfgPath, flagDB, explicitRunsDir string) (*store.Store, config
 		return nil, config.ProjectConfig{}, "", err
 	}
 	dbPath := config.ResolveDBPath(flagDB, "", projCfg, baseDir, explicitRunsDir)
+	if filepath.Base(dbPath) == "h2go.db" {
+		legacyPath := filepath.Join(filepath.Dir(dbPath), "charness.db")
+		if _, mErr := store.MigrateLegacyDB(context.Background(), legacyPath, dbPath); mErr != nil {
+			return nil, projCfg, baseDir, mErr
+		}
+	}
 	st, err := store.Open(dbPath)
 	if err != nil {
 		return nil, projCfg, baseDir, err
@@ -218,7 +226,7 @@ func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fs.SetOutput(stderr)
 		cfgPath := fs.String("config", "", "Path to charness.json")
 		dbFlag := fs.String("db", "", "Target SQLite database path override")
-		fromPath := fs.String("from", "", "Source snapshot .db path (defaults to <db_backup_dir>/charness-latest.db)")
+		fromPath := fs.String("from", "", "Source snapshot .db path (defaults to <db_backup_dir>/h2go-latest.db, falling back to charness-latest.db)")
 		if err := fs.Parse(rest); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return 0
@@ -234,7 +242,13 @@ func runDBCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		target := config.ResolveDBPath(*dbFlag, "", projCfg, baseDir, "")
 		src := strings.TrimSpace(*fromPath)
 		if src == "" {
-			src = rt.DBBackupDir + "/charness-latest.db"
+			src = filepath.Join(rt.DBBackupDir, "h2go-latest.db")
+			if _, sErr := os.Stat(src); errors.Is(sErr, os.ErrNotExist) {
+				legacy := filepath.Join(rt.DBBackupDir, "charness-latest.db")
+				if _, lErr := os.Stat(legacy); lErr == nil {
+					src = legacy
+				}
+			}
 		} else {
 			src = config.ResolveHomeOrConfigPath("", src)
 		}

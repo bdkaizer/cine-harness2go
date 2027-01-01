@@ -2,7 +2,7 @@
   "schema_version": 1,
   "runtime": {
     "runs_dir": "./runs",
-    "db_path": "~/.local/share/cine-harness2go/charness.db",
+    "db_path": "~/.local/share/cine-harness2go/h2go.db",
     "db_backup_dir": "/home/wdk/gdrive/gem/git/state",
     "db_backup_keep": 10,
     "agy_sandbox": false,

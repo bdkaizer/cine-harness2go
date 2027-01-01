@@ -88,7 +88,7 @@ func TestCLIVMHelpAndLifecycleCommands(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &exported); err != nil {
 		t.Fatalf("decode export json: %v (%s)", err, out)
 	}
-	if !exported.CIPassed || len(exported.OutputFiles) != 3 || exported.CoveragePct != 100.0 {
+	if !exported.CIPassed || len(exported.OutputFiles) != 4 || exported.AuditLogPath == "" || exported.CoveragePct != 100.0 {
 		t.Fatalf("unexpected export result: %+v", exported)
 	}
 }

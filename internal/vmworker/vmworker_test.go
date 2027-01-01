@@ -1,16 +1,19 @@
 package vmworker_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bdkaizer/cine-harness2go/internal/bench/godev"
 	"github.com/bdkaizer/cine-harness2go/internal/mcpcine"
+	"github.com/bdkaizer/cine-harness2go/internal/preflight"
 	"github.com/bdkaizer/cine-harness2go/internal/procx"
 	"github.com/bdkaizer/cine-harness2go/internal/v3drive"
 	"github.com/bdkaizer/cine-harness2go/internal/vmworker"
@@ -318,9 +321,9 @@ func TestCase1StartBriefAndSingleCommandExport(t *testing.T) {
 		t.Fatalf("expected sub.go to be gofmt'd, got %q", string(subRaw))
 	}
 
-	// Verify .patch, .meta.json, and .result.json all exist with matching stems and valid schemas.
-	if len(exp.OutputFiles) != 3 {
-		t.Fatalf("expected 3 output files, got %v", exp.OutputFiles)
+	// Verify .patch, .meta.json, .result.json, and .audit.log all exist with matching stems and valid schemas.
+	if len(exp.OutputFiles) != 4 || exp.AuditLogPath == "" {
+		t.Fatalf("expected 4 output files (incl .audit.log), got %v", exp.OutputFiles)
 	}
 	pkg, err := v3drive.ParseFilename(exp.PatchPath)
 	if err != nil {
@@ -358,7 +361,7 @@ func TestCase1StartBriefAndSingleCommandExport(t *testing.T) {
 		t.Fatalf("ci_receipt did not verify against vault")
 	}
 	st, ok, err := vmworker.LoadStageState(stateDir, started.StageID)
-	if err != nil || !ok || st.Status != vmworker.StageStatusExported || len(st.ExportedFiles) != 3 {
+	if err != nil || !ok || st.Status != vmworker.StageStatusExported || len(st.ExportedFiles) != 4 {
 		t.Fatalf("unexpected final stage state: ok=%v err=%v st=%+v", ok, err, st)
 	}
 }
@@ -441,7 +444,7 @@ func TestCase2InteractiveAutoBranchAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Export Case 2: %v", err)
 	}
-	if exp.Branch != "fix/interactive" || exp.ResultPath != "" || len(exp.OutputFiles) != 2 {
+	if exp.Branch != "fix/interactive" || exp.ResultPath != "" || len(exp.OutputFiles) != 3 || exp.AuditLogPath == "" {
 		t.Fatalf("unexpected Case 2 export result: %+v", exp)
 	}
 	curBranch := runGit(t, started.StageDir, "rev-parse", "--abbrev-ref", "HEAD")
@@ -531,5 +534,238 @@ func TestSecurityValidationSymlinkGofmtAndBasenameAudit(t *testing.T) {
 	gotOutside, _ := os.ReadFile(outsideGo)
 	if string(gotOutside) != rawOutside {
 		t.Fatalf("symlink target outside stageDir was modified by gofmt! got %q", string(gotOutside))
+	}
+}
+
+type fakePreflightGraph struct{}
+
+func (fakePreflightGraph) Impact(_ context.Context, symbol string, _ int) (preflight.Impact, error) {
+	return preflight.Impact{
+		Symbol: symbol,
+		Affected: []preflight.Node{
+			{Name: symbol, FilePath: "cine-fx/pkg/spot/spot.go"},
+			{Name: "Test" + symbol, FilePath: "cine-fx/pkg/spot/spot_test.go"},
+		},
+	}, nil
+}
+
+func TestAuditLogHeartbeatAndEscaping(t *testing.T) {
+	line := vmworker.FormatAuditLine(vmworker.AuditEvent{
+		Timestamp: time.Date(2026, 12, 31, 15, 0, 1, 0, time.UTC),
+		Host:      "gemvm",
+		Stage:     "vm-20261231-001",
+		Repo:      "cine-fx",
+		Branch:    "feat/test",
+		Event:     "FAIL",
+		Fields: []vmworker.AuditKV{
+			{Key: "error", Value: "line one\nline two\twith=eq"},
+		},
+	})
+	if strings.Contains(line, "\n") || strings.Contains(line, "\r") {
+		t.Fatalf("audit line must be strictly single-line: %q", line)
+	}
+	for _, want := range []string{"2026-12-31T15:00:01Z", "host=gemvm", "stage=vm-20261231-001", "event=FAIL", `error="line one line two with=eq"`} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("audit line missing %q: %s", want, line)
+		}
+	}
+
+	var ticks atomic.Int32
+	stop := vmworker.StartHeartbeat(context.Background(), 15*time.Millisecond, func(elapsedSec int) {
+		if elapsedSec >= 1 {
+			ticks.Add(1)
+		}
+	})
+	time.Sleep(60 * time.Millisecond)
+	stop()
+	stop() // idempotent
+	if ticks.Load() == 0 {
+		t.Fatalf("expected at least 1 heartbeat tick")
+	}
+}
+
+func TestPureGoIntelCommands(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	reposRoot := filepath.Join(tmp, "repos")
+
+	// Seed cine-domain with GLOSSARY.md and a schema.
+	domainDir := filepath.Join(reposRoot, "cine-domain")
+	if err := os.MkdirAll(filepath.Join(domainDir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(domainDir, "schemas"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(domainDir, "docs", "GLOSSARY.md"), []byte("# Glossary\n\n## StageSpot\nCanonical 3D point in meters.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(domainDir, "schemas", "stage_spot.schema.json"), []byte(`{"title":"StageSpot"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	vocabOut, err := vmworker.Vocab(ctx, vmworker.VocabOptions{Term: "StageSpot", ReposRoot: reposRoot})
+	if err != nil || !strings.Contains(vocabOut, "Canonical 3D point in meters") || !strings.Contains(vocabOut, "stage_spot.schema.json") {
+		t.Fatalf("Vocab = (%q, %v)", vocabOut, err)
+	}
+
+	// Seed cine-fx with PLAN.md, docs/REVIEW_BACKLOG.md, and a git repo for Audit.
+	fxDir := filepath.Join(reposRoot, "cine-fx")
+	if err := os.MkdirAll(filepath.Join(fxDir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, fxDir, "init", "-q", "-b", "main")
+	runGit(t, fxDir, "config", "user.name", "Test")
+	runGit(t, fxDir, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(fxDir, "go.mod"), []byte("module github.com/bdkaizer/cine-fx\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fxDir, "PLAN.md"), []byte("# Plan\n\n## Milestone 1\nBuild StageSpot.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fxDir, "docs", "REVIEW_BACKLOG.md"), []byte("# Backlog\n\n## Deferred\n\n### FX-1 · P2 · Check bounds\nDetails.\n\n## Resolved\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fxDir, "spot.go"), []byte("package spot\n\nfunc Meters() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, fxDir, "add", "-A")
+	runGit(t, fxDir, "commit", "-q", "-m", "init")
+	if err := os.WriteFile(filepath.Join(fxDir, "spot.go"), []byte("package spot\n\nfunc Meters() int { return 2 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	planOut, err := vmworker.Plan(ctx, vmworker.PlanOptions{Target: fxDir, Section: "Milestone 1"})
+	if err != nil || !strings.Contains(planOut, "Build StageSpot") {
+		t.Fatalf("Plan = (%q, %v)", planOut, err)
+	}
+	backlogOut, err := vmworker.Backlog(ctx, vmworker.BacklogOptions{Target: fxDir, Status: "deferred", IncludeBodies: true})
+	if err != nil || !strings.Contains(backlogOut, "FX-1") || !strings.Contains(backlogOut, "Details.") {
+		t.Fatalf("Backlog = (%q, %v)", backlogOut, err)
+	}
+	impactOut, err := vmworker.Impact(ctx, vmworker.ImpactOptions{
+		Target:  fxDir,
+		Symbols: []string{"Meters"},
+		Graph:   fakePreflightGraph{},
+	})
+	if err != nil || !strings.Contains(impactOut, "spot.go") || !strings.Contains(impactOut, "spot_test.go") {
+		t.Fatalf("Impact = (%q, %v)", impactOut, err)
+	}
+	auditRes, auditOut, err := vmworker.Audit(ctx, vmworker.AuditOptions{Target: fxDir, BaseRef: "main"})
+	if err != nil || auditRes.BlockingCount != 0 || !auditRes.VerdictClean || !strings.Contains(auditOut, "blocking=0") {
+		t.Fatalf("Audit = (%+v, %q, %v)", auditRes, auditOut, err)
+	}
+}
+
+func TestNextQueueDrainAndOnlyPinning(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// Create a minimal cine-fx bundle.
+	srcRepo := filepath.Join(tmp, "src-cine-fx")
+	if err := os.MkdirAll(filepath.Join(srcRepo, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, srcRepo, "init", "-q", "-b", "main")
+	runGit(t, srcRepo, "config", "user.name", "Test")
+	runGit(t, srcRepo, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(srcRepo, "go.mod"), []byte("module github.com/bdkaizer/cine-fx\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcRepo, "spot.go"), []byte("package spot\n\nfunc Val() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, srcRepo, "add", "-A")
+	runGit(t, srcRepo, "commit", "-q", "-m", "base")
+	baseSHA := runGit(t, srcRepo, "rev-parse", "HEAD")
+
+	bundlesDir := filepath.Join(tmp, "bundles")
+	if err := os.MkdirAll(bundlesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, srcRepo, "bundle", "create", filepath.Join(bundlesDir, "cine-fx.bundle"), "--all")
+
+	inDir := filepath.Join(tmp, "in")
+	if err := os.MkdirAll(inDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeBrief := func(id, branch, title string) {
+		body := "---\ndispatch_id: " + id + "\nrepo: cine-fx\nbranch: " + branch + "\nbase_sha: " + baseSHA + "\npr_title: " + title + "\n---\n\nDo " + id + ".\n"
+		if err := os.WriteFile(filepath.Join(inDir, id+".md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeBrief("vm-20261231-001", "feat/one", "feat: one")
+	writeBrief("vm-20261231-002", "feat/two", "feat: two")
+
+	workRoot := filepath.Join(tmp, "work")
+	stateDir := filepath.Join(tmp, "state")
+	outRoot := filepath.Join(tmp, "out")
+	var events bytes.Buffer
+
+	// 1. Multi-tab lane pinning (--only vm-20261231-002) selects ONLY brief 002.
+	n1, err := vmworker.Next(ctx, vmworker.NextOptions{
+		InDir:      inDir,
+		Only:       []string{"vm-20261231-002"},
+		BundlesDir: bundlesDir,
+		WorkRoot:   workRoot,
+		StateDir:   stateDir,
+		Out:        &events,
+	})
+	if err != nil {
+		t.Fatalf("Next(--only 002): %v", err)
+	}
+	if n1.Started == nil || n1.Started.DispatchID != "vm-20261231-002" || n1.QueueIndex != 1 || n1.QueueTotal != 1 {
+		t.Fatalf("unexpected Next(--only 002): %+v", n1)
+	}
+	if !strings.Contains(n1.BriefBody, "Do vm-20261231-002.") {
+		t.Fatalf("BriefBody missing content: %q", n1.BriefBody)
+	}
+
+	// Edit stage 002 and export with fast heartbeat hook -> emits .audit.log and enriched .result.json.
+	if err := os.WriteFile(filepath.Join(n1.Started.StageDir, "spot.go"), []byte("package spot\n\nfunc Val() int { return 2 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exp, err := vmworker.Export(ctx, vmworker.ExportOptions{
+		StageDir:          n1.Started.StageDir,
+		OutDir:            filepath.Join(outRoot, "vm-20261231-002"),
+		StateDir:          stateDir,
+		HeartbeatInterval: 20 * time.Millisecond,
+		EventOut:          &events,
+		CIRunner: func(_ context.Context, _ string, _ []string, _ time.Duration) (int, string, error) {
+			time.Sleep(55 * time.Millisecond)
+			return 0, "ok  example 0.1s coverage: 82.5% of statements\n", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Export(002): %v", err)
+	}
+	if exp.AuditLogPath == "" {
+		t.Fatalf("expected AuditLogPath to be populated")
+	}
+	auditRaw, err := os.ReadFile(exp.AuditLogPath)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	for _, want := range []string{"event=START", "event=AUDIT", "event=HEARTBEAT", "event=CI", "event=EXPORT"} {
+		if !strings.Contains(string(auditRaw), want) {
+			t.Fatalf("audit log missing %q:\n%s", want, string(auditRaw))
+		}
+	}
+
+	// 2. Calling Next(--only 002) again emits QUEUE_COMPLETE with combined OutputFiles.
+	n2, err := vmworker.Next(ctx, vmworker.NextOptions{
+		InDir:      inDir,
+		Only:       []string{"vm-20261231-002"},
+		BundlesDir: bundlesDir,
+		WorkRoot:   workRoot,
+		StateDir:   stateDir,
+		Out:        &events,
+	})
+	if err != nil || !n2.QueueComplete || n2.CompletedCount != 1 || len(n2.OutputFiles) < 4 {
+		t.Fatalf("Next(QUEUE_COMPLETE) = (%+v, %v)", n2, err)
+	}
+	if !strings.Contains(vmworker.FormatNext(n2), "ALL DONE — on Gram run h2go land") {
+		t.Fatalf("FormatNext missing ALL DONE footer")
 	}
 }

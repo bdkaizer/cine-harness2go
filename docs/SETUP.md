@@ -42,7 +42,7 @@ h2go config show
 ```
 
 Key sections in `charness.json`:
-- **`runtime`**: `runs_dir`, SQLite `db_path` (`~/.local/share/cine-harness2go/charness.db`), `db_backup_dir`, `max_concurrency`, `go_proxy_off`, `base_harness`, `models` (`solver`, `proposer`, `selector`, `judge`), and optional `spannercg` / `gopls` settings.
+- **`runtime`**: `runs_dir`, SQLite `db_path` (`~/.local/share/cine-harness2go/h2go.db`), `db_backup_dir`, `max_concurrency`, `go_proxy_off`, `base_harness`, `models` (`solver`, `proposer`, `selector`, `judge`), and optional `spannercg` / `gopls` settings.
 - **`suites`**: Named replay and greenfield Go task suites (see [`docs/WORKLOADS.md`](WORKLOADS.md)).
 - **`verify`**: Post-hoc judging gates (`race`, `vet`, `lint`, `ci_script`, `collect_coverage`, `static_audit`, `llm_judge`, `fail_first_judge`, `llm_judge_gate`, `llm_judge_timeout_sec`).
 - **`work` & `gemvm`**: Daily-driver worker defaults, `gem-pack` paths, and Google Drive `in_dir`/`out_dir` handoff directories.

@@ -120,7 +120,7 @@ func NewServer(opts Options) (*Server, error) {
 	db, dbErr := store.Open(dbPath)
 	if dbErr != nil {
 		log.Printf("web: open sqlite store %s: %v (falling back to runsDir)", dbPath, dbErr)
-		fallbackPath := filepath.Join(runsDir, "charness.db")
+		fallbackPath := filepath.Join(runsDir, "h2go.db")
 		var fbErr error
 		db, fbErr = store.Open(fallbackPath)
 		if fbErr != nil {
