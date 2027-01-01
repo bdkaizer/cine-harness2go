@@ -116,9 +116,11 @@ REPOS_FILTER="${REPOS_FILTER:-}"
 NODE_VERSION="${NODE_VERSION:-}"
 GOLANGCI_LINT_VERSION="${GOLANGCI_LINT_VERSION:-v2.15.0}"
 GOPLS_VERSION="${GOPLS_VERSION:-v0.25.0}"
+GOSMT_Z3_DIR="${GOSMT_Z3_DIR:-/tmp/z3-4.16.0}"
 SKIP_GOLANGCI_LINT=0
 SKIP_GOPLS=0
 SKIP_H2GO=0
+SKIP_Z3=0
 PER_REPO=0
 REFRESH=0
 FORCE=0
@@ -152,6 +154,7 @@ while [[ $# -gt 0 ]]; do
     --skip-golangci-lint)     SKIP_GOLANGCI_LINT=1; shift ;;
     --skip-gopls)             SKIP_GOPLS=1; shift ;;
     --skip-h2go)              SKIP_H2GO=1; shift ;;
+    --skip-z3)                SKIP_Z3=1; shift ;;
     -h|--help)                usage ;;
     *)                        die "Unknown option: $1 (use --help)" ;;
   esac
@@ -197,7 +200,7 @@ for _st in "${SCIP_TARS[@]}"; do
 done
 unset _bt _st
 
-CURRENT_BOOT_STAMP="${BOOT_SCRIPT_REV}|bundle=${BUNDLE_STAMP:-none}|scip=${SCIP_STAMP:-none}|scip_dir=${SCIP_DIR}|repos_dir=${REPOS_DIR}|graph=${GRAPH_DIR}|bin=${H2GO_BIN_DIR}|rt=${RUNTIME_DIR}|filter=${REPOS_FILTER}|per_repo=${PER_REPO}|gl=${GOLANGCI_LINT_VERSION}|gopls=${GOPLS_VERSION}|skip_gl=${SKIP_GOLANGCI_LINT}|skip_gopls=${SKIP_GOPLS}|skip_h2go=${SKIP_H2GO}"
+CURRENT_BOOT_STAMP="${BOOT_SCRIPT_REV}|bundle=${BUNDLE_STAMP:-none}|scip=${SCIP_STAMP:-none}|scip_dir=${SCIP_DIR}|repos_dir=${REPOS_DIR}|graph=${GRAPH_DIR}|bin=${H2GO_BIN_DIR}|rt=${RUNTIME_DIR}|filter=${REPOS_FILTER}|per_repo=${PER_REPO}|gl=${GOLANGCI_LINT_VERSION}|gopls=${GOPLS_VERSION}|skip_gl=${SKIP_GOLANGCI_LINT}|skip_gopls=${SKIP_GOPLS}|skip_h2go=${SKIP_H2GO}|skip_z3=${SKIP_Z3}|z3_dir=${GOSMT_Z3_DIR}"
 if [[ "$REFRESH" -eq 0 && "$FORCE" -eq 0 && -f "$BOOT_STAMP_FILE" ]]; then
   if [[ "$(cat "$BOOT_STAMP_FILE" 2>/dev/null || true)" == "$CURRENT_BOOT_STAMP" ]]; then
     _warm_ok=1
@@ -206,6 +209,7 @@ if [[ "$REFRESH" -eq 0 && "$FORCE" -eq 0 && -f "$BOOT_STAMP_FILE" ]]; then
     if [[ "$SKIP_GOLANGCI_LINT" -eq 0 && ! -x "${H2GO_BIN_DIR}/golangci-lint" ]]; then _warm_ok=0; fi
     if [[ "$SKIP_GOPLS" -eq 0 && ( ! -x "${H2GO_BIN_DIR}/gopls" || ! -x "${H2GO_BIN_DIR}/gopls-mcp" ) ]]; then _warm_ok=0; fi
     if [[ "$SKIP_H2GO" -eq 0 && ( ! -x "${H2GO_BIN_DIR}/h2go" || ! -x "${H2GO_BIN_DIR}/h2go-vm" ) ]]; then _warm_ok=0; fi
+    if [[ "$SKIP_Z3" -eq 0 && -f "/tmp/cine-gemvm-repos/gosmt-cmplt/scripts/setup-z3.sh" && ! -x "${H2GO_BIN_DIR}/z3" ]]; then _warm_ok=0; fi
     if [[ "$_warm_ok" -eq 1 ]]; then
       log "GemVM toolchain warm-cached (<1s): ${H2GO_BIN_DIR}"
       exit 0
@@ -1079,6 +1083,10 @@ fi
 export GOPRIVATE="${GOPRIVATE:-github.com/bdkaizer/*}"
 export GONOSUMDB="${GONOSUMDB:-github.com/bdkaizer/*}"
 export GOWORK="${GOWORK:-off}"
+if [[ -z "${GOSMT_Z3:-}" && -f "$(dirname "${SELF_DIR}")/z3.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$(dirname "${SELF_DIR}")/z3.env"
+fi
 exec "${SELF_DIR}/h2go" vm "$@"
 H2GO_VM_EOF
   chmod 0755 "${H2GO_BIN_DIR}/h2go-vm"
@@ -1158,6 +1166,58 @@ for req in data.get("Require") or []:
 }
 
 hydrate_private_gomodcache
+
+# ---------------------------------------------------------------------------
+# Step 10: Provision pinned Z3 4.16.0 when gosmt-cmplt is hydrated
+# ---------------------------------------------------------------------------
+provision_gosmt_z3() {
+  [[ "$SKIP_Z3" -eq 0 ]] || return 0
+  local gosmt_dir="${REPO_PATHS[gosmt-cmplt]:-}"
+  if [[ -z "$gosmt_dir" && -d "/tmp/cine-gemvm-repos/gosmt-cmplt" ]]; then
+    gosmt_dir="/tmp/cine-gemvm-repos/gosmt-cmplt"
+  fi
+  local setup_script="${gosmt_dir}/scripts/setup-z3.sh"
+  [[ -n "$gosmt_dir" && -f "$setup_script" ]] || return 0
+
+  local z3_bin=""
+  local cand
+  for cand in "${GOSMT_Z3_DIR}"/z3-4.16.0-*/bin/z3; do
+    if [[ -x "$cand" ]] && "$cand" --version 2>/dev/null | grep -q "4.16.0"; then
+      z3_bin="$cand"
+      break
+    fi
+  done
+
+  if [[ -z "$z3_bin" ]]; then
+    log "Provisioning pinned Z3 4.16.0 into ${GOSMT_Z3_DIR} via gosmt-cmplt/scripts/setup-z3.sh..."
+    if bash "$setup_script" "$GOSMT_Z3_DIR"; then
+      for cand in "${GOSMT_Z3_DIR}"/z3-4.16.0-*/bin/z3; do
+        if [[ -x "$cand" ]] && "$cand" --version 2>/dev/null | grep -q "4.16.0"; then
+          z3_bin="$cand"
+          break
+        fi
+      done
+    else
+      warn "gosmt-cmplt/scripts/setup-z3.sh failed; continuing without pinned Z3 4.16.0"
+      return 0
+    fi
+  fi
+
+  if [[ -n "$z3_bin" ]]; then
+    local z3_root
+    z3_root="$(cd "$(dirname "$z3_bin")/.." && pwd)"
+    ln -sf "$z3_bin" "${H2GO_BIN_DIR}/z3"
+    local z3_env_file="$(dirname "$H2GO_BIN_DIR")/z3.env"
+    cat > "${z3_env_file}.tmp.$$" <<EOF
+export GOSMT_Z3="${z3_bin}"
+export Z3_ROOT="${z3_root}"
+EOF
+    mv -f "${z3_env_file}.tmp.$$" "$z3_env_file"
+    log "Pinned Z3 4.16.0 ready: ${z3_bin} (env: ${z3_env_file})"
+  fi
+}
+
+provision_gosmt_z3
 
 # Record warm-boot stamp for <1s subsequent invocations in this VM.
 printf '%s\n' "$CURRENT_BOOT_STAMP" > "${BOOT_STAMP_FILE}.tmp.$$" && mv -f "${BOOT_STAMP_FILE}.tmp.$$" "$BOOT_STAMP_FILE"

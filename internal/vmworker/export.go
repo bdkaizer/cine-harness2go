@@ -378,6 +378,7 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 				}
 			}
 		}
+		ciEnv = applyPinnedZ3Env(ciEnv)
 	}
 	if tmpGoWork != "" {
 		defer func() { _ = os.Remove(tmpGoWork) }()
@@ -809,6 +810,67 @@ func buildExportCIEnv() []string {
 		env = append(env, "GOTMPDIR=/home/spark/gotmp", "TMPDIR=/home/spark/gotmp")
 	}
 	return env
+}
+
+// applyPinnedZ3Env detects a cached pinned Z3 4.16.0 binary (provisioned by
+// boot.sh under $GOSMT_Z3_DIR or /tmp/z3-4.16.0) and sets GOSMT_Z3 and
+// GOSMT_REQUIRE_Z3=1 when not already explicitly configured in env.
+func applyPinnedZ3Env(env []string) []string {
+	hasZ3 := false
+	hasRequire := false
+	z3Dir := ""
+	cleaned := make([]string, 0, len(env)+2)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GOSMT_Z3=") {
+			if strings.TrimSpace(strings.TrimPrefix(kv, "GOSMT_Z3=")) == "" {
+				continue
+			}
+			hasZ3 = true
+		}
+		if strings.HasPrefix(kv, "GOSMT_REQUIRE_Z3=") {
+			if strings.TrimSpace(strings.TrimPrefix(kv, "GOSMT_REQUIRE_Z3=")) == "" {
+				continue
+			}
+			hasRequire = true
+		}
+		if strings.HasPrefix(kv, "GOSMT_Z3_DIR=") {
+			z3Dir = strings.TrimSpace(strings.TrimPrefix(kv, "GOSMT_Z3_DIR="))
+		}
+		cleaned = append(cleaned, kv)
+	}
+	if !hasZ3 {
+		roots := []string{"/tmp/z3-4.16.0"}
+		if z3Dir != "" {
+			roots = append([]string{z3Dir}, roots...)
+		}
+		if bin := detectPinnedZ3Bin(roots...); bin != "" {
+			cleaned = append(cleaned, "GOSMT_Z3="+bin)
+			hasZ3 = true
+		}
+	}
+	if hasZ3 && !hasRequire {
+		cleaned = append(cleaned, "GOSMT_REQUIRE_Z3=1")
+	}
+	return cleaned
+}
+
+func detectPinnedZ3Bin(roots ...string) string {
+	for _, root := range roots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		matches, err := filepath.Glob(filepath.Join(root, "z3-4.16.0-*", "bin", "z3"))
+		if err != nil {
+			continue
+		}
+		slices.Sort(matches)
+		for _, cand := range matches {
+			if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+				return cand
+			}
+		}
+	}
+	return ""
 }
 
 var (

@@ -769,3 +769,79 @@ func TestNextQueueDrainAndOnlyPinning(t *testing.T) {
 		t.Fatalf("FormatNext missing ALL DONE footer")
 	}
 }
+
+func TestExportCheckAllInjectsPinnedZ3(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// Create a fake cached pinned Z3 4.16.0 binary under GOSMT_Z3_DIR.
+	z3Dir := filepath.Join(tmp, "z3-cache")
+	z3Bin := filepath.Join(z3Dir, "z3-4.16.0-x64-glibc-2.39", "bin", "z3")
+	if err := os.MkdirAll(filepath.Dir(z3Bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(z3Bin, []byte("#!/usr/bin/env bash\necho 'Z3 version 4.16.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOSMT_Z3_DIR", z3Dir)
+	t.Setenv("GOSMT_Z3", "")
+	t.Setenv("GOSMT_REQUIRE_Z3", "")
+
+	// Build a minimal gosmt-cmplt-like repo with scripts/check-all.sh (no scripts/ci.sh).
+	stageDir := filepath.Join(tmp, "work", "gosmt-cmplt-z3test")
+	if err := os.MkdirAll(filepath.Join(stageDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, stageDir, "init", "-q", "-b", "main")
+	runGit(t, stageDir, "config", "user.name", "Test")
+	runGit(t, stageDir, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(stageDir, "go.mod"), []byte("module goforge.dev/gosmt\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "scripts", "check-all.sh"), []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, stageDir, "add", "-A")
+	runGit(t, stageDir, "commit", "-q", "-m", "initial")
+
+	// Add a small change to export.
+	if err := os.WriteFile(filepath.Join(stageDir, "note.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotEnv []string
+	_, err := vmworker.Export(ctx, vmworker.ExportOptions{
+		StageDir:          stageDir,
+		Repo:              "gosmt-cmplt",
+		Branch:            "feat/z3-env-test",
+		Title:             "feat: verify z3 env injection",
+		OutDir:            filepath.Join(tmp, "out"),
+		StateDir:          filepath.Join(tmp, "state"),
+		HeartbeatInterval: -1,
+		CIRunner: func(_ context.Context, _ string, env []string, _ time.Duration) (int, string, error) {
+			gotEnv = append([]string(nil), env...)
+			return 0, "ok\n", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+
+	wantZ3 := "GOSMT_Z3=" + z3Bin
+	foundZ3 := false
+	foundReq := false
+	for _, kv := range gotEnv {
+		if kv == wantZ3 {
+			foundZ3 = true
+		}
+		if kv == "GOSMT_REQUIRE_Z3=1" {
+			foundReq = true
+		}
+		if strings.HasPrefix(kv, "GOWORK=off") {
+			t.Fatalf("expected GOWORK=off to be stripped for scripts/check-all.sh, got %q", kv)
+		}
+	}
+	if !foundZ3 || !foundReq {
+		t.Fatalf("expected %q and GOSMT_REQUIRE_Z3=1 in CI env, got foundZ3=%t foundReq=%t", wantZ3, foundZ3, foundReq)
+	}
+}
