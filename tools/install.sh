@@ -103,6 +103,12 @@ if [[ "$SYNC_GDRIVE" -eq 1 ]]; then
   fi
 fi
 
+REPOS_PARENT="$(dirname "$REPO_ROOT")"
+if [[ -d "$REPOS_PARENT/gosmt-cmplt/.git" || -d "$REPOS_PARENT/goplus-cmplt/.git" ]]; then
+  echo "[install] syncing untracked local Workflow v3 overlays for segregated forks ..."
+  "$BIN_DIR/h2go" gdrive sync-overlays --repos "$REPOS_PARENT" --source-repo "$REPO_ROOT"
+fi
+
 echo "[install] verifying resolution from outside repo ..."
 VERIFY_CWD="$(dirname "$REPO_ROOT")"
 if [[ ! -d "$VERIFY_CWD" ]]; then

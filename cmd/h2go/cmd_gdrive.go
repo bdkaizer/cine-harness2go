@@ -33,6 +33,8 @@ func runGDriveCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		return runGDriveStatusCmd(ctx, rest, stdout, stderr)
 	case "sync":
 		return runGDriveSyncCmd(ctx, rest, stdout, stderr)
+	case "sync-overlays":
+		return runGDriveSyncOverlaysCmd(ctx, rest, stdout, stderr)
 	case "pack":
 		return runGDrivePackCmd(ctx, rest, stdout, stderr)
 	case "export":
@@ -42,22 +44,23 @@ func runGDriveCmd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	case "graph-sync":
 		return runGDriveGraphSyncCmd(ctx, rest, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "h2go gdrive: unknown subcommand %q (expected land, status, sync, pack, export, apply, graph-sync)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go gdrive: unknown subcommand %q (expected land, status, sync, sync-overlays, pack, export, apply, graph-sync)\n", sub)
 		return 2
 	}
 }
 
 func printGDriveUsage(w io.Writer) {
-	_, _ = fmt.Fprintln(w, "Usage: h2go gdrive <land|status|sync|pack|export|apply|graph-sync> [flags]")
+	_, _ = fmt.Fprintln(w, "Usage: h2go gdrive <land|status|sync|sync-overlays|pack|export|apply|graph-sync> [flags]")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Subcommands:")
-	_, _ = fmt.Fprintln(w, "  land        Apply pending outbox patches, squash-merge PRs, repack workspace/SCIP, sync Drive, and refresh SQLite graph (`apply --merge --pack`)")
-	_, _ = fmt.Fprintln(w, "  status      Inspect Google Drive (~/gdrive/gem/) asset drift, bundle sizes, HEAD freshness, and pending outbox")
-	_, _ = fmt.Fprintln(w, "  sync        Push version-controlled Workflow v3 scripts, skills, and Markdown docs to ~/gdrive/gem/")
-	_, _ = fmt.Fprintln(w, "  pack        Create rolling cine-workspace.tar.gz (+ optional cine-scip.tar.xz) and sync Drive assets (gem-pack)")
-	_, _ = fmt.Fprintln(w, "  export      Export uncommitted local edits into ~/gdrive/gem/git/out/ without mutating .git (gem-export)")
-	_, _ = fmt.Fprintln(w, "  apply       Apply pending outbox patches in FIFO order, push, and optionally merge/repack (gem-apply)")
-	_, _ = fmt.Fprintln(w, "  graph-sync  Rebuild unified 7-repo SCIP-overlaid local SQLite SpannerCG code graph (cine-graph-sync)")
+	_, _ = fmt.Fprintln(w, "  land           Apply pending outbox patches, squash-merge PRs, repack workspace/SCIP, sync Drive, and refresh SQLite graph (`apply --merge --pack`)")
+	_, _ = fmt.Fprintln(w, "  status         Inspect Google Drive (~/gdrive/gem/) asset drift, bundle sizes, HEAD freshness, and pending outbox")
+	_, _ = fmt.Fprintln(w, "  sync           Push version-controlled Workflow v3 scripts, skills, and Markdown docs to ~/gdrive/gem/")
+	_, _ = fmt.Fprintln(w, "  sync-overlays  Install untracked local AGENTS.md/.agents overlays & .git/info/exclude masks into segregated forks (gosmt-cmplt, goplus-cmplt)")
+	_, _ = fmt.Fprintln(w, "  pack           Create rolling workspace/SCIP archives (--profile cine|goforge) and sync Drive assets (gem-pack)")
+	_, _ = fmt.Fprintln(w, "  export         Export uncommitted local edits into ~/gdrive/gem/git/out/ without mutating .git (gem-export)")
+	_, _ = fmt.Fprintln(w, "  apply          Apply pending outbox patches in FIFO order, push, and optionally merge/repack (gem-apply)")
+	_, _ = fmt.Fprintln(w, "  graph-sync     Rebuild SCIP-overlaid local SQLite SpannerCG code graph (--profile cine|goforge) (cine-graph-sync)")
 }
 
 func detectSourceRepoRoot(cfgPath, reposRoot string) string {
@@ -203,6 +206,57 @@ func runGDriveSyncCmd(ctx context.Context, args []string, stdout, stderr io.Writ
 	return 0
 }
 
+func runGDriveSyncOverlaysCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("h2go gdrive sync-overlays", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", "", "Path to charness.json")
+	reposRoot := fs.String("repos", v3drive.DefaultReposRoot(), "Parent directory containing local fork repositories")
+	sourceRepo := fs.String("source-repo", "", "Optional cine-harness2go repository root override")
+	reposCSV := fs.String("repo-filter", "", "Optional comma-separated subset of fork repos (default: gosmt-cmplt,goplus-cmplt)")
+	dryRun := fs.Bool("dry-run", false, "Preview actions without mutating fork directories")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "sync-overlays: unexpected positional arguments: %v\n", fs.Args())
+		return 2
+	}
+
+	effRepos := config.ResolveHomeOrConfigPath("", *reposRoot)
+	srcRepo := strings.TrimSpace(*sourceRepo)
+	if srcRepo == "" {
+		srcRepo = detectSourceRepoRoot(*cfgPath, effRepos)
+	} else {
+		srcRepo = config.ResolveHomeOrConfigPath("", srcRepo)
+	}
+
+	logOut := stdout
+	if *asJSON {
+		logOut = io.Discard
+	}
+	res, err := v3drive.SyncForkOverlays(ctx, v3drive.ForkOverlayOptions{
+		ReposRoot:      effRepos,
+		SourceRepoRoot: srcRepo,
+		Repos:          parseCSV(*reposCSV),
+		DryRun:         *dryRun,
+		Out:            logOut,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "sync-overlays: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		enc, _ := json.MarshalIndent(res, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(enc))
+		return 0
+	}
+	return 0
+}
+
 func runGDrivePackCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defaultRepos := v3drive.DefaultReposRoot()
 	defaultGem := v3drive.DefaultGemRoot()
@@ -218,6 +272,7 @@ func runGDrivePackCmd(ctx context.Context, args []string, stdout, stderr io.Writ
 
 	fs := flag.NewFlagSet("gem-pack", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	profile := fs.String("profile", "", "workspace profile preset: cine | goforge (sets default --repos-list, --out, and --scip-out when unset)")
 	reposRoot := fs.String("repos", defaultRepos, "parent directory containing local Git repos (env: GEM_REPOS_DIR)")
 	outPath := fs.String("out", defaultOut, "output rolling tar.gz archive path (env: GEM_PACK_OUT)")
 	scipOut := fs.String("scip-out", defaultSCIPOut, "optional output tar.xz path for pre-built <repo>.scip indexes (env: GEM_SCIP_OUT)")
@@ -240,6 +295,24 @@ func runGDrivePackCmd(ctx context.Context, args []string, stdout, stderr io.Writ
 	if *maxBytes < 0 {
 		_, _ = fmt.Fprintf(stderr, "gem-pack: --max-bytes must be >= 0, got %d\n", *maxBytes)
 		return 2
+	}
+
+	visited := visitedFlags(fs)
+	if strings.TrimSpace(*profile) != "" {
+		prof, ok := v3drive.LookupWorkspaceProfile(*profile)
+		if !ok {
+			_, _ = fmt.Fprintf(stderr, "gem-pack: unknown --profile %q (want cine or goforge)\n", *profile)
+			return 2
+		}
+		if !visited["repos-list"] {
+			*reposCSV = strings.Join(prof.Repos, ",")
+		}
+		if !visited["out"] {
+			*outPath = prof.ArchivePath(defaultGem)
+		}
+		if !visited["scip-out"] && os.Getenv("GEM_SCIP_OUT") == "" {
+			*scipOut = prof.SCIPPath(defaultGem)
+		}
 	}
 
 	var explicitRepos []string
@@ -380,6 +453,7 @@ func runGDriveApplyWithDefaults(ctx context.Context, args []string, defaultMerge
 	keep := fs.Bool("keep", false, "keep patch and sidecar files in inbox after pushing")
 	merge := fs.Bool("merge", defaultMerge, "create and squash-merge a GitHub PR via gh CLI after pushing")
 	pack := fs.Bool("pack", defaultPack, "repack workspace archive and sync Drive assets after merges succeed (requires --merge)")
+	packProfile := fs.String("pack-profile", "", "workspace pack routing when --pack is set: auto | cine | goforge (default: auto unless explicit --pack-out/--pack-repos-list is set)")
 	packOut := fs.String("pack-out", defaultPackOut, "output rolling tar.gz archive path when --pack is set (env: GEM_PACK_OUT)")
 	packSCIPOut := fs.String("pack-scip-out", defaultPackSCIPOut, `output tar.xz path for <repo>.scip indexes when --pack is set (env: GEM_SCIP_OUT; pass "" to disable)`)
 	packMaxBytes := fs.Int64("pack-max-bytes", v3drive.DefaultMaxArchiveBytes, "fail --pack if archive exceeds this byte limit (default 10000000; 0 disables)")
@@ -454,6 +528,15 @@ func runGDriveApplyWithDefaults(ctx context.Context, args []string, defaultMerge
 	if strings.TrimSpace(*packSCIPOut) != "" {
 		effSCIPOut = config.ResolveHomeOrConfigPath("", *packSCIPOut)
 	}
+	effPackProfile := strings.ToLower(strings.TrimSpace(*packProfile))
+	if effPackProfile != "" && effPackProfile != "auto" && effPackProfile != "cine" && effPackProfile != "goforge" {
+		_, _ = fmt.Fprintf(stderr, "%s: unknown --pack-profile %q (want auto, cine, or goforge)\n", fsName, *packProfile)
+		return 2
+	}
+	if effPackProfile == "" && !visited["pack-out"] && !visited["pack-repos-list"] &&
+		os.Getenv("GEM_PACK_OUT") == "" && os.Getenv("GEM_REPOS_LIST") == "" {
+		effPackProfile = "auto"
+	}
 
 	batchRes, err := v3drive.RunBatchApply(ctx, v3drive.BatchApplyOptions{
 		InboxDir:       config.ResolveHomeOrConfigPath("", effInbox),
@@ -469,6 +552,7 @@ func runGDriveApplyWithDefaults(ctx context.Context, args []string, defaultMerge
 		KeepPatch:      *keep,
 		Merge:          effMerge,
 		Pack:           effPack,
+		PackProfile:    effPackProfile,
 		PackOut:        config.ResolveHomeOrConfigPath("", *packOut),
 		PackSCIPOut:    effSCIPOut,
 		PackMaxBytes:   *packMaxBytes,
@@ -495,6 +579,7 @@ func runGDriveGraphSyncCmd(ctx context.Context, args []string, stdout, stderr io
 
 	fs := flag.NewFlagSet("cine-graph-sync", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	profile := fs.String("profile", "", "workspace profile preset: cine | goforge (sets default --repos, --scip-tar, and --graph-dir when unset)")
 	reposDir := fs.String("repos-dir", defaultRepos, "parent dir holding live cine repos")
 	bundleTar := fs.String("bundle", "", "optional cine-workspace.tar.gz to index instead of live checkouts")
 	scipTar := fs.String("scip-tar", "", "path to cine-scip.tar.xz (auto-detects ~/gdrive/gem/git/in/cine-scip.tar.xz)")
@@ -513,6 +598,26 @@ func runGDriveGraphSyncCmd(ctx context.Context, args []string, stdout, stderr io
 	if fs.NArg() > 0 {
 		_, _ = fmt.Fprintf(stderr, "cine-graph-sync: unexpected positional arguments: %v\n", fs.Args())
 		return 2
+	}
+
+	visited := visitedFlags(fs)
+	if strings.TrimSpace(*profile) != "" {
+		prof, ok := v3drive.LookupWorkspaceProfile(*profile)
+		if !ok {
+			_, _ = fmt.Fprintf(stderr, "cine-graph-sync: unknown --profile %q (want cine or goforge)\n", *profile)
+			return 2
+		}
+		if !visited["repos"] {
+			*reposCSV = strings.Join(prof.Repos, ",")
+		}
+		if !visited["scip-tar"] && !*noSCIP {
+			*scipTar = prof.SCIPPath(v3drive.DefaultGemRoot())
+		}
+		if !visited["graph-dir"] {
+			if gd := prof.DefaultGraphDir(); gd != "" {
+				*graphDir = gd
+			}
+		}
 	}
 
 	effRepos := config.ResolveHomeOrConfigPath("", *reposDir)

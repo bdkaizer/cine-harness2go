@@ -648,3 +648,253 @@ func TestGemVMH2GoVMWrapperBootTarAndConnectLineCap(t *testing.T) {
 		t.Fatalf("cine-workspace.tar.gz missing top-level boot.sh")
 	}
 }
+
+func TestWorkspaceProfilesAndRouting(t *testing.T) {
+	t.Parallel()
+
+	cine, ok := v3drive.LookupWorkspaceProfile("")
+	if !ok || cine.Name != "cine" || cine.ArchiveFilename != "cine-workspace.tar.gz" {
+		t.Fatalf("LookupWorkspaceProfile(\"\") = (%+v, %t)", cine, ok)
+	}
+	gf, ok := v3drive.LookupWorkspaceProfile("goforge")
+	if !ok || gf.Name != "goforge" || gf.ArchiveFilename != "goforge-workspace.tar.gz" || gf.SCIPFilename != "goforge-scip.tar.xz" || gf.GraphDirName != "goforge-graph-all" {
+		t.Fatalf("LookupWorkspaceProfile(\"goforge\") = (%+v, %t)", gf, ok)
+	}
+	if _, ok := v3drive.LookupWorkspaceProfile("unknown"); ok {
+		t.Fatalf("expected unknown profile to fail lookup")
+	}
+
+	if got := v3drive.ProfileForRepo("gosmt-cmplt").Name; got != "goforge" {
+		t.Fatalf("ProfileForRepo(gosmt-cmplt) = %q, want goforge", got)
+	}
+	if got := v3drive.ProfileForRepo("goplus-cmplt").Name; got != "goforge" {
+		t.Fatalf("ProfileForRepo(goplus-cmplt) = %q, want goforge", got)
+	}
+	if got := v3drive.ProfileForRepo("cine-fx").Name; got != "cine" {
+		t.Fatalf("ProfileForRepo(cine-fx) = %q, want cine", got)
+	}
+
+	onlyGF := v3drive.ProfilesForRepos([]string{"gosmt-cmplt", "goplus-cmplt"})
+	if len(onlyGF) != 1 || onlyGF[0].Name != "goforge" {
+		t.Fatalf("ProfilesForRepos(goforge only) = %+v, want [goforge]", onlyGF)
+	}
+	both := v3drive.ProfilesForRepos([]string{"gosmt-cmplt", "cine-fx"})
+	if len(both) != 2 || both[0].Name != "cine" || both[1].Name != "goforge" {
+		t.Fatalf("ProfilesForRepos(mixed) = %+v, want [cine, goforge]", both)
+	}
+}
+
+func TestResolveRepoCIAndEnv(t *testing.T) {
+	t.Parallel()
+
+	t.Run("scripts/ci.sh wins and forces GOWORK=off", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "scripts", "ci.sh"), []byte("#!/usr/bin/env bash\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "scripts", "check-all.sh"), []byte("#!/usr/bin/env bash\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		spec, ok := v3drive.ResolveRepoCI(dir)
+		if !ok || spec.Label != "scripts/ci.sh" || !spec.ForceGoWorkOff {
+			t.Fatalf("ResolveRepoCI = (%+v, %t), want scripts/ci.sh ForceGoWorkOff=true", spec, ok)
+		}
+		env := v3drive.BuildRepoCIEnv([]string{"PATH=/bin", "GOWORK=/tmp/custom.work", "BASH_ENV=/etc/bad"}, spec)
+		if !containsEnv(env, "GOWORK=off") || !containsEnv(env, "BASH_ENV=") {
+			t.Fatalf("unexpected env for scripts/ci.sh: %v", env)
+		}
+	})
+
+	t.Run("scripts/check-all.sh strips GOWORK=off but keeps explicit workspace", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "scripts", "check-all.sh"), []byte("#!/usr/bin/env bash\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		spec, ok := v3drive.ResolveRepoCI(dir)
+		if !ok || spec.Label != "scripts/check-all.sh" || spec.ForceGoWorkOff {
+			t.Fatalf("ResolveRepoCI = (%+v, %t), want scripts/check-all.sh ForceGoWorkOff=false", spec, ok)
+		}
+		envStripped := v3drive.BuildRepoCIEnv([]string{"PATH=/bin", "GOWORK=off"}, spec)
+		for _, kv := range envStripped {
+			if strings.HasPrefix(kv, "GOWORK=") {
+				t.Fatalf("expected inherited GOWORK=off to be stripped, got %q", kv)
+			}
+		}
+		envExplicit := v3drive.BuildRepoCIEnv([]string{"PATH=/bin", "GOWORK=/tmp/custom.work"}, spec)
+		if !containsEnv(envExplicit, "GOWORK=/tmp/custom.work") {
+			t.Fatalf("expected explicit GOWORK path to be preserved, got %v", envExplicit)
+		}
+	})
+
+	t.Run("goplus.toml + std/go.mod resolves upstream CI", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "std"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "goplus.toml"), []byte("[project]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "std", "go.mod"), []byte("module goforge.dev/goplus/std\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		spec, ok := v3drive.ResolveRepoCI(dir)
+		if !ok || spec.Label != "goplus-upstream-ci" || !spec.ForceGoWorkOff {
+			t.Fatalf("ResolveRepoCI = (%+v, %t), want goplus-upstream-ci", spec, ok)
+		}
+	})
+
+	t.Run("empty dir has no CI", func(t *testing.T) {
+		if _, ok := v3drive.ResolveRepoCI(t.TempDir()); ok {
+			t.Fatalf("expected ResolveRepoCI on empty dir to return false")
+		}
+	})
+}
+
+func containsEnv(env []string, want string) bool {
+	for _, kv := range env {
+		if kv == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSyncForkOverlaysZeroGitFootprint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	gosmtDir, _, _ := initTestRepoWithOrigin(t, tmp, "gosmt-cmplt")
+	_, _, _ = initTestRepoWithOrigin(t, tmp, "goplus-cmplt")
+	reposRoot := filepath.Join(tmp, "repos")
+
+	// 1. Initial sync installs untracked overlays + .git/info/exclude masks.
+	res, err := v3drive.SyncForkOverlays(ctx, v3drive.ForkOverlayOptions{
+		ReposRoot: reposRoot,
+		Out:       &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("SyncForkOverlays: %v", err)
+	}
+	if len(res.Entries) != 2 {
+		t.Fatalf("entries = %d, want 2", len(res.Entries))
+	}
+	for _, e := range res.Entries {
+		if e.Status != "synced" || !e.ExcludeUpdated || len(e.FilesUpdated) != 2 {
+			t.Fatalf("unexpected entry %+v", e)
+		}
+		// Working tree MUST remain 100% clean to git status (zero upstream PR leakage).
+		st := gitMust(t, e.RepoDir, "status", "--porcelain")
+		if strings.TrimSpace(st) != "" {
+			t.Fatalf("repo %s git status not clean after overlay sync:\n%s", e.Repo, st)
+		}
+		agentsRaw, rErr := os.ReadFile(filepath.Join(e.RepoDir, "AGENTS.md"))
+		if rErr != nil || !strings.Contains(string(agentsRaw), "goforge-graph-all") {
+			t.Fatalf("%s/AGENTS.md missing expected goforge-graph-all reference (err=%v)", e.Repo, rErr)
+		}
+	}
+
+	// 2. Second run is completely idempotent.
+	res2, err := v3drive.SyncForkOverlays(ctx, v3drive.ForkOverlayOptions{
+		ReposRoot: reposRoot,
+		Out:       &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("SyncForkOverlays repeat: %v", err)
+	}
+	for _, e := range res2.Entries {
+		if e.Status != "unchanged" || e.ExcludeUpdated || len(e.FilesUpdated) != 0 {
+			t.Fatalf("expected idempotent unchanged entry, got %+v", e)
+		}
+	}
+
+	// 3. Safety guard: refuse to overwrite if AGENTS.md is tracked in Git.
+	gitMust(t, gosmtDir, "add", "-f", "AGENTS.md")
+	gitMust(t, gosmtDir, "commit", "-q", "-m", "track agents")
+	if _, err := v3drive.SyncForkOverlays(ctx, v3drive.ForkOverlayOptions{
+		ReposRoot: reposRoot,
+		Repos:     []string{"gosmt-cmplt"},
+	}); err == nil || !strings.Contains(err.Error(), "tracked by git") {
+		t.Fatalf("expected tracked-file refusal error, got: %v", err)
+	}
+}
+
+func TestRunBatchApplyAutoRoutesGoForgePack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	gosmtDir, _, _ := initTestRepoWithOrigin(t, tmp, "gosmt-cmplt")
+	_, _, _ = initTestRepoWithOrigin(t, tmp, "goplus-cmplt")
+	reposRoot := filepath.Join(tmp, "repos")
+	gemRoot := filepath.Join(tmp, "gem")
+	outDir := filepath.Join(gemRoot, "git", "out")
+
+	// Add an upstream-style scripts/check-all.sh to gosmt-cmplt (no scripts/ci.sh).
+	if err := os.MkdirAll(filepath.Join(gosmtDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gosmtDir, "scripts", "check-all.sh"), []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitMust(t, gosmtDir, "add", "scripts/check-all.sh")
+	gitMust(t, gosmtDir, "commit", "-q", "-m", "add check-all.sh")
+	gitMust(t, gosmtDir, "push", "-q", "origin", "main")
+
+	// Stage a patch in gosmt-cmplt via ExportWorkingTree with ci_passed=false to exercise check-all.sh.
+	if err := os.WriteFile(filepath.Join(gosmtDir, "hello.txt"), []byte("gosmt change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v3drive.ExportWorkingTree(ctx, v3drive.ExportOptions{
+		RepoDir:  gosmtDir,
+		OutDir:   outDir,
+		Branch:   "feat/gosmt-demo",
+		Title:    "feat: gosmt demo",
+		CIPassed: false,
+		Clean:    true,
+	}); err != nil {
+		t.Fatalf("ExportWorkingTree: %v", err)
+	}
+
+	// RunBatchApply with PackProfile="auto" should run scripts/check-all.sh, merge,
+	// and write goforge-workspace.tar.gz (NOT cine-workspace.tar.gz).
+	batchRes, err := v3drive.RunBatchApply(ctx, v3drive.BatchApplyOptions{
+		InboxDir:     outDir,
+		ReposRoot:    reposRoot,
+		CIMode:       v3drive.CIAuto,
+		Merge:        true,
+		Pack:         true,
+		PackProfile:  "auto",
+		PackOut:      filepath.Join(gemRoot, "git", "in", "cine-workspace.tar.gz"),
+		PackMaxBytes: v3drive.DefaultMaxArchiveBytes,
+		NoGraphSync:  true,
+		MergePRFunc: func(ctx context.Context, repoDir, owner, repo, branch, title string) (string, error) {
+			gitMust(t, repoDir, "checkout", "main")
+			gitMust(t, repoDir, "merge", "--ff-only", branch)
+			gitMust(t, repoDir, "push", "-q", "origin", "main")
+			return "https://github.com/bdkaizer/" + repo + "/pull/1", nil
+		},
+		Out: &bytes.Buffer{},
+	})
+	if err != nil {
+		t.Fatalf("RunBatchApply: %v", err)
+	}
+	if batchRes.MergedCount != 1 || !batchRes.Packed {
+		t.Fatalf("unexpected batch result: %+v", batchRes)
+	}
+	if !batchRes.Results[0].CIRan {
+		t.Fatalf("expected scripts/check-all.sh to run for ci_passed=false patch")
+	}
+	if _, err := os.Stat(filepath.Join(gemRoot, "git", "in", "goforge-workspace.tar.gz")); err != nil {
+		t.Fatalf("expected goforge-workspace.tar.gz to be created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(gemRoot, "git", "in", "cine-workspace.tar.gz")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected cine-workspace.tar.gz NOT to be created for goforge-only batch, got err=%v", err)
+	}
+}

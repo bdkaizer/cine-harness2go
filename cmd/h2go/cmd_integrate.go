@@ -11,6 +11,7 @@ import (
 
 	"github.com/bdkaizer/cine-harness2go/internal/bench/godev"
 	"github.com/bdkaizer/cine-harness2go/internal/config"
+	"github.com/bdkaizer/cine-harness2go/internal/v3drive"
 )
 
 func runIntegrateCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -119,6 +120,7 @@ func runPackWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.W
 	fs.SetOutput(stderr)
 
 	cfgPath := fs.String("config", "", "Path to charness.json")
+	profile := fs.String("profile", "", "Workspace profile preset: cine | goforge (sets default repos, archive paths, and SpannerCG graph dir)")
 	binPath := fs.String("bin", "", "Path to gem-pack binary (default PATH or ~/cine/.bin/gem-pack)")
 	reposRoot := fs.String("repos", "", "Parent directory of cine repos (default gem-pack ~/cine)")
 	outPath := fs.String("out", "", "Output archive path (default ~/gdrive/gem/git/in/cine-workspace.tar.gz)")
@@ -141,19 +143,38 @@ func runPackWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.W
 		return 1
 	}
 	deliv := projCfg.Work.Delivery
+	graphDir := ""
+	if strings.TrimSpace(*profile) != "" {
+		prof, ok := v3drive.LookupWorkspaceProfile(*profile)
+		if !ok {
+			_, _ = fmt.Fprintf(stderr, "error: unknown --profile %q (want cine or goforge)\n", *profile)
+			return 2
+		}
+		gemRoot := v3drive.DefaultGemRoot()
+		if !visited["out"] {
+			*outPath = prof.ArchivePath(gemRoot)
+		}
+		if !visited["scip-out"] {
+			*scipOutPath = prof.SCIPPath(gemRoot)
+		}
+		if !visited["repos-list"] {
+			*reposList = strings.Join(prof.Repos, ",")
+		}
+		graphDir = prof.DefaultGraphDir()
+	}
 	if !visited["bin"] && deliv.GemPackBin != "" {
 		*binPath = deliv.GemPackBin
 	}
 	if !visited["repos"] && deliv.ReposRoot != "" {
 		*reposRoot = config.ResolveConfigPath(baseDir, deliv.ReposRoot)
 	}
-	if !visited["out"] && deliv.GemPackOut != "" {
+	if !visited["out"] && *outPath == "" && deliv.GemPackOut != "" {
 		*outPath = config.ResolveConfigPath(baseDir, deliv.GemPackOut)
 	}
-	if !visited["scip-out"] && deliv.GemPackScipOut != "" {
+	if !visited["scip-out"] && *scipOutPath == "" && deliv.GemPackScipOut != "" {
 		*scipOutPath = config.ResolveConfigPath(baseDir, deliv.GemPackScipOut)
 	}
-	if !visited["repos-list"] && deliv.GemPackReposList != "" {
+	if !visited["repos-list"] && *reposList == "" && deliv.GemPackReposList != "" {
 		*reposList = deliv.GemPackReposList
 	}
 	if !visited["no-fetch"] {
@@ -180,12 +201,16 @@ func runPackWorkspaceCmd(ctx context.Context, args []string, stdout, stderr io.W
 	}
 	if !*noGraphSync {
 		rt := projCfg.ToRuntime(baseDir)
+		effGraphDir := graphDir
+		if effGraphDir == "" {
+			effGraphDir = rt.SpannerCGProjectPath
+		}
 		gOut, gErr := godev.RunGraphSync(ctx, godev.GraphSyncOptions{
 			Bin:       *graphSyncBin,
 			ReposRoot: *reposRoot,
 			ScipTar:   *scipOutPath,
 			ReposList: *reposList,
-			GraphDir:  rt.SpannerCGProjectPath,
+			GraphDir:  effGraphDir,
 		})
 		if gErr != nil {
 			_, _ = fmt.Fprintf(stderr, "error: %v\n", gErr)

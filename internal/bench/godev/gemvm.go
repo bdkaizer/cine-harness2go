@@ -20,6 +20,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/fsx"
 	"github.com/bdkaizer/cine-harness2go/internal/procx"
 	"github.com/bdkaizer/cine-harness2go/internal/substrate/agy"
+	"github.com/bdkaizer/cine-harness2go/internal/v3drive"
 )
 
 var (
@@ -262,7 +263,15 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 	baseSHA := strings.ToLower(strings.TrimSpace(opts.BaseSHA))
 	manifestSHA := ""
 	staleWarn := ""
-	if wsTar := strings.TrimSpace(opts.WorkspaceTar); wsTar != "" {
+	prof := v3drive.ProfileForRepo(repo)
+	wsTar := strings.TrimSpace(opts.WorkspaceTar)
+	if wsTar != "" && prof.Name != "cine" && filepath.Base(wsTar) == "cine-workspace.tar.gz" {
+		alt := filepath.Join(filepath.Dir(wsTar), prof.ArchiveFilename)
+		if st, sErr := os.Stat(alt); sErr == nil && !st.IsDir() {
+			wsTar = alt
+		}
+	}
+	if wsTar != "" {
 		if m, mSHA, err := ReadWorkspaceManifest(wsTar); err == nil {
 			manifestSHA = mSHA
 			for _, r := range m.Repos {
@@ -275,14 +284,22 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 			}
 		}
 	}
+	verifyCmd := "REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh"
 	if opts.ReposRoot != "" {
 		localRepo := filepath.Join(opts.ReposRoot, repo)
+		if ciSpec, ok := v3drive.ResolveRepoCI(localRepo); ok && ciSpec.DisplayCmd != "" {
+			verifyCmd = ciSpec.DisplayCmd
+		}
 		if localHead := gitHeadSHA(ctx, localRepo); localHead != "" {
 			if baseSHA == "" {
 				baseSHA = localHead
 			} else if !strings.HasPrefix(localHead, baseSHA) && !strings.HasPrefix(baseSHA, localHead) {
-				staleWarn = fmt.Sprintf("local %s HEAD (%s) differs from cine-workspace.tar.gz (%s); consider running `h2go pack-workspace` first",
-					repo, shortSHA(localHead), shortSHA(baseSHA))
+				packHint := "h2go pack-workspace"
+				if prof.Name != "cine" {
+					packHint = "h2go pack-workspace --profile " + prof.Name
+				}
+				staleWarn = fmt.Sprintf("local %s HEAD (%s) differs from %s (%s); consider running `%s` first",
+					repo, shortSHA(localHead), prof.ArchiveFilename, shortSHA(baseSHA), packHint)
 			}
 		}
 	}
@@ -407,7 +424,7 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 		briefPath = filepath.Join(opts.InDir, dispatchID+".md")
 		rec.InBriefPath = briefPath
 	}
-	briefMD := renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, workflow, opts.UseSpannerCG, prompt, lessons, guardrailsExcerpt)
+	briefMD := renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, workflow, verifyCmd, opts.UseSpannerCG, prompt, lessons, guardrailsExcerpt)
 
 	if !opts.DryRun {
 		if briefPath == "" {
@@ -439,9 +456,12 @@ func PackVMDispatch(ctx context.Context, st *store.Store, opts PackVMOptions) (P
 	}, nil
 }
 
-func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, workflow string, useSpannerCG bool, prompt string, lessons []store.LessonRecord, guardrails string) string {
+func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, workflow, verifyCmd string, useSpannerCG bool, prompt string, lessons []store.LessonRecord, guardrails string) string {
 	slug := formatGemBranchSlug(branch)
 	short := shortSHA(baseSHA)
+	if strings.TrimSpace(verifyCmd) == "" {
+		verifyCmd = "REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh"
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\n")
 	fmt.Fprintf(&b, "dispatch_id: %s\n", dispatchID)
@@ -452,7 +472,7 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, w
 	fmt.Fprintf(&b, "pr_title: %q\n", prTitle)
 	fmt.Fprintf(&b, "workflow: %s\n", workflow)
 	fmt.Fprintf(&b, "spannercg: %v\n", useSpannerCG)
-	fmt.Fprintf(&b, "verify_cmd: \"REQUIRE_LINT=1 GOWORK=off BASH_ENV= bash scripts/ci.sh\"\n")
+	fmt.Fprintf(&b, "verify_cmd: %q\n", verifyCmd)
 	fmt.Fprintf(&b, "---\n\n")
 
 	fmt.Fprintf(&b, "# Gemini VM Run Brief: `%s`\n\n", dispatchID)
@@ -1073,10 +1093,17 @@ func resolveBundleForVMVerify(ctx context.Context, repo, baseSHA, reposRoot, wor
 			}
 		}
 	}
-	// Fallback: extract <repo>.bundle from cine-workspace.tar.gz.
+	// Fallback: extract <repo>.bundle from the workspace tar (checking profile-specific archive first).
 	if strings.TrimSpace(workspaceTar) != "" {
-		if _, eErr := ExtractBundleFromWorkspaceTar(workspaceTar, repo, bundlePath); eErr == nil {
-			return bundlePath, "HEAD", cleanup, nil
+		prof := v3drive.ProfileForRepo(repo)
+		candidates := []string{workspaceTar}
+		if prof.Name != "cine" && filepath.Base(workspaceTar) == "cine-workspace.tar.gz" {
+			candidates = append([]string{filepath.Join(filepath.Dir(workspaceTar), prof.ArchiveFilename)}, candidates...)
+		}
+		for _, cand := range candidates {
+			if _, eErr := ExtractBundleFromWorkspaceTar(cand, repo, bundlePath); eErr == nil {
+				return bundlePath, "HEAD", cleanup, nil
+			}
 		}
 	}
 	cleanup()
