@@ -147,7 +147,23 @@ func Start(ctx context.Context, opts StartOptions) (StartResult, error) {
 
 	bundlePath := filepath.Join(bundlesDir, repo+".bundle")
 	if st, err := os.Stat(bundlePath); err != nil || st.IsDir() {
-		return StartResult{}, fmt.Errorf("vmworker start: bundle not found at %s (run spannercg-omni-boot-gemvm.sh first)", bundlePath)
+		prof := v3drive.ProfileForRepo(repo)
+		hint := fmt.Sprintf("run spannercg-omni-boot-gemvm.sh with --bundle downloads/%s", prof.ArchiveFilename)
+		if prof.Name != "cine" {
+			hint = fmt.Sprintf("download %s and %s, then re-run boot.sh with --bundle downloads/%s --bundle downloads/cine-workspace.tar.gz --scip-tar downloads/%s",
+				prof.ArchiveFilename, prof.SCIPFilename, prof.ArchiveFilename, prof.SCIPFilename)
+		}
+		retErr := fmt.Errorf("vmworker start: bundle not found at %s (%s)", bundlePath, hint)
+		_ = AppendBootEvent(stateDir, AuditEvent{
+			Timestamp: now,
+			Host:      "gemvm",
+			Stage:     stageID,
+			Repo:      repo,
+			Branch:    branch,
+			Event:     "START_FAIL",
+			Fields:    []AuditKV{{Key: "reason", Value: "bundle_missing"}, {Key: "error", Value: retErr.Error()}},
+		})
+		return StartResult{}, retErr
 	}
 
 	if err := os.MkdirAll(workRoot, 0o755); err != nil {
@@ -159,7 +175,17 @@ func Start(ctx context.Context, opts StartOptions) (StartResult, error) {
 	}
 
 	if err := runGitOK(ctx, workRoot, "clone", "-q", "--", bundlePath, stageDir); err != nil {
-		return StartResult{}, fmt.Errorf("vmworker start: clone %s: %w", bundlePath, err)
+		retErr := fmt.Errorf("vmworker start: clone %s: %w", bundlePath, err)
+		_ = AppendBootEvent(stateDir, AuditEvent{
+			Timestamp: now,
+			Host:      "gemvm",
+			Stage:     stageID,
+			Repo:      repo,
+			Branch:    branch,
+			Event:     "START_FAIL",
+			Fields:    []AuditKV{{Key: "reason", Value: "clone_failed"}, {Key: "error", Value: retErr.Error()}},
+		})
+		return StartResult{}, retErr
 	}
 	// Clean up partial stage directory if any post-clone initialization step fails.
 	clonedOK := false
@@ -185,7 +211,17 @@ func Start(ctx context.Context, opts StartOptions) (StartResult, error) {
 	if wantBase != "" {
 		resolved, rErr := runGitOut(ctx, stageDir, "rev-parse", "--verify", "--end-of-options", wantBase+"^{commit}")
 		if rErr != nil {
-			return StartResult{}, fmt.Errorf("vmworker start: brief base_sha %s not found in %s (main=%s); repack workspace first", wantBase, bundlePath, shortSHA(mainSHA))
+			retErr := fmt.Errorf("vmworker start: brief base_sha %s not found in %s (main=%s); repack workspace first", wantBase, bundlePath, shortSHA(mainSHA))
+			_ = AppendBootEvent(stateDir, AuditEvent{
+				Timestamp: now,
+				Host:      "gemvm",
+				Stage:     stageID,
+				Repo:      repo,
+				Branch:    branch,
+				Event:     "START_FAIL",
+				Fields:    []AuditKV{{Key: "reason", Value: "base_sha_missing"}, {Key: "error", Value: retErr.Error()}},
+			})
+			return StartResult{}, retErr
 		}
 		baseSHA = resolved
 		if !strings.HasPrefix(mainSHA, wantBase) && !strings.HasPrefix(resolved, mainSHA) {

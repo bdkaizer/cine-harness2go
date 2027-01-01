@@ -125,9 +125,49 @@ PER_REPO=0
 REFRESH=0
 FORCE=0
 
-log()  { printf '[h2go-gemvm] %s\n' "$*"; }
-warn() { printf '[h2go-gemvm] WARN: %s\n' "$*" >&2; }
-die()  { printf '[h2go-gemvm] ERROR: %s\n' "$*" >&2; exit 1; }
+BOOT_START_SEC="$(date +%s)"
+BOOT_ORIG_ARGS="$*"
+BOOT_STATE_ROOT=""
+BOOT_LOG_FILE=""
+BOOT_EVENTS_FILE=""
+BOOT_FINISHED=0
+
+boot_event() {
+  local ev="$1"
+  shift || true
+  [[ -n "$BOOT_EVENTS_FILE" ]] || return 0
+  mkdir -p "$(dirname "$BOOT_EVENTS_FILE")" 2>/dev/null || true
+  local ts
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ $# -gt 0 ]]; then
+    printf '%s host=gemvm event=%s %s\n' "$ts" "$ev" "$*" >> "$BOOT_EVENTS_FILE" 2>/dev/null || true
+  else
+    printf '%s host=gemvm event=%s\n' "$ts" "$ev" >> "$BOOT_EVENTS_FILE" 2>/dev/null || true
+  fi
+}
+
+log() {
+  printf '[h2go-gemvm] %s\n' "$*"
+  if [[ -n "$BOOT_LOG_FILE" ]]; then
+    printf '%s [INFO] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$BOOT_LOG_FILE" 2>/dev/null || true
+  fi
+}
+warn() {
+  printf '[h2go-gemvm] WARN: %s\n' "$*" >&2
+  if [[ -n "$BOOT_LOG_FILE" ]]; then
+    printf '%s [WARN] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$BOOT_LOG_FILE" 2>/dev/null || true
+  fi
+  boot_event "BOOT_WARN" "msg=$(printf '%q' "$*")"
+}
+die() {
+  printf '[h2go-gemvm] ERROR: %s\n' "$*" >&2
+  if [[ -n "$BOOT_LOG_FILE" ]]; then
+    printf '%s [ERROR] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$BOOT_LOG_FILE" 2>/dev/null || true
+  fi
+  boot_event "BOOT_FAIL" "elapsed_s=$(( $(date +%s) - BOOT_START_SEC ))" "error=$(printf '%q' "$*")"
+  BOOT_FINISHED=1
+  exit 1
+}
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -161,6 +201,30 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$H2GO_BIN_DIR" "$RUNTIME_DIR/bin"
+BOOT_STATE_ROOT="$(dirname "$H2GO_BIN_DIR")"
+BOOT_LOG_FILE="${BOOT_STATE_ROOT}/boot.log"
+BOOT_EVENTS_FILE="${BOOT_STATE_ROOT}/boot.events.log"
+STAGE1_LOG_DIR=""
+PID_NODE=""
+PID_GL=""
+PID_GOPLS=""
+cleanup_on_exit() {
+  local rc=$?
+  for _p in "$PID_NODE" "$PID_GL" "$PID_GOPLS"; do
+    if [[ -n "$_p" ]] && kill -0 "$_p" 2>/dev/null; then
+      kill "$_p" 2>/dev/null || true
+      wait "$_p" 2>/dev/null || true
+    fi
+  done
+  if [[ -n "$STAGE1_LOG_DIR" && -d "$STAGE1_LOG_DIR" ]]; then
+    rm -rf "$STAGE1_LOG_DIR"
+  fi
+  if [[ "$BOOT_FINISHED" -eq 0 && "$rc" -ne 0 ]]; then
+    boot_event "BOOT_FAIL" "exit=${rc}" "elapsed_s=$(( $(date +%s) - BOOT_START_SEC ))"
+  fi
+}
+trap cleanup_on_exit EXIT
+boot_event "BOOT_START" "args=$(printf '%q' "$BOOT_ORIG_ARGS")"
 # Maintain /tmp/cine-bin -> /tmp/h2go/bin symlink for legacy scripts/prompts when using default /tmp/h2go/bin.
 if [[ "$H2GO_BIN_DIR" == "/tmp/h2go/bin" && ! -e "/tmp/cine-bin" ]]; then
   ln -s "/tmp/h2go/bin" "/tmp/cine-bin" 2>/dev/null || true
@@ -212,6 +276,8 @@ if [[ "$REFRESH" -eq 0 && "$FORCE" -eq 0 && -f "$BOOT_STAMP_FILE" ]]; then
     if [[ "$SKIP_Z3" -eq 0 && -f "/tmp/cine-gemvm-repos/gosmt-cmplt/scripts/setup-z3.sh" && ! -x "${H2GO_BIN_DIR}/z3" ]]; then _warm_ok=0; fi
     if [[ "$_warm_ok" -eq 1 ]]; then
       log "GemVM toolchain warm-cached (<1s): ${H2GO_BIN_DIR}"
+      boot_event "BOOT_WARM_HIT" "elapsed_s=$(( $(date +%s) - BOOT_START_SEC ))"
+      BOOT_FINISHED=1
       exit 0
     fi
   fi
@@ -390,19 +456,7 @@ install_gopls_bin() {
 }
 
 STAGE1_LOG_DIR="$(mktemp -d /tmp/h2go-stage1.XXXXXX)"
-PID_NODE=""
-PID_GL=""
-PID_GOPLS=""
-cleanup_stage1() {
-  for _p in "$PID_NODE" "$PID_GL" "$PID_GOPLS"; do
-    if [[ -n "$_p" ]] && kill -0 "$_p" 2>/dev/null; then
-      kill "$_p" 2>/dev/null || true
-      wait "$_p" 2>/dev/null || true
-    fi
-  done
-  rm -rf "$STAGE1_LOG_DIR"
-}
-trap cleanup_stage1 EXIT
+STAGE1_START_SEC="$(date +%s)"
 
 install_node_spannercg >"${STAGE1_LOG_DIR}/node.log" 2>&1 &
 PID_NODE=$!
@@ -419,28 +473,29 @@ fi
 
 NODE_RC=0
 wait "$PID_NODE" || NODE_RC=$?
-cat "${STAGE1_LOG_DIR}/node.log"
+cat "${STAGE1_LOG_DIR}/node.log" | tee -a "$BOOT_LOG_FILE"
 if [[ "$NODE_RC" -ne 0 ]]; then
   die "Node/spannercg bootstrap failed (exit ${NODE_RC})"
 fi
 
+GL_RC=0
 if [[ -n "$PID_GL" ]]; then
-  GL_RC=0
   wait "$PID_GL" || GL_RC=$?
-  cat "${STAGE1_LOG_DIR}/gl.log"
+  cat "${STAGE1_LOG_DIR}/gl.log" | tee -a "$BOOT_LOG_FILE"
   if [[ "$GL_RC" -ne 0 ]]; then
     warn "golangci-lint background install exited ${GL_RC} (continuing)"
   fi
 fi
 
+GOPLS_RC=0
 if [[ -n "$PID_GOPLS" ]]; then
-  GOPLS_RC=0
   wait "$PID_GOPLS" || GOPLS_RC=$?
-  cat "${STAGE1_LOG_DIR}/gopls.log"
+  cat "${STAGE1_LOG_DIR}/gopls.log" | tee -a "$BOOT_LOG_FILE"
   if [[ "$GOPLS_RC" -ne 0 ]]; then
     warn "gopls background install exited ${GOPLS_RC} (continuing)"
   fi
 fi
+boot_event "BOOT_STAGE1" "node_rc=${NODE_RC}" "gl_rc=${GL_RC}" "gopls_rc=${GOPLS_RC}" "elapsed_s=$(( $(date +%s) - STAGE1_START_SEC ))"
 
 export PATH="${H2GO_BIN_DIR}:${RUNTIME_DIR}/node/bin:${RUNTIME_DIR}/spannercg/node_modules/.bin:${RUNTIME_DIR}/bin:${PATH}"
 
@@ -1214,6 +1269,7 @@ export Z3_ROOT="${z3_root}"
 EOF
     mv -f "${z3_env_file}.tmp.$$" "$z3_env_file"
     log "Pinned Z3 4.16.0 ready: ${z3_bin} (env: ${z3_env_file})"
+    boot_event "BOOT_Z3" "status=ok" "bin=${z3_bin}"
   fi
 }
 
@@ -1222,5 +1278,8 @@ provision_gosmt_z3
 # Record warm-boot stamp for <1s subsequent invocations in this VM.
 printf '%s\n' "$CURRENT_BOOT_STAMP" > "${BOOT_STAMP_FILE}.tmp.$$" && mv -f "${BOOT_STAMP_FILE}.tmp.$$" "$BOOT_STAMP_FILE"
 
-log "GemVM toolchain ready in ${H2GO_BIN_DIR}:"
+boot_event "BOOT_DONE" "repos=${#REPO_PATHS[@]}" "graph=${GRAPH_DIR}" "elapsed_s=$(( $(date +%s) - BOOT_START_SEC ))"
+BOOT_FINISHED=1
+
+log "GemVM toolchain ready in ${H2GO_BIN_DIR} (boot log: ${BOOT_LOG_FILE}):"
 log "  export PATH=\"${H2GO_BIN_DIR}:\$PATH\""
