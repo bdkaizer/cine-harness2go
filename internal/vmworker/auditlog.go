@@ -123,6 +123,56 @@ func StageAuditLogPath(stateDir, stageID string) (string, error) {
 	return filepath.Join(stagesDir(stateDir), stageID+".audit.log"), nil
 }
 
+// BootEventsLogPath returns the VM-wide startup/boot event log sibling to
+// stateDir (`<dirname(stateDir)>/boot.events.log`, e.g. `/tmp/h2go/boot.events.log`).
+func BootEventsLogPath(stateDir string) string {
+	dir := strings.TrimSpace(stateDir)
+	if dir == "" {
+		dir = DefaultStateDir
+	}
+	return filepath.Join(filepath.Dir(filepath.Clean(dir)), "boot.events.log")
+}
+
+// AppendBootEvent appends one single-line lifecycle event (such as `START_FAIL`)
+// to the VM-wide startup log ([BootEventsLogPath]) so pre-export startup retries
+// and boot failures are automatically captured in `<stem>.audit.log`.
+func AppendBootEvent(stateDir string, ev AuditEvent) error {
+	p := BootEventsLogPath(stateDir)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return fmt.Errorf("vmworker: create boot log dir: %w", err)
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("vmworker: open boot log %q: %w", p, err)
+	}
+	_, wErr := io.WriteString(f, FormatAuditLine(ev)+"\n")
+	cErr := f.Close()
+	if wErr != nil {
+		return fmt.Errorf("vmworker: write boot log %q: %w", p, wErr)
+	}
+	return cErr
+}
+
+// ReadCappedBootEvents reads up to the trailing maxBytes of [BootEventsLogPath]
+// (aligned to a line boundary when truncated), returning nil if absent or empty.
+func ReadCappedBootEvents(stateDir string, maxBytes int) []byte {
+	raw, err := os.ReadFile(BootEventsLogPath(stateDir))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	if maxBytes > 0 && len(raw) > maxBytes {
+		tail := raw[len(raw)-maxBytes:]
+		if nl := strings.IndexByte(string(tail), '\n'); nl >= 0 && nl+1 < len(tail) {
+			tail = tail[nl+1:]
+		}
+		raw = tail
+	}
+	if raw[len(raw)-1] != '\n' {
+		raw = append(raw, '\n')
+	}
+	return raw
+}
+
 // AppendAuditEvent writes one formatted single-line event to `out` (when non-nil)
 // and appends it to `<stateDir>/stages/<stageID>.audit.log` (when `stageID` is valid).
 func AppendAuditEvent(stateDir, stageID string, out io.Writer, ev AuditEvent) error {

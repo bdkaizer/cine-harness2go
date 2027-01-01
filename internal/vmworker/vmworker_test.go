@@ -845,3 +845,74 @@ func TestExportCheckAllInjectsPinnedZ3(t *testing.T) {
 		t.Fatalf("expected %q and GOSMT_REQUIRE_Z3=1 in CI env, got foundZ3=%t foundReq=%t", wantZ3, foundZ3, foundReq)
 	}
 }
+
+func TestBootEventsLoggedOnStartFailAndIncludedInAuditLog(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	stateDir := filepath.Join(tmp, "h2go", "state")
+	bundlesDir := filepath.Join(tmp, "bundles")
+	if err := os.MkdirAll(bundlesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Missing goforge bundle should fail with goforge hint AND record START_FAIL in boot.events.log.
+	_, err := vmworker.Start(ctx, vmworker.StartOptions{
+		Repo:       "gosmt-cmplt",
+		BundlesDir: bundlesDir,
+		WorkRoot:   filepath.Join(tmp, "work"),
+		StateDir:   stateDir,
+	})
+	if err == nil || !strings.Contains(err.Error(), "goforge-workspace.tar.gz") {
+		t.Fatalf("expected goforge-workspace.tar.gz hint error, got: %v", err)
+	}
+	bootRaw := vmworker.ReadCappedBootEvents(stateDir, 64<<10)
+	if !strings.Contains(string(bootRaw), "event=START_FAIL") || !strings.Contains(string(bootRaw), "reason=bundle_missing") {
+		t.Fatalf("boot.events.log missing START_FAIL entry:\n%s", string(bootRaw))
+	}
+
+	// 2. Subsequent Export should prepend boot.events.log into <stem>.audit.log automatically.
+	stageDir := filepath.Join(tmp, "work", "gosmt-cmplt-bootlog")
+	if err := os.MkdirAll(filepath.Join(stageDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, stageDir, "init", "-q", "-b", "main")
+	runGit(t, stageDir, "config", "user.name", "Test")
+	runGit(t, stageDir, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(stageDir, "go.mod"), []byte("module goforge.dev/gosmt\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "scripts", "check-all.sh"), []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, stageDir, "add", "-A")
+	runGit(t, stageDir, "commit", "-q", "-m", "initial")
+	if err := os.WriteFile(filepath.Join(stageDir, "change.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	exp, err := vmworker.Export(ctx, vmworker.ExportOptions{
+		StageDir:          stageDir,
+		Repo:              "gosmt-cmplt",
+		Branch:            "feat/bootlog-test",
+		Title:             "feat: bootlog test",
+		OutDir:            filepath.Join(tmp, "out"),
+		StateDir:          stateDir,
+		HeartbeatInterval: -1,
+		CIRunner: func(_ context.Context, _ string, _ []string, _ time.Duration) (int, string, error) {
+			return 0, "ok\n", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	auditBytes, err := os.ReadFile(exp.AuditLogPath)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	auditStr := string(auditBytes)
+	if !strings.Contains(auditStr, "event=START_FAIL") || !strings.Contains(auditStr, "event=EXPORT") {
+		t.Fatalf("exported audit.log missing combined boot + stage events:\n%s", auditStr)
+	}
+}

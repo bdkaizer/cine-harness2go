@@ -567,14 +567,22 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 	})
 
 	auditLogPath := ""
+	bootEvents := ReadCappedBootEvents(stateDir, 64<<10)
+	var stageLogBytes []byte
 	if stageLog, lErr := StageAuditLogPath(stateDir, stageID); lErr == nil {
 		if rawLog, rErr := os.ReadFile(stageLog); rErr == nil && len(rawLog) > 0 {
-			auditLogPath = strings.TrimSuffix(patchPath, ".patch") + ".audit.log"
-			if wErr := fsx.AtomicWrite(auditLogPath, rawLog, 0o644); wErr != nil {
-				return recordFailure(fmt.Errorf("vmworker export: write %s: %w", auditLogPath, wErr))
-			}
-			outputFiles = append(outputFiles, auditLogPath)
+			stageLogBytes = rawLog
 		}
+	}
+	if len(bootEvents) > 0 || len(stageLogBytes) > 0 {
+		combined := make([]byte, 0, len(bootEvents)+len(stageLogBytes))
+		combined = append(combined, bootEvents...)
+		combined = append(combined, stageLogBytes...)
+		auditLogPath = strings.TrimSuffix(patchPath, ".patch") + ".audit.log"
+		if wErr := fsx.AtomicWrite(auditLogPath, combined, 0o644); wErr != nil {
+			return recordFailure(fmt.Errorf("vmworker export: write %s: %w", auditLogPath, wErr))
+		}
+		outputFiles = append(outputFiles, auditLogPath)
 	}
 
 	// Step 10: Persist updated stage bookkeeping.
