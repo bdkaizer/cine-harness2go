@@ -606,3 +606,93 @@ func TestLandVMOutputsAppendsAuditLogAndCleansSidecar(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyPatchResolvesSiblingGoForgeStdOffline(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	reposRoot := filepath.Join(tmp, "repos")
+	stdDir := filepath.Join(reposRoot, "goplus-cmplt", "std")
+	if err := os.MkdirAll(filepath.Join(stdDir, "smt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stdDir, "go.mod"), []byte("module goforge.dev/goplus/std\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stdDir, "smt", "smt.go"), []byte("package smt\n\nfunc Answer() int { return 42 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gosmtDir := filepath.Join(reposRoot, "gosmt-cmplt")
+	if err := os.MkdirAll(filepath.Join(gosmtDir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		res, err := procx.Run(ctx, procx.Spec{Bin: "git", Args: args, Dir: gosmtDir, Timeout: 15 * time.Second})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("git %v failed: %v (%s)", args, err, res.Stderr)
+		}
+	}
+	runGit("init", "-q", "-b", "main")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(gosmtDir, "go.mod"), []byte("module goforge.dev/gosmt\n\ngo 1.26.0\n\nrequire goforge.dev/goplus/std v0.207.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gosmtDir, "gosmt.go"), []byte("package gosmt\n\nimport \"goforge.dev/goplus/std/smt\"\n\nfunc Value() int { return smt.Answer() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gosmtDir, "gosmt_test.go"), []byte("package gosmt\n\nimport \"testing\"\n\nfunc TestValue(t *testing.T) {\n\tif got := Value(); got != 42 {\n\t\tt.Fatalf(\"got %d, want 42\", got)\n\t}\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Verify scripts/check-all.sh is executed and receives the synthesized GOWORK file.
+	checkAll := "#!/usr/bin/env bash\nset -euo pipefail\ntest -n \"${GOWORK:-}\"\ntest -f \"${GOWORK}\"\ngo test -count=1 ./...\n"
+	if err := os.WriteFile(filepath.Join(gosmtDir, "scripts", "check-all.sh"), []byte(checkAll), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "-A")
+	runGit("commit", "-q", "-m", "initial")
+
+	bundlePath := filepath.Join(tmp, "gosmt-cmplt.bundle")
+	runGit("bundle", "create", bundlePath, "HEAD")
+
+	patchBytes := []byte(`diff --git a/gosmt_test.go b/gosmt_test.go
+--- a/gosmt_test.go
++++ b/gosmt_test.go
+@@ -6,3 +6,9 @@ func TestValue(t *testing.T) {
+ 		t.Fatalf("got %d, want 42", got)
+ 	}
+ }
++
++func TestValueAgain(t *testing.T) {
++	if got := Value(); got != 42 {
++		t.Fatalf("got %d, want 42", got)
++	}
++}
+`)
+
+	score, err := VerifyPatch(ctx, ResolvedTask{
+		TaskSpec: TaskSpec{
+			ID:        "vm-gosmt-sibling",
+			BundleRef: "HEAD",
+			Verify: VerifySpec{
+				RunVet:      true,
+				RunCIScript: true,
+			},
+		},
+		AbsBundle:    bundlePath,
+		ReposRoot:    reposRoot,
+		TestPackages: []string{"./..."},
+	}, patchBytes, true)
+	if err != nil {
+		t.Fatalf("VerifyPatch offline with sibling goplus-cmplt/std: %v", err)
+	}
+	if !isVerifyScorePassing(score) {
+		t.Fatalf("expected VerifyPatch to pass offline, got %+v", score)
+	}
+	if ciOK, _ := score["ci_ok"].(bool); !ciOK {
+		t.Fatalf("expected scripts/check-all.sh ci_ok=true, got %+v", score)
+	}
+}
