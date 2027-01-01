@@ -60,6 +60,7 @@ type VerifySpec struct {
 type ResolvedTask struct {
 	TaskSpec
 	AbsBundle       string
+	ReposRoot       string
 	ResolvedText    string
 	AbsTestPatch    string
 	AbsTestFiles    []string

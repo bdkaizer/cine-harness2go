@@ -21,6 +21,7 @@ import (
 	"github.com/bdkaizer/cine-harness2go/internal/core/tree"
 	"github.com/bdkaizer/cine-harness2go/internal/procx"
 	"github.com/bdkaizer/cine-harness2go/internal/substrate/agy"
+	"github.com/bdkaizer/cine-harness2go/internal/v3drive"
 )
 
 // DefaultBenchPrompts returns the answer-free Go software-engineering prompts
@@ -534,6 +535,7 @@ func VerifyPatch(ctx context.Context, task ResolvedTask, patchBytes []byte, goPr
 	}
 
 	env := verifyEnv(goProxyOff, auxDir)
+	env = attachGoForgeSiblingWork(env, workDir, auxDir, task.ReposRoot)
 	timeout := time.Duration(task.VerifyTimeout) * time.Second
 	if timeout <= 0 {
 		timeout = 300 * time.Second
@@ -689,13 +691,12 @@ func VerifyPatch(ctx context.Context, task ResolvedTask, patchBytes []byte, goPr
 	}
 
 	if task.Verify.RunCIScript {
-		ciScript := filepath.Join(workDir, "scripts", "ci.sh")
-		if st, stErr := os.Stat(ciScript); stErr == nil && !st.IsDir() {
+		if ciSpec, ok := v3drive.ResolveRepoCI(workDir); ok {
 			totalCriteria++
-			ciEnv := append(slices.Clone(env), "GOWORK=off", "BASH_ENV=")
+			ciEnv := v3drive.BuildRepoCIEnv(env, ciSpec)
 			ciRes, _ := procx.Run(ctx, procx.Spec{
-				Bin:     "bash",
-				Args:    []string{"scripts/ci.sh"},
+				Bin:     ciSpec.Bin,
+				Args:    ciSpec.Args,
 				Dir:     workDir,
 				Env:     ciEnv,
 				Timeout: timeout,
@@ -918,6 +919,47 @@ func verifyEnv(goProxyOff bool, workDir string) []string {
 		env = append(env, "GOPROXY=off")
 	}
 	return env
+}
+
+// attachGoForgeSiblingWork synthesizes a temporary go.work inside auxDir when
+// workDir's go.mod requires goforge.dev/goplus/std and a local sibling
+// <reposRoot>/goplus-cmplt/std checkout exists. This lets offline VerifyPatch
+// (GOPROXY=off) test gosmt-cmplt patches without requiring goforge.dev/goplus/std
+// in GOMODCACHE or passing --skip-verify.
+func attachGoForgeSiblingWork(env []string, workDir, auxDir, reposRoot string) []string {
+	raw, err := os.ReadFile(filepath.Join(workDir, "go.mod"))
+	if err != nil || !strings.Contains(string(raw), "goforge.dev/goplus/std") {
+		return env
+	}
+	root := strings.TrimSpace(reposRoot)
+	if root == "" {
+		root = v3drive.DefaultReposRoot()
+	}
+	stdDir := filepath.Join(root, "goplus-cmplt", "std")
+	if st, sErr := os.Stat(filepath.Join(stdDir, "go.mod")); sErr != nil || st.IsDir() {
+		return env
+	}
+	absStd, err := filepath.Abs(stdDir)
+	if err != nil {
+		return env
+	}
+	absWork, err := filepath.Abs(workDir)
+	if err != nil {
+		return env
+	}
+	goWorkPath := filepath.Join(auxDir, "verify.work")
+	goWorkBody := fmt.Sprintf("go 1.26.0\n\nuse (\n\t%s\n\t%s\n)\n", absWork, absStd)
+	if err := os.WriteFile(goWorkPath, []byte(goWorkBody), 0o644); err != nil {
+		return env
+	}
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GOWORK=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "GOWORK="+goWorkPath)
 }
 
 func resetPatchTargetsToHEAD(ctx context.Context, workDir, patchPath string) error {

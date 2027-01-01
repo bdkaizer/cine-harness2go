@@ -776,6 +776,7 @@ func IngestVMOutputs(ctx context.Context, st *store.Store, opts IngestVMOptions)
 						Verify:    effVerify,
 					},
 					AbsBundle:       bundlePath,
+					ReposRoot:       opts.ReposRoot,
 					ResolvedText:    rec.PromptText,
 					RaceEnabled:     raceEnabled,
 					CollectCoverage: collectCov,
