@@ -458,6 +458,7 @@ func RunBatchApply(ctx context.Context, opts BatchApplyOptions) (BatchApplyResul
 				SCIPOutputPath:  tgt.scipOut,
 				MaxArchiveBytes: opts.PackMaxBytes,
 				SyncAssets:      i == 0 && gemRoot != "",
+				PublishVMBinary: i == 0 && gemRoot != "",
 				GemRoot:         gemRoot,
 				SourceRepoRoot:  harnessDir,
 				Out:             out,

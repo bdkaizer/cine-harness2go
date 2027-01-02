@@ -148,9 +148,9 @@ func Start(ctx context.Context, opts StartOptions) (StartResult, error) {
 	bundlePath := filepath.Join(bundlesDir, repo+".bundle")
 	if st, err := os.Stat(bundlePath); err != nil || st.IsDir() {
 		prof := v3drive.ProfileForRepo(repo)
-		hint := fmt.Sprintf("run spannercg-omni-boot-gemvm.sh with --bundle downloads/%s", prof.ArchiveFilename)
+		hint := fmt.Sprintf("run /tmp/h2go/bin/h2go vm boot --bundle downloads/%s", prof.ArchiveFilename)
 		if prof.Name != "cine" {
-			hint = fmt.Sprintf("download %s and %s, then re-run boot.sh with --bundle downloads/%s --bundle downloads/cine-workspace.tar.gz --scip-tar downloads/%s",
+			hint = fmt.Sprintf("download %s and %s, then re-run /tmp/h2go/bin/h2go vm boot --bundle downloads/%s --bundle downloads/cine-workspace.tar.gz --scip-tar downloads/%s",
 				prof.ArchiveFilename, prof.SCIPFilename, prof.ArchiveFilename, prof.SCIPFilename)
 		}
 		retErr := fmt.Errorf("vmworker start: bundle not found at %s (%s)", bundlePath, hint)
@@ -387,7 +387,7 @@ func checkPrivateModCache(ctx context.Context, stageDir string) string {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Sprintf("private Go deps not yet in GOMODCACHE (%s); rerun spannercg-omni-boot-gemvm.sh to hydrate offline cache", strings.Join(missing, ", "))
+		return fmt.Sprintf("private Go deps not yet in GOMODCACHE (%s); rerun /tmp/h2go/bin/h2go vm boot to hydrate offline cache", strings.Join(missing, ", "))
 	}
 	return ""
 }

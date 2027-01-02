@@ -18,24 +18,29 @@ func runVMCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return code
 	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		_, _ = fmt.Fprintln(stdout, "Usage: h2go vm <status|next|start|export|vocab|impact|plan|backlog|audit> [flags]")
+		_, _ = fmt.Fprintln(stdout, "Usage: h2go vm <boot|status|next|start|export|vocab|impact|plan|backlog|audit|cg-explore|gopls-mcp> [flags]")
 		_, _ = fmt.Fprintln(stdout, "")
 		_, _ = fmt.Fprintln(stdout, "Inside-GemVM worker lifecycle & code/ledger intelligence (aliased as `h2go-vm` in /tmp/h2go/bin):")
-		_, _ = fmt.Fprintln(stdout, "  status   Inspect bundle manifest, repo backlogs, pending Gram briefs, and local VM stages")
-		_, _ = fmt.Fprintln(stdout, "  next     Case 1 queue driver: start next pending vm-*.md brief (supports --only lane pinning)")
-		_, _ = fmt.Fprintln(stdout, "  start    Clone an isolated /tmp/work/<stage-id> checkout (Case 1 --brief or Case 2 --repo)")
-		_, _ = fmt.Fprintln(stdout, "  export   Format, audit, commit, run CI + heartbeat + receipt, and populate /tmp/gem-out/<stage-id>/ (alias: pack)")
-		_, _ = fmt.Fprintln(stdout, "  vocab    Search cine-domain GLOSSARY.md and schemas/*.schema.json")
-		_, _ = fmt.Fprintln(stdout, "  impact   Run SpannerCG blast-radius analysis for one or more symbols")
-		_, _ = fmt.Fprintln(stdout, "  plan     Read a repository's PLAN.md (optionally filtered by section heading)")
-		_, _ = fmt.Fprintln(stdout, "  backlog  Read a repository's docs/REVIEW_BACKLOG.md (deferred|resolved|all)")
-		_, _ = fmt.Fprintln(stdout, "  audit    Run AP-01..05 AST + answer-free taint + ledger diff audit")
+		_, _ = fmt.Fprintln(stdout, "  boot        Bootstrap GemVM toolchain, bundles, SpannerCG graph, gopls, linter, Z3, and /tmp/h2go/bin shims")
+		_, _ = fmt.Fprintln(stdout, "  status      Inspect bundle manifest, repo backlogs, pending Gram briefs, and local VM stages")
+		_, _ = fmt.Fprintln(stdout, "  next        Case 1 queue driver: start next pending vm-*.md brief (supports --only lane pinning)")
+		_, _ = fmt.Fprintln(stdout, "  start       Clone an isolated /tmp/work/<stage-id> checkout (Case 1 --brief or Case 2 --repo)")
+		_, _ = fmt.Fprintln(stdout, "  export      Format, audit, commit, run CI + heartbeat + receipt, and populate /tmp/gem-out/<stage-id>/ (alias: pack)")
+		_, _ = fmt.Fprintln(stdout, "  vocab       Search cine-domain GLOSSARY.md and schemas/*.schema.json")
+		_, _ = fmt.Fprintln(stdout, "  impact      Run SpannerCG blast-radius analysis for one or more symbols")
+		_, _ = fmt.Fprintln(stdout, "  plan        Read a repository's PLAN.md (optionally filtered by section heading)")
+		_, _ = fmt.Fprintln(stdout, "  backlog     Read a repository's docs/REVIEW_BACKLOG.md (deferred|resolved|all)")
+		_, _ = fmt.Fprintln(stdout, "  audit       Run AP-01..05 AST + answer-free taint + ledger diff audit")
+		_, _ = fmt.Fprintln(stdout, "  cg-explore  One-shot pure-Go SpannerCG MCP query (`cg-explore <dir> <query> [--raw]`)")
+		_, _ = fmt.Fprintln(stdout, "  gopls-mcp   One-shot pure-Go gopls MCP wrapper (`gopls-mcp <subcmd> <dir> [args...]`)")
 		return 0
 	}
 
 	sub := args[0]
 	rest := args[1:]
 	switch sub {
+	case "boot":
+		return runVMBootCmd(ctx, rest, stdout, stderr)
 	case "status":
 		return runVMStatusCmd(ctx, rest, stdout, stderr)
 	case "next":
@@ -54,10 +59,92 @@ func runVMCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return runVMBacklogCmd(ctx, rest, stdout, stderr)
 	case "audit":
 		return runVMAuditCmd(ctx, rest, stdout, stderr)
+	case "cg-explore":
+		return vmworker.RunCGExplore(ctx, rest, stdout, stderr)
+	case "gopls-mcp":
+		return vmworker.RunGoplsMCP(ctx, rest, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "h2go vm: unknown subcommand %q (expected status, next, start, export, vocab, impact, plan, backlog, audit)\n", sub)
+		_, _ = fmt.Fprintf(stderr, "h2go vm: unknown subcommand %q (expected boot, status, next, start, export, vocab, impact, plan, backlog, audit, cg-explore, gopls-mcp)\n", sub)
 		return 2
 	}
+}
+
+func runVMBootCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("h2go vm boot", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	reposDir := fs.String("repos-dir", "", "Directory containing hydrated repo folders")
+	var bundles multiStringFlag
+	fs.Var(&bundles, "bundle", "Repeatable path to workspace bundle archive (e.g. downloads/cine-workspace.tar.gz)")
+	scipDir := fs.String("scip-dir", "", "Directory containing pre-built <repo>.scip files")
+	var scipTars multiStringFlag
+	fs.Var(&scipTars, "scip-tar", "Repeatable path to SCIP archive (e.g. downloads/cine-scip.tar.xz)")
+	reposCSV := fs.String("repos", "", "Optional comma-separated subset of repos to include (default: all)")
+	binDir := fs.String("bin-dir", vmworker.DefaultBinDir, "Unified GemVM CLI bin dir")
+	runtimeDir := fs.String("runtime-dir", vmworker.DefaultRuntimeDir, "Node/SpannerCG runtime install dir")
+	runtimeTar := fs.String("runtime-tar", "", "Optional pre-built runtime tarball to extract instead of npm")
+	graphDir := fs.String("graph-dir", vmworker.DefaultGraphDir, "Unified shadow workspace dir")
+	bundlesDir := fs.String("bundles-dir", vmworker.DefaultBundlesDir, "Staging dir for extracted *.bundle + manifest.json")
+	stagingReposDir := fs.String("staging-repos-dir", vmworker.DefaultReposRoot, "Staging dir for cloned repos")
+	perRepo := fs.Bool("per-repo", false, "Index each repo in-place instead of unified shadow workspace")
+	refresh := fs.Bool("refresh", false, "Sync edited files from --repos-dir into shadow graph and re-index")
+	force := fs.Bool("force", false, "Bypass warm-boot SHA-256 stamp and re-run all bootstrap steps")
+	nodeVer := fs.String("node-version", "", "Pin Node 22 version (default: auto-select latest v22.x)")
+	glVer := fs.String("golangci-lint-version", vmworker.DefaultGolangciLintVersion, "Pin golangci-lint v2 version")
+	goplsVer := fs.String("gopls-version", vmworker.DefaultGoplsVersion, "Pin gopls version")
+	z3Dir := fs.String("z3-dir", vmworker.DefaultZ3Dir, "Install directory for pinned Z3 4.16.0 (gosmt-cmplt)")
+	skipGL := fs.Bool("skip-golangci-lint", false, "Skip installing golangci-lint")
+	skipGopls := fs.Bool("skip-gopls", false, "Skip installing gopls + gopls-mcp shim")
+	skipZ3 := fs.Bool("skip-z3", false, "Skip provisioning pinned Z3 4.16.0")
+	skipNode := fs.Bool("skip-node", false, "Skip Node/SpannerCG installation and graph indexing")
+	_ = fs.Bool("skip-h2go", false, "Deprecated no-op retained for compatibility with legacy boot.sh flags")
+	_ = fs.String("h2go-bin", "", "Deprecated no-op retained for compatibility with boot.sh shim")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+
+	out := stdout
+	if *asJSON {
+		out = stderr
+	}
+	res, err := vmworker.Boot(ctx, vmworker.BootOptions{
+		ReposDir:            *reposDir,
+		Bundles:             bundles,
+		SCIPDir:             *scipDir,
+		SCIPTars:            scipTars,
+		ReposFilter:         splitCSV(*reposCSV),
+		BinDir:              *binDir,
+		RuntimeDir:          *runtimeDir,
+		RuntimeTar:          *runtimeTar,
+		GraphDir:            *graphDir,
+		BundlesDir:          *bundlesDir,
+		StagingReposDir:     *stagingReposDir,
+		PerRepo:             *perRepo,
+		Refresh:             *refresh,
+		Force:               *force,
+		NodeVersion:         *nodeVer,
+		GolangciLintVersion: *glVer,
+		GoplsVersion:        *goplsVer,
+		Z3Dir:               *z3Dir,
+		SkipGolangciLint:    *skipGL,
+		SkipGopls:           *skipGopls,
+		SkipZ3:              *skipZ3,
+		SkipNode:            *skipNode,
+		Out:                 out,
+		ErrOut:              stderr,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		enc, _ := json.MarshalIndent(res, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(enc))
+	}
+	return 0
 }
 
 func runVMStatusCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {

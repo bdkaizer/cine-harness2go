@@ -22,9 +22,9 @@ func TestCLIVMHelpAndLifecycleCommands(t *testing.T) {
 		return code, outBuf.String(), errBuf.String()
 	}
 
-	// 1. `h2go help vm` expands status, start, and export subcommands.
+	// 1. `h2go help vm` expands boot, status, start, export, cg-explore, and gopls-mcp subcommands.
 	code, out, errOut := runCLI("help", "vm")
-	if code != 0 || !strings.Contains(out, "--- vm status ---") || !strings.Contains(out, "--- vm start ---") || !strings.Contains(out, "--- vm export ---") {
+	if code != 0 || !strings.Contains(out, "--- vm boot ---") || !strings.Contains(out, "--- vm status ---") || !strings.Contains(out, "--- vm start ---") || !strings.Contains(out, "--- vm export ---") || !strings.Contains(out, "--- vm cg-explore ---") || !strings.Contains(out, "--- vm gopls-mcp ---") {
 		t.Fatalf("help vm failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 

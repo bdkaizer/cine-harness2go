@@ -8,15 +8,16 @@ Workspace connector for all 9 repositories: the 7 `cine`-family repos (`cine-doc
 
 ## 1. Setup & Routing
 
-Check that bash execution is available, then list `gdrive/gem/git/in/` (`<in-csv>`) and `gdrive/gem/git/out/` (`<out-csv>`). Boot always runs the `boot.sh` embedded inside `cine-workspace.tar.gz` (no separate boot-script download needed).
+Check that bash execution is available, then list `gdrive/gem/git/in/` (`<in-csv>`) and `gdrive/gem/git/out/` (`<out-csv>`). Always include `h2go-linux-amd64.xz` in the parallel `gdrive/gem/git/in/` download batch; boot unpacks it directly into `/tmp/h2go/bin/h2go` and runs `h2go vm boot`.
 
 ### Mode A — `connect+` (Warm-Standby All-Repos Interactive Session)
 Use when the user types `connect+`:
-1. Download all 4 rolling archives from `gdrive/gem/git/in/` into `downloads/` in one parallel batch:
-   - `cine-workspace.tar.gz`, `cine-scip.tar.xz`, `goforge-workspace.tar.gz`, `goforge-scip.tar.xz`
-2. Hydrate all 9 repos into `/tmp/cine-gemvm-repos/`, build one unified `/tmp/cine-graph-all` SQLite SpannerCG index, compile `/tmp/h2go/bin/{h2go,h2go-vm,convergence-queue}`, auto-provision pinned Z3 `4.16.0`, and print the workspace status card:
+1. Download all 5 rolling artifacts from `gdrive/gem/git/in/` into `downloads/` in one parallel batch:
+   - `h2go-linux-amd64.xz`, `cine-workspace.tar.gz`, `cine-scip.tar.xz`, `goforge-workspace.tar.gz`, `goforge-scip.tar.xz`
+2. Unpack `h2go` and run `h2go vm boot` (hydrates all 9 repos into `/tmp/cine-gemvm-repos/`, builds unified `/tmp/cine-graph-all` SQLite SpannerCG index, installs `/tmp/h2go/bin/{h2go-vm,cg-explore,gopls-mcp,convergence-queue,golangci-lint,gopls}`, auto-provisions pinned Z3 `4.16.0`), then print the workspace status card:
    ```bash
-   tar -xzOf downloads/cine-workspace.tar.gz boot.sh | BASH_ENV= bash -s -- \
+   mkdir -p /tmp/h2go/bin && xz -dc downloads/h2go-linux-amd64.xz > /tmp/h2go/bin/.h2go.tmp && chmod +x /tmp/h2go/bin/.h2go.tmp && mv -f /tmp/h2go/bin/.h2go.tmp /tmp/h2go/bin/h2go && \
+   /tmp/h2go/bin/h2go vm boot \
      --bundle downloads/cine-workspace.tar.gz \
      --bundle downloads/goforge-workspace.tar.gz \
      --scip-tar downloads/cine-scip.tar.xz \
@@ -30,18 +31,20 @@ Use when the user types `connect+`:
    - Keep iterating in chat and **wait until the user explicitly asks to export/upload for `h2go land`** before running Section 3/4 export & upload.
 
 ### Mode B — `connect` / `connect brief <id>` / `connect <repo> [goal]` (Targeted Session)
-1. For `connect` or `connect brief <id>`, inspect pending `vm-*.md` briefs in `gdrive/gem/git/in/` (excluding any already present in `gdrive/gem/git/out/`). If multiple briefs are pending and no ID was specified, list them and ask which one to run. Download the selected `vm-*.md` brief(s) into `downloads/` in the first Drive batch alongside `cine-workspace.tar.gz` and `cine-scip.tar.xz`.
+1. For `connect` or `connect brief <id>`, inspect pending `vm-*.md` briefs in `gdrive/gem/git/in/` (excluding any already present in `gdrive/gem/git/out/`). If multiple briefs are pending and no ID was specified, list them and ask which one to run. Download the selected `vm-*.md` brief(s) into `downloads/` in the first Drive batch alongside `h2go-linux-amd64.xz`, `cine-workspace.tar.gz`, and `cine-scip.tar.xz`.
 2. **Check GoForge bundles BEFORE booting:** If `<repo>` or the downloaded brief's `repo:` is `gosmt-cmplt` or `goplus-cmplt`, also download `goforge-workspace.tar.gz` and `goforge-scip.tar.xz` from `gdrive/gem/git/in/` into `downloads/` before booting.
-3. Boot once via embedded `boot.sh`:
+3. Unpack `h2go` and boot once via `h2go vm boot`:
    - `cine`-family repos:
      ```bash
-     tar -xzOf downloads/cine-workspace.tar.gz boot.sh | BASH_ENV= bash -s -- \
+     mkdir -p /tmp/h2go/bin && xz -dc downloads/h2go-linux-amd64.xz > /tmp/h2go/bin/.h2go.tmp && chmod +x /tmp/h2go/bin/.h2go.tmp && mv -f /tmp/h2go/bin/.h2go.tmp /tmp/h2go/bin/h2go && \
+     /tmp/h2go/bin/h2go vm boot \
        --bundle downloads/cine-workspace.tar.gz \
        --scip-tar downloads/cine-scip.tar.xz
      ```
    - GoForge forks (`gosmt-cmplt` / `goplus-cmplt`; auto-provisions pinned Z3 `4.16.0` into `/tmp/z3-4.16.0`):
      ```bash
-     tar -xzOf downloads/cine-workspace.tar.gz boot.sh | BASH_ENV= bash -s -- \
+     mkdir -p /tmp/h2go/bin && xz -dc downloads/h2go-linux-amd64.xz > /tmp/h2go/bin/.h2go.tmp && chmod +x /tmp/h2go/bin/.h2go.tmp && mv -f /tmp/h2go/bin/.h2go.tmp /tmp/h2go/bin/h2go && \
+     /tmp/h2go/bin/h2go vm boot \
        --bundle downloads/goforge-workspace.tar.gz \
        --bundle downloads/cine-workspace.tar.gz \
        --scip-tar downloads/goforge-scip.tar.xz \
@@ -54,7 +57,7 @@ Use when the user types `connect+`:
 
 ## 2. Startup & Debug Logging
 
-- `boot.sh` and `h2go-vm` (`start` / `next`) automatically log structured startup events (`BOOT_START`, `BOOT_STAGE1`, `BOOT_Z3`, `BOOT_DONE`, `BOOT_WARN`, `BOOT_FAIL`, `START_FAIL`) to `/tmp/h2go/boot.events.log` and full verbose logs to `/tmp/h2go/boot.log`.
+- `h2go vm boot` and `h2go-vm` (`start` / `next`) automatically log structured startup events (`BOOT_START`, `BOOT_STAGE1`, `BOOT_Z3`, `BOOT_DONE`, `BOOT_WARN`, `BOOT_FAIL`, `START_FAIL`) to `/tmp/h2go/boot.events.log` and full verbose logs to `/tmp/h2go/boot.log`.
 - `h2go-vm export` automatically prepends `/tmp/h2go/boot.events.log` into `<stem>.audit.log` (uploaded in Section 4 and merged into `~/cine/.log/events.log` on Gram).
 - If any setup/download/env command fails or needs a workaround before coding starts, append a 1-line breadcrumb:
   ```bash
