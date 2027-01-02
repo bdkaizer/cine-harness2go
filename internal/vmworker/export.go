@@ -43,6 +43,7 @@ type ExportOptions struct {
 	OutDir            string   // output directory (default /tmp/gem-out/<stage-id>)
 	StateDir          string   // state directory for stage bookkeeping & ci_receipt vault (default /tmp/h2go/state)
 	BaseRef           string   // optional explicit base git ref override (default saved base_sha or main)
+	GoPlusStdDir      string   // optional explicit goplus-cmplt/std dir override for gosmt-cmplt check-all.sh GOWORK
 	StrictLedgerFence bool     // fail export if shared ledgers (PLAN.md/REVIEW_BACKLOG.md/REVIEW_LEDGER.md) were modified
 	SkipCommit        bool     // require working tree to be already committed
 	AllowBinary       bool     // allow staging untracked binary or >2 MiB files
@@ -360,21 +361,27 @@ func Export(ctx context.Context, opts ExportOptions) (ExportResult, error) {
 		}
 	}
 	ciEnv := v3drive.BuildRepoCIEnv(buildExportCIEnv(), ciSpec)
+	ciEnv = setEnvKV(ciEnv, "H2GO_CI_BASE_REF", baseSHA)
 	// When running gosmt-cmplt inside an isolated GemVM /tmp/work/<stage-id> dir,
-	// ../goplus-cmplt/std does not sit adjacent to stageDir. If a hydrated
-	// goplus-cmplt/std exists under DefaultReposRoot (/tmp/cine-gemvm-repos),
-	// synthesize a temporary go.work outside stageDir so scripts/check-all.sh
-	// resolves goforge.dev/goplus/std against the sibling bundle checkout.
+	// ../goplus-cmplt/std does not sit adjacent to stageDir. Resolve the companion
+	// goplus-cmplt/std directory (explicit --goplus-std > adjacent sibling >
+	// active/exported goplus-cmplt stage > hydrated DefaultReposRoot base) and
+	// synthesize a temporary go.work outside stageDir when needed.
 	var tmpGoWork string
 	if ciSpec.Label == "scripts/check-all.sh" {
-		if _, err := os.Stat(filepath.Join(stageDir, "..", "goplus-cmplt", "std", "go.mod")); err != nil {
-			candStd := filepath.Join(DefaultReposRoot, "goplus-cmplt", "std")
-			if st, sErr := os.Stat(filepath.Join(candStd, "go.mod")); sErr == nil && !st.IsDir() {
+		hasExplicitGoWork := hasNonEmptyEnvValue(ciEnv, "GOWORK")
+		if strings.TrimSpace(opts.GoPlusStdDir) != "" || !hasExplicitGoWork {
+			candStd, isAdjacent, stdErr := resolveGoPlusStdDir(stageDir, stateDir, opts.GoPlusStdDir, DefaultReposRoot)
+			if stdErr != nil {
+				stopHB()
+				return recordFailure(stdErr)
+			}
+			if candStd != "" && !isAdjacent {
 				if wf, wErr := os.CreateTemp("", "h2go-gosmt-*.work"); wErr == nil {
 					tmpGoWork = wf.Name()
 					_, _ = fmt.Fprintf(wf, "go 1.26.0\n\nuse (\n\t%s\n\t%s\n)\n", stageDir, candStd)
 					_ = wf.Close()
-					ciEnv = append(ciEnv, "GOWORK="+tmpGoWork)
+					ciEnv = setEnvKV(ciEnv, "GOWORK", tmpGoWork)
 				}
 			}
 		}
@@ -789,16 +796,26 @@ func inferRepoName(stageDir string) string {
 
 func buildExportCIEnv() []string {
 	base := config.ScrubEnv(nil)
+	if goBin := discoverPreferredGoBin(); goBin != "" {
+		base = prependEnvPath(base, goBin)
+	}
 	hasSpark := false
 	if st, err := os.Stat("/home/spark"); err == nil && st.IsDir() {
 		if os.MkdirAll("/home/spark/gotmp", 0o755) == nil {
 			hasSpark = true
 		}
 	}
-	env := make([]string, 0, len(base)+7)
+	explicitGoWork := ""
+	env := make([]string, 0, len(base)+8)
 	for _, kv := range base {
+		if strings.HasPrefix(kv, "GOWORK=") {
+			val := strings.TrimSpace(strings.TrimPrefix(kv, "GOWORK="))
+			if val != "" && !strings.EqualFold(val, "off") {
+				explicitGoWork = val
+			}
+			continue
+		}
 		if strings.HasPrefix(kv, "BASH_ENV=") ||
-			strings.HasPrefix(kv, "GOWORK=") ||
 			strings.HasPrefix(kv, "REQUIRE_LINT=") ||
 			strings.HasPrefix(kv, "GOPRIVATE=") ||
 			strings.HasPrefix(kv, "GONOSUMDB=") ||
@@ -807,9 +824,13 @@ func buildExportCIEnv() []string {
 		}
 		env = append(env, kv)
 	}
+	goWorkVal := "off"
+	if explicitGoWork != "" {
+		goWorkVal = explicitGoWork
+	}
 	env = append(env,
 		"BASH_ENV=",
-		"GOWORK=off",
+		"GOWORK="+goWorkVal,
 		"REQUIRE_LINT=1",
 		"GOPRIVATE=github.com/bdkaizer/*",
 		"GONOSUMDB=github.com/bdkaizer/*",
@@ -817,7 +838,88 @@ func buildExportCIEnv() []string {
 	if hasSpark {
 		env = append(env, "GOTMPDIR=/home/spark/gotmp", "TMPDIR=/home/spark/gotmp")
 	}
-	return env
+	return ensureGoToolchainAuto(env)
+}
+
+func hasNonEmptyEnvValue(env []string, key string) bool {
+	prefix := key + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			if strings.TrimSpace(strings.TrimPrefix(kv, prefix)) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolveGoPlusStdDir selects the companion `goplus-cmplt/std` module directory
+// for `gosmt-cmplt` verification in priority order:
+//  1. Explicit `overrideDir` (errors if `go.mod` is missing)
+//  2. Adjacent sibling `<stageDir>/../goplus-cmplt/std` (returns isAdjacent=true)
+//  3. Most recently updated active or exported `goplus-cmplt` stage under `stateDir`
+//  4. Hydrated base `<reposRoot>/goplus-cmplt/std`
+func resolveGoPlusStdDir(stageDir, stateDir, overrideDir, reposRoot string) (string, bool, error) {
+	if raw := strings.TrimSpace(overrideDir); raw != "" {
+		abs, err := filepath.Abs(raw)
+		if err != nil {
+			return "", false, fmt.Errorf("vmworker export: resolve --goplus-std %q: %w", raw, err)
+		}
+		if isFile(filepath.Join(abs, "go.mod")) {
+			return abs, false, nil
+		}
+		if sub := filepath.Join(abs, "std"); isFile(filepath.Join(sub, "go.mod")) {
+			return sub, false, nil
+		}
+		return "", false, fmt.Errorf("vmworker export: --goplus-std %q does not contain go.mod (or std/go.mod)", abs)
+	}
+
+	if adj := filepath.Join(stageDir, "..", "goplus-cmplt", "std"); isFile(filepath.Join(adj, "go.mod")) {
+		return adj, true, nil
+	}
+
+	if states, err := ListStageStates(stateDir); err == nil && len(states) > 0 {
+		var candidates []StageState
+		for _, st := range states {
+			if st.Repo != "goplus-cmplt" {
+				continue
+			}
+			if st.Status != StageStatusActive && st.Status != StageStatusExported {
+				continue
+			}
+			if strings.TrimSpace(st.StageDir) == "" {
+				continue
+			}
+			if isFile(filepath.Join(st.StageDir, "std", "go.mod")) {
+				candidates = append(candidates, st)
+			}
+		}
+		if len(candidates) > 0 {
+			slices.SortFunc(candidates, func(a, b StageState) int {
+				ta := strings.TrimSpace(a.UpdatedAtUTC)
+				if ta == "" {
+					ta = a.StartedAtUTC
+				}
+				tb := strings.TrimSpace(b.UpdatedAtUTC)
+				if tb == "" {
+					tb = b.StartedAtUTC
+				}
+				if ta != tb {
+					return strings.Compare(tb, ta) // newest first
+				}
+				return strings.Compare(b.StageID, a.StageID)
+			})
+			return filepath.Join(candidates[0].StageDir, "std"), false, nil
+		}
+	}
+
+	if strings.TrimSpace(reposRoot) != "" {
+		cand := filepath.Join(reposRoot, "goplus-cmplt", "std")
+		if isFile(filepath.Join(cand, "go.mod")) {
+			return cand, false, nil
+		}
+	}
+	return "", false, nil
 }
 
 // applyPinnedZ3Env detects a cached pinned Z3 4.16.0 binary (provisioned by
