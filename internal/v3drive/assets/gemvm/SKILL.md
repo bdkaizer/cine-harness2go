@@ -1,6 +1,6 @@
 ---
 name: h2go-connect
-description: Connects a Gemini workspace session to Git repository bundles in Google Drive under gdrive/gem/git/, runs local Go development and test workflows with h2go-vm, and saves reviewed patch files to gdrive/gem/git/out/.
+description: Trigger immediately whenever the user types `connect`, `connect+`, `connect brief <id>`, or `connect <repo> [goal]`. Connects a Gemini/AGY workspace session to Git repository bundles in Google Drive under gdrive/gem/git/, boots h2go-vm from h2go-linux-amd64.xz, runs local Go development and test workflows, and uploads reviewed patch files to gdrive/gem/git/out/.
 ---
 # `h2go-connect` — Workspace Connector (`h2go` Workflow v3)
 
