@@ -139,16 +139,117 @@ type RepoCISpec struct {
 // goplusInlineCIScript mirrors goplus-cmplt's upstream `.github/workflows/ci.yml`
 // verification steps while keeping the working tree 100% clean (the compiled
 // temporary `goplus` binary is placed in $TMPDIR and removed on exit).
+//
+// Fast-path and environment guards:
+//   - When all changed files vs. base ref (`H2GO_CI_BASE_REF`, `merge-base HEAD main`,
+//     or `HEAD~1`) live under `std/` (and `GOPLUS_FULL_CI != 1`), run std-scoped
+//     verification only (<1 min instead of the 20m root Godog compiler suite).
+//   - Skip the 8 sibling-repo accessibility tests in `internal/gen` whenever
+//     `../gjson` or `../expr` are absent.
+//   - Only run `std/algebra/lawtest` when `std/algebra/` changed or its `go.mod`
+//     directive is compatible (>= `std/go.mod`).
 const goplusInlineCIScript = `set -euo pipefail
-go vet ./...
-go build ./...
-go test -timeout 20m .
-go test -timeout 10m ./cmd/... ./internal/...
+
+base_ref="${H2GO_CI_BASE_REF:-}"
+if [[ -z "$base_ref" ]] && git rev-parse --verify main >/dev/null 2>&1; then
+  head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
+  main_sha="$(git rev-parse main 2>/dev/null || true)"
+  if [[ -n "$head_sha" && -n "$main_sha" && "$head_sha" != "$main_sha" ]]; then
+    base_ref="$(git merge-base HEAD main 2>/dev/null || true)"
+  fi
+fi
+if [[ -z "$base_ref" ]] && git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+  base_ref="HEAD~1"
+fi
+
+changed_files=""
+if [[ -n "$base_ref" ]]; then
+  changed_files="$(git diff --name-only "$base_ref" 2>/dev/null || true)"
+fi
+untracked="$(git ls-files --others --exclude-standard 2>/dev/null || true)"
+if [[ -n "$untracked" ]]; then
+  if [[ -n "$changed_files" ]]; then
+    changed_files="${changed_files}"$'\n'"${untracked}"
+  else
+    changed_files="${untracked}"
+  fi
+fi
+
+std_only=0
+algebra_changed=0
+if [[ -n "$changed_files" ]]; then
+  std_only=1
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    case "$f" in
+      std/algebra/*) algebra_changed=1 ;;
+    esac
+    case "$f" in
+      std/*) ;;
+      *) std_only=0 ;;
+    esac
+  done <<< "$changed_files"
+fi
+if [[ "${GOPLUS_FULL_CI:-0}" == "1" ]]; then
+  std_only=0
+fi
+
+if [[ "$std_only" -eq 1 ]]; then
+  echo "[info] goplus-upstream-ci: all changes under std/; running std-scoped verification"
+else
+  go vet ./...
+  go build ./...
+  go test -timeout 20m .
+
+  skip_parts=()
+  if [[ ! -d ../gjson ]]; then
+    skip_parts+=(
+      "TestGoPlusConsumesSchemaIndexedJSONPath"
+      "TestSchemaIndexedJSONPathRejectsWrongSchema"
+      "TestSchemaIndexedJSONPathRejectsWrongDocument"
+      "TestPresenceWitnessRejectsMissingLookup"
+    )
+  fi
+  if [[ ! -d ../expr ]]; then
+    skip_parts+=(
+      "TestGoPlusConsumesExprStackEffectsAcrossPackage"
+      "TestExprInstructionStackEffectRejectsWrongInstruction"
+      "TestExprStackEqualityWitnessRejectsUnequalDepths"
+      "TestExprStackUnderflowRejectedAcrossPackage"
+    )
+  fi
+  if [[ "${#skip_parts[@]}" -gt 0 ]]; then
+    skip_re="^($(IFS='|'; echo "${skip_parts[*]}"))$"
+    echo "[info] goplus-upstream-ci: skipping sibling-repo tests (missing ../gjson or ../expr): ${skip_re}"
+    go test -timeout 10m -skip "$skip_re" ./cmd/... ./internal/...
+  else
+    go test -timeout 10m ./cmd/... ./internal/...
+  fi
+fi
+
 tmp_bin="$(mktemp "${TMPDIR:-/tmp}/goplus-ci-XXXXXX")"
 trap 'rm -f "$tmp_bin"' EXIT
 go build -o "$tmp_bin" ./cmd/goplus
 (cd std && "$tmp_bin" gen -check ./... && go vet ./... && go test ./...)
-(cd std/algebra/lawtest && go test ./...)`
+
+run_lawtest=0
+if [[ "$algebra_changed" -eq 1 ]]; then
+  run_lawtest=1
+elif [[ -f std/algebra/lawtest/go.mod && -f std/go.mod ]]; then
+  std_go="$(awk '/^go[[:space:]]+[0-9]/ { print $2; exit }' std/go.mod)"
+  law_go="$(awk '/^go[[:space:]]+[0-9]/ { print $2; exit }' std/algebra/lawtest/go.mod)"
+  if [[ -n "$std_go" && -n "$law_go" ]]; then
+    oldest="$(printf '%s\n%s\n' "$std_go" "$law_go" | sort -V | head -n 1)"
+    if [[ "$oldest" == "$std_go" ]]; then
+      run_lawtest=1
+    else
+      echo "[info] goplus-upstream-ci: skipping std/algebra/lawtest (go.mod $law_go < std/go.mod $std_go and std/algebra unchanged)"
+    fi
+  fi
+fi
+if [[ "$run_lawtest" -eq 1 ]]; then
+  (cd std/algebra/lawtest && go test ./...)
+fi`
 
 // ResolveRepoCI determines the verification command for repoDir in priority order:
 //  1. `scripts/ci.sh` (canonical cine-family CI gate, with GOWORK=off)

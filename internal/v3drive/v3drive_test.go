@@ -827,3 +827,137 @@ func TestRunBatchApplyAutoRoutesGoForgePack(t *testing.T) {
 		t.Fatalf("expected cine-workspace.tar.gz NOT to be created for goforge-only batch, got err=%v", err)
 	}
 }
+
+func TestGoPlusUpstreamCIScriptScopingAndGuards(t *testing.T) {
+	t.Parallel()
+
+	// Create a fake `go` binary that records invocations and writes a dummy executable
+	// when called with `go build -o <path> ...`.
+	fakeBinDir := t.TempDir()
+	logFile := filepath.Join(fakeBinDir, "go.log")
+	fakeGo := filepath.Join(fakeBinDir, "go")
+	fakeGoScript := `#!/usr/bin/env bash
+set -euo pipefail
+echo "cwd=$(pwd) args=$*" >> "${FAKE_GO_LOG}"
+if [[ "${1:-}" == "build" && "${2:-}" == "-o" && -n "${3:-}" ]]; then
+  cat > "$3" <<'EOF'
+#!/usr/bin/env bash
+echo "goplus $*" >> "${FAKE_GO_LOG}"
+EOF
+  chmod +x "$3"
+fi
+`
+	if err := os.WriteFile(fakeGo, []byte(fakeGoScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	makeGoPlusRepo := func(t *testing.T, lawtestGoVer string) string {
+		t.Helper()
+		root := t.TempDir()
+		repoDir := filepath.Join(root, "goplus-cmplt")
+		for _, d := range []string{
+			filepath.Join(repoDir, "std", "smt"),
+			filepath.Join(repoDir, "std", "algebra", "lawtest"),
+			filepath.Join(repoDir, "cmd", "goplus"),
+		} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gitMust(t, repoDir, "init", "-q", "-b", "main")
+		gitMust(t, repoDir, "config", "user.name", "Test")
+		gitMust(t, repoDir, "config", "user.email", "test@example.com")
+		if err := os.WriteFile(filepath.Join(repoDir, "goplus.toml"), []byte("[project]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repoDir, "std", "go.mod"), []byte("module goforge.dev/goplus/std\n\ngo 1.26.0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repoDir, "std", "smt", "smt.go"), []byte("package smt\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repoDir, "std", "algebra", "lawtest", "go.mod"), []byte("module goforge.dev/goplus/std/algebra/lawtest\n\ngo "+lawtestGoVer+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repoDir, "root.go"), []byte("package goplus\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitMust(t, repoDir, "add", "-A")
+		gitMust(t, repoDir, "commit", "-q", "-m", "base")
+		return repoDir
+	}
+
+	runCI := func(t *testing.T, repoDir, baseSHA string) string {
+		t.Helper()
+		_ = os.Remove(logFile)
+		spec, ok := v3drive.ResolveRepoCI(repoDir)
+		if !ok || spec.Label != "goplus-upstream-ci" {
+			t.Fatalf("ResolveRepoCI = (%+v, %t), want goplus-upstream-ci", spec, ok)
+		}
+		cmd := exec.Command(spec.Bin, spec.Args...)
+		cmd.Dir = repoDir
+		env := v3drive.BuildRepoCIEnv(os.Environ(), spec)
+		env = append(env,
+			"PATH="+fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"FAKE_GO_LOG="+logFile,
+			"H2GO_CI_BASE_REF="+baseSHA,
+		)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("goplus-upstream-ci failed: %v\n%s", err, string(out))
+		}
+		raw, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read fake go log: %v", err)
+		}
+		return string(raw)
+	}
+
+	t.Run("std-only change skips root godog suite and incompatible lawtest", func(t *testing.T) {
+		repoDir := makeGoPlusRepo(t, "1.24.0")
+		baseSHA := strings.TrimSpace(gitMust(t, repoDir, "rev-parse", "HEAD"))
+		gitMust(t, repoDir, "checkout", "-q", "-b", "perf/std-smt")
+		if err := os.WriteFile(filepath.Join(repoDir, "std", "smt", "smt.go"), []byte("package smt\n// opt\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitMust(t, repoDir, "add", "-A")
+		gitMust(t, repoDir, "commit", "-q", "-m", "std only")
+
+		log := runCI(t, repoDir, baseSHA)
+		if strings.Contains(log, "args=test -timeout 20m .") {
+			t.Fatalf("expected std-only change to skip root godog suite, got log:\n%s", log)
+		}
+		if !strings.Contains(log, "goplus gen -check ./...") {
+			t.Fatalf("expected std gen -check to run, got log:\n%s", log)
+		}
+		if strings.Contains(log, "std/algebra/lawtest") {
+			t.Fatalf("expected incompatible lawtest (1.24.0 < 1.26.0) to be skipped, got log:\n%s", log)
+		}
+	})
+
+	t.Run("root change skips missing sibling gjson/expr tests and runs lawtest when algebra changed", func(t *testing.T) {
+		repoDir := makeGoPlusRepo(t, "1.24.0")
+		baseSHA := strings.TrimSpace(gitMust(t, repoDir, "rev-parse", "HEAD"))
+		gitMust(t, repoDir, "checkout", "-q", "-b", "feat/root-and-algebra")
+		if err := os.WriteFile(filepath.Join(repoDir, "root.go"), []byte("package goplus\n// change\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repoDir, "std", "algebra", "lawtest", "dummy.go"), []byte("package lawtest\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitMust(t, repoDir, "add", "-A")
+		gitMust(t, repoDir, "commit", "-q", "-m", "root and algebra")
+
+		log := runCI(t, repoDir, baseSHA)
+		if !strings.Contains(log, "args=test -timeout 20m .") {
+			t.Fatalf("expected root change to run root suite, got log:\n%s", log)
+		}
+		if !strings.Contains(log, "TestGoPlusConsumesSchemaIndexedJSONPath") || !strings.Contains(log, "TestGoPlusConsumesExprStackEffectsAcrossPackage") {
+			t.Fatalf("expected missing ../gjson and ../expr tests to be passed to -skip, got log:\n%s", log)
+		}
+		if !strings.Contains(log, "std/algebra/lawtest") {
+			t.Fatalf("expected std/algebra/lawtest to run when std/algebra/ changed, got log:\n%s", log)
+		}
+	})
+}

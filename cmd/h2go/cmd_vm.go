@@ -251,6 +251,7 @@ func runVMExportCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 	outDir := fs.String("out-dir", "", "Output directory for .patch/.meta.json/.result.json (default /tmp/gem-out/<stage-id>)")
 	stateDir := fs.String("state-dir", vmworker.DefaultStateDir, "State directory for stage bookkeeping and ci_receipt vault")
 	baseRef := fs.String("base", "", "Optional base git ref override (default saved base_sha or main)")
+	goplusStd := fs.String("goplus-std", "", "Optional goplus-cmplt/std directory override for gosmt-cmplt GOWORK verification")
 	strictLedger := fs.Bool("strict-ledger-fence", false, "Fail export if PLAN.md, docs/REVIEW_BACKLOG.md, or docs/REVIEW_LEDGER.md were modified")
 	skipCommit := fs.Bool("skip-commit", false, "Do not auto-commit; require changes to already be committed")
 	allowBinary := fs.Bool("allow-binary", false, "Allow staging untracked binary or >2 MiB files")
@@ -312,6 +313,7 @@ func runVMExportCmd(ctx context.Context, args []string, stdout, stderr io.Writer
 		OutDir:            *outDir,
 		StateDir:          *stateDir,
 		BaseRef:           *baseRef,
+		GoPlusStdDir:      *goplusStd,
 		StrictLedgerFence: *strictLedger,
 		SkipCommit:        *skipCommit,
 		AllowBinary:       *allowBinary,

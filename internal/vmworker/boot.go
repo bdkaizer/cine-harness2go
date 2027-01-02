@@ -439,7 +439,7 @@ func buildBootEnv(cfg BootOptions) []string {
 		filepath.Join(cfg.RuntimeDir, "spannercg", "node_modules", ".bin"),
 		filepath.Join(cfg.RuntimeDir, "bin"),
 	}
-	if goBin := discoverSparkGoBin(); goBin != "" {
+	if goBin := discoverPreferredGoBin(); goBin != "" {
 		extraPaths = append(extraPaths, goBin)
 	}
 	env := prependEnvPath(os.Environ(), extraPaths...)
@@ -462,23 +462,64 @@ func buildBootEnv(cfg BootOptions) []string {
 	if !hasEnvKey(env, "GOWORK") {
 		env = append(env, "GOWORK=off")
 	}
-	return env
+	return ensureGoToolchainAuto(env)
 }
 
 func discoverSparkGoBin() string {
-	matches, _ := filepath.Glob("/home/spark/go*/go/bin")
-	if len(matches) > 0 {
-		slices.SortFunc(matches, compareVersionStrings)
-		for i := len(matches) - 1; i >= 0; i-- {
-			if isExec(filepath.Join(matches[i], "go")) {
-				return matches[i]
+	return discoverPreferredGoBin()
+}
+
+func discoverPreferredGoBin() string {
+	return discoverPreferredGoBinIn(
+		"/home/spark/go*/go/bin",
+		"/home/spark/go*/bin",
+		"/home/spark/sdk/go*/bin",
+		"/usr/local/go[0-9]*/bin",
+		"/opt/go*/bin",
+	)
+}
+
+func discoverPreferredGoBinIn(patterns ...string) string {
+	seen := map[string]struct{}{}
+	var candidates []string
+	for _, pat := range patterns {
+		matches, _ := filepath.Glob(pat)
+		for _, m := range matches {
+			clean := filepath.Clean(m)
+			if _, ok := seen[clean]; ok {
+				continue
+			}
+			if isExec(filepath.Join(clean, "go")) {
+				seen[clean] = struct{}{}
+				candidates = append(candidates, clean)
 			}
 		}
+	}
+	if len(candidates) > 0 {
+		slices.SortFunc(candidates, compareVersionStrings)
+		return candidates[len(candidates)-1]
 	}
 	if isExec("/home/spark/sdk/go/bin/go") {
 		return "/home/spark/sdk/go/bin"
 	}
 	return ""
+}
+
+// ensureGoToolchainAuto sets GOTOOLCHAIN=auto whenever GOTOOLCHAIN is unset,
+// empty, or pinned to "local", so older VM system Go binaries (e.g. go1.24.3
+// at /usr/local/go/bin/go) can automatically satisfy newer go.mod directives
+// (e.g. go 1.26.0 in goplus-cmplt/std/go.mod).
+func ensureGoToolchainAuto(env []string) []string {
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GOTOOLCHAIN=") {
+			val := strings.TrimSpace(strings.TrimPrefix(kv, "GOTOOLCHAIN="))
+			if val != "" && !strings.EqualFold(val, "local") {
+				return env
+			}
+			return setEnvKV(env, "GOTOOLCHAIN", "auto")
+		}
+	}
+	return append(env, "GOTOOLCHAIN=auto")
 }
 
 func compareVersionStrings(a, b string) int {
@@ -1476,7 +1517,7 @@ func installBootShims(cfg BootOptions) error {
 # h2go-vm — Pure-Go GemVM lifecycle & intelligence wrapper (` + "`h2go vm ...`" + `).
 set -euo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_latest_go_bin="$(ls -d /home/spark/go*/go/bin 2>/dev/null | sort -V | tail -n 1 || true)"
+_latest_go_bin="$(ls -d /home/spark/go*/go/bin /home/spark/go*/bin /home/spark/sdk/go*/bin /usr/local/go[0-9]*/bin /opt/go*/bin 2>/dev/null | sort -V | tail -n 1 || true)"
 if [[ -n "$_latest_go_bin" && -x "$_latest_go_bin/go" ]]; then
   export PATH="${SELF_DIR}:/tmp/h2go/bin:${_latest_go_bin}:${PATH}"
 elif [[ -x /home/spark/sdk/go/bin/go ]]; then
@@ -1485,6 +1526,9 @@ else
   export PATH="${SELF_DIR}:/tmp/h2go/bin:${PATH}"
 fi
 unset _latest_go_bin
+if [[ -z "${GOTOOLCHAIN:-}" || "${GOTOOLCHAIN:-}" == "local" ]]; then
+  export GOTOOLCHAIN="auto"
+fi
 if [[ -d /home/spark ]]; then
   mkdir -p /home/spark/gotmp
   export GOTMPDIR="${GOTMPDIR:-/home/spark/gotmp}"

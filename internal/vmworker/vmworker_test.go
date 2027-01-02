@@ -977,3 +977,144 @@ func TestStatusMergesMultiBundleManifestsAndExtraBundles(t *testing.T) {
 		}
 	}
 }
+
+func TestExportCheckAllPrefersActiveGoPlusStageAndOverride(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	// Create a gosmt-cmplt stage with scripts/check-all.sh (no adjacent ../goplus-cmplt/std).
+	makeGoSMTStage := func(name string) string {
+		stageDir := filepath.Join(tmp, "work", name)
+		if err := os.MkdirAll(filepath.Join(stageDir, "scripts"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, stageDir, "init", "-q", "-b", "main")
+		runGit(t, stageDir, "config", "user.name", "Test")
+		runGit(t, stageDir, "config", "user.email", "test@example.com")
+		if err := os.WriteFile(filepath.Join(stageDir, "go.mod"), []byte("module goforge.dev/gosmt\n\ngo 1.26.0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stageDir, "scripts", "check-all.sh"), []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stageDir, "solver.go"), []byte("package gosmt\n\nfunc Solve() int { return 1 }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, stageDir, "add", "-A")
+		runGit(t, stageDir, "commit", "-q", "-m", "base")
+		if err := os.WriteFile(filepath.Join(stageDir, "solver.go"), []byte("package gosmt\n\nfunc Solve() int { return 2 }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return stageDir
+	}
+
+	// Create two goplus-cmplt stages in stateDir (older active, newer exported).
+	stateDir := filepath.Join(tmp, "state")
+	olderStd := filepath.Join(tmp, "work", "goplus-old", "std")
+	newerStd := filepath.Join(tmp, "work", "goplus-new", "std")
+	overrideStd := filepath.Join(tmp, "custom-goplus", "std")
+	for _, d := range []string{olderStd, newerStd, overrideStd} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "go.mod"), []byte("module goforge.dev/goplus/std\n\ngo 1.26.0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := vmworker.SaveStageState(stateDir, vmworker.StageState{
+		StageID:      "goplus-old",
+		StageDir:     filepath.Dir(olderStd),
+		Repo:         "goplus-cmplt",
+		Status:       vmworker.StageStatusActive,
+		StartedAtUTC: "2027-01-01T10:00:00Z",
+		UpdatedAtUTC: "2027-01-01T10:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := vmworker.SaveStageState(stateDir, vmworker.StageState{
+		StageID:      "goplus-new",
+		StageDir:     filepath.Dir(newerStd),
+		Repo:         "goplus-cmplt",
+		Status:       vmworker.StageStatusExported,
+		StartedAtUTC: "2027-01-01T11:00:00Z",
+		UpdatedAtUTC: "2027-01-01T12:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GOWORK", "")
+	t.Setenv("GOTOOLCHAIN", "local")
+
+	// 1. Without --goplus-std, Export picks newest active/exported goplus-cmplt stage & sets GOTOOLCHAIN=auto.
+	stage1 := makeGoSMTStage("gosmt-stage-1")
+	var capturedWorkContent string
+	var capturedGoToolchain string
+	var capturedBaseRef string
+	_, err := vmworker.Export(ctx, vmworker.ExportOptions{
+		StageDir: stage1,
+		Repo:     "gosmt-cmplt",
+		Branch:   "perf/stage-b-test",
+		Title:    "perf: test stage gowork",
+		OutDir:   filepath.Join(tmp, "out1"),
+		StateDir: stateDir,
+		CIRunner: func(_ context.Context, _ string, env []string, _ time.Duration) (int, string, error) {
+			for _, kv := range env {
+				if strings.HasPrefix(kv, "GOWORK=") {
+					raw, rErr := os.ReadFile(strings.TrimPrefix(kv, "GOWORK="))
+					if rErr == nil {
+						capturedWorkContent = string(raw)
+					}
+				}
+				if strings.HasPrefix(kv, "GOTOOLCHAIN=") {
+					capturedGoToolchain = strings.TrimPrefix(kv, "GOTOOLCHAIN=")
+				}
+				if strings.HasPrefix(kv, "H2GO_CI_BASE_REF=") {
+					capturedBaseRef = strings.TrimPrefix(kv, "H2GO_CI_BASE_REF=")
+				}
+			}
+			return 0, "ok\n", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Export(stage1): %v", err)
+	}
+	if !strings.Contains(capturedWorkContent, newerStd) {
+		t.Fatalf("expected synthesized GOWORK to reference newest goplus stage %q, got:\n%s", newerStd, capturedWorkContent)
+	}
+	if capturedGoToolchain != "auto" {
+		t.Fatalf("expected GOTOOLCHAIN=auto (overriding local), got %q", capturedGoToolchain)
+	}
+	if capturedBaseRef == "" {
+		t.Fatalf("expected H2GO_CI_BASE_REF to be set in CI env")
+	}
+
+	// 2. Explicit GoPlusStdDir overrides stage state.
+	stage2 := makeGoSMTStage("gosmt-stage-2")
+	capturedWorkContent = ""
+	_, err = vmworker.Export(ctx, vmworker.ExportOptions{
+		StageDir:     stage2,
+		Repo:         "gosmt-cmplt",
+		Branch:       "perf/stage-b-override",
+		Title:        "perf: test explicit goplus-std",
+		GoPlusStdDir: overrideStd,
+		OutDir:       filepath.Join(tmp, "out2"),
+		StateDir:     stateDir,
+		CIRunner: func(_ context.Context, _ string, env []string, _ time.Duration) (int, string, error) {
+			for _, kv := range env {
+				if strings.HasPrefix(kv, "GOWORK=") {
+					raw, rErr := os.ReadFile(strings.TrimPrefix(kv, "GOWORK="))
+					if rErr == nil {
+						capturedWorkContent = string(raw)
+					}
+				}
+			}
+			return 0, "ok\n", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Export(stage2): %v", err)
+	}
+	if !strings.Contains(capturedWorkContent, overrideStd) {
+		t.Fatalf("expected synthesized GOWORK to use explicit GoPlusStdDir %q, got:\n%s", overrideStd, capturedWorkContent)
+	}
+}

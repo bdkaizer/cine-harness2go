@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -373,5 +374,51 @@ func writeTarTestBytes(t *testing.T, tw *tar.Writer, name string, data []byte) {
 	}
 	if _, err := tw.Write(data); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEnsureGoToolchainAutoAndPreferredGoBin(t *testing.T) {
+	gotUnset := ensureGoToolchainAuto([]string{"PATH=/usr/bin"})
+	if !slices.Contains(gotUnset, "GOTOOLCHAIN=auto") {
+		t.Fatalf("expected GOTOOLCHAIN=auto when unset, got %v", gotUnset)
+	}
+	gotLocal := ensureGoToolchainAuto([]string{"PATH=/usr/bin", "GOTOOLCHAIN=local"})
+	if !slices.Contains(gotLocal, "GOTOOLCHAIN=auto") {
+		t.Fatalf("expected GOTOOLCHAIN=local to be upgraded to auto, got %v", gotLocal)
+	}
+	gotExplicit := ensureGoToolchainAuto([]string{"PATH=/usr/bin", "GOTOOLCHAIN=go1.26.0+auto"})
+	if !slices.Contains(gotExplicit, "GOTOOLCHAIN=go1.26.0+auto") {
+		t.Fatalf("expected explicit GOTOOLCHAIN to be preserved, got %v", gotExplicit)
+	}
+
+	tmp := t.TempDir()
+	for _, ver := range []string{"go1.24.3", "go1.26.0", "go1.25.1"} {
+		binDir := filepath.Join(tmp, ver, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "go"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	best := discoverPreferredGoBinIn(filepath.Join(tmp, "go*", "bin"))
+	want := filepath.Join(tmp, "go1.26.0", "bin")
+	if best != want {
+		t.Fatalf("discoverPreferredGoBinIn = %q, want %q", best, want)
+	}
+
+	shimBin := filepath.Join(tmp, "h2go-bin")
+	if err := os.MkdirAll(shimBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := installBootShims(BootOptions{BinDir: shimBin, SkipGopls: true}); err != nil {
+		t.Fatalf("installBootShims: %v", err)
+	}
+	shimRaw, err := os.ReadFile(filepath.Join(shimBin, "h2go-vm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(shimRaw), `export GOTOOLCHAIN="auto"`) {
+		t.Fatalf("expected h2go-vm shim to export GOTOOLCHAIN=auto:\n%s", string(shimRaw))
 	}
 }
