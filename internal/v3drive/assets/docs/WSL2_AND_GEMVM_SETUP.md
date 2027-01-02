@@ -53,22 +53,23 @@ Legacy Docker / Spanner Omni (`127.0.0.1:15000` and per-repo `spannercg.json`) i
 - **Prerequisites on Gram:** Node 22+ (`@google-cloud/spannercg` installed globally via `npm i -g @google-cloud/spannercg`), `scip-go` (`go install github.com/scip-code/scip-go/cmd/scip-go@latest`), and `xz-utils`.
 
 ### On Gemini Sandbox VM (`gemvm`)
-- **Bootstrap:** Handled automatically by `connect` (`h2go-connect.md`), which invokes `gdrive/gem/git/spannercg-omni-boot-gemvm.sh`:
+- **Bootstrap:** Handled automatically by `connect` (`h2go-connect.md` / `SKILL.md`), which downloads `h2go-linux-amd64.xz` (~5.4 MB static `linux/amd64` binary) alongside the workspace/SCIP archives, unpacks it into `/tmp/h2go/bin/h2go`, and runs `h2go vm boot`:
   ```bash
-  bash spannercg-omni-boot-gemvm.sh \
-    --bundle /tmp/cine-in/cine-workspace.tar.gz \
-    --scip-tar /tmp/cine-in/cine-scip.tar.xz
+  mkdir -p /tmp/h2go/bin && xz -dc downloads/h2go-linux-amd64.xz > /tmp/h2go/bin/.h2go.tmp && chmod +x /tmp/h2go/bin/.h2go.tmp && mv -f /tmp/h2go/bin/.h2go.tmp /tmp/h2go/bin/h2go && \
+  /tmp/h2go/bin/h2go vm boot \
+    --bundle downloads/cine-workspace.tar.gz \
+    --scip-tar downloads/cine-scip.tar.xz
   ```
-- **What It Installs into `/tmp/h2go/bin/` (No `sudo`, Zero Docker; `/tmp/cine-bin` symlinked for compatibility):**
+- **What `h2go vm boot` Installs into `/tmp/h2go/bin/` (No `sudo`, Zero Docker, Zero Python; `/tmp/cine-bin` symlinked for compatibility):**
   1. Node 22 LTS + `@google-cloud/spannercg` (`/tmp/spannercg-runtime/`, linked into `/tmp/h2go/bin/{node,spannercg}`)
-  2. One-shot SpannerCG MCP query helper `/tmp/h2go/bin/cg-explore`
-  3. Unified 7-repo SCIP-overlaid SQLite graph at `/tmp/cine-graph-all`
+  2. Pure-Go SpannerCG MCP query wrapper `/tmp/h2go/bin/cg-explore` (`h2go vm cg-explore`)
+  3. Unified SCIP-overlaid SQLite graph at `/tmp/cine-graph-all`
   4. Offline-compiled `/tmp/h2go/bin/convergence-queue` (from `cine-tools.bundle` in `< 1s`)
   5. Verified `/tmp/h2go/bin/golangci-lint` `v2.15.0`
-  6. Official Go language MCP server `/tmp/h2go/bin/gopls` + `/tmp/h2go/bin/gopls-mcp` (`diag`, `api`, `refs`, `context`, `search`, `rename`, `workspace`, `vulncheck`)
-  7. Native `/tmp/h2go/bin/h2go`, `/tmp/h2go/bin/h2go-vm` (`h2go vm <status|start|export>` lifecycle helper), and `/tmp/h2go/bin/h2go-mcp` worker-role `cine-mcp` wrapper (`audit`, `ci`, `export`, `vocab`, `impact`, `plan`, `backlog`)
+  6. Official Go language MCP server `/tmp/h2go/bin/gopls` + pure-Go `/tmp/h2go/bin/gopls-mcp` (`h2go vm gopls-mcp`: `diag`, `api`, `refs`, `context`, `search`, `rename`, `workspace`, `vulncheck`)
+  7. Native `/tmp/h2go/bin/h2go` + `/tmp/h2go/bin/h2go-vm` (`h2go vm <boot|status|next|start|export|vocab|impact|plan|backlog|audit>`)
   8. Automatic offline private `github.com/bdkaizer/*` `GOMODCACHE` hydration + `<1s` warm-boot SHA-256 stamp (`/tmp/h2go/.boot-stamp`)
-- **Querying SpannerCG, `gopls-mcp`, `h2go-mcp`, & `h2go-vm` on GemVM:**
+- **Querying SpannerCG, `gopls-mcp`, & `h2go-vm` on GemVM:**
   ```bash
   export PATH="/tmp/h2go/bin:$PATH"
   h2go-vm status
@@ -80,7 +81,7 @@ Legacy Docker / Spanner Omni (`127.0.0.1:15000` and per-repo `spannercg.json`) i
   ```
 - **Refreshing After Edits in `$WORKDIR`:**
   ```bash
-  bash spannercg-omni-boot-gemvm.sh --repos-dir "$WORKDIR" --refresh
+  /tmp/h2go/bin/h2go vm boot --repos-dir "$WORKDIR" --refresh
   ```
 
 ---

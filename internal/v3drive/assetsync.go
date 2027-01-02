@@ -67,6 +67,7 @@ type SyncReceipt struct {
 	SourceCommit  string            `json:"source_commit,omitempty"`
 	SyncedAtUTC   string            `json:"synced_at_utc"`
 	Files         []SyncedAssetFile `json:"files"`
+	VMBinary      *SyncedVMBinary   `json:"vm_binary,omitempty"`
 	ArchivedFiles []string          `json:"archived_files,omitempty"`
 }
 
@@ -81,12 +82,16 @@ type SyncedAssetFile struct {
 
 // AssetSyncOptions configures [SyncAssets] (`h2go gdrive sync`).
 type AssetSyncOptions struct {
-	GemRoot        string    // Target Google Drive `gem` directory (default ~/gdrive/gem)
-	SourceRepoRoot string    // Optional live cine-harness2go checkout root (falls back to embedded assets)
-	ArchiveLegacy  bool      // Non-destructively move legacy unversioned clutter into <GemRoot>/_archive/<YYYYMMDD>/
-	DryRun         bool      // Report actions without writing or moving files on Google Drive
-	Now            time.Time // Optional clock override for deterministic tests
-	Out            io.Writer
+	GemRoot          string // Target Google Drive `gem` directory (default ~/gdrive/gem)
+	SourceRepoRoot   string // Optional live cine-harness2go checkout root (falls back to embedded assets)
+	PublishVMBinary  bool   // When true, build & publish static linux/amd64 git/in/h2go-linux-amd64.xz (<= 10 MB)
+	ForceVMBinary    bool   // Force rebuilding git/in/h2go-linux-amd64.xz even if HEAD commit & SHA match receipt
+	VMBinaryMaxBytes int64  // Optional byte cap override for h2go-linux-amd64.xz (defaults to DefaultMaxArchiveBytes)
+	VMBinaryBuilder  func(ctx context.Context, sourceRepoRoot, outBinPath string) error
+	ArchiveLegacy    bool      // Non-destructively move legacy unversioned clutter into <GemRoot>/_archive/<YYYYMMDD>/
+	DryRun           bool      // Report actions without writing or moving files on Google Drive
+	Now              time.Time // Optional clock override for deterministic tests
+	Out              io.Writer
 }
 
 // AssetSyncAction records the sync action taken for a single [ManagedAsset].
@@ -101,17 +106,18 @@ type AssetSyncAction struct {
 
 // AssetSyncResult summarizes a [SyncAssets] execution.
 type AssetSyncResult struct {
-	GemRoot       string            `json:"gem_root"`
-	SourceMode    string            `json:"source_mode"` // "repo" | "embedded"
-	SourceCommit  string            `json:"source_commit,omitempty"`
-	DryRun        bool              `json:"dry_run"`
-	Created       int               `json:"created"`
-	Updated       int               `json:"updated"`
-	Unchanged     int               `json:"unchanged"`
-	Actions       []AssetSyncAction `json:"actions"`
-	ArchiveDir    string            `json:"archive_dir,omitempty"`
-	ArchivedFiles []string          `json:"archived_files,omitempty"`
-	ReceiptPath   string            `json:"receipt_path,omitempty"`
+	GemRoot       string                 `json:"gem_root"`
+	SourceMode    string                 `json:"source_mode"` // "repo" | "embedded"
+	SourceCommit  string                 `json:"source_commit,omitempty"`
+	DryRun        bool                   `json:"dry_run"`
+	Created       int                    `json:"created"`
+	Updated       int                    `json:"updated"`
+	Unchanged     int                    `json:"unchanged"`
+	Actions       []AssetSyncAction      `json:"actions"`
+	VMBinary      *PublishVMBinaryResult `json:"vm_binary,omitempty"`
+	ArchiveDir    string                 `json:"archive_dir,omitempty"`
+	ArchivedFiles []string               `json:"archived_files,omitempty"`
+	ReceiptPath   string                 `json:"receipt_path,omitempty"`
 }
 
 // LoadSyncManifest loads and validates the declarative Workflow v3 sync manifest
@@ -425,6 +431,36 @@ func SyncAssets(ctx context.Context, opts AssetSyncOptions) (AssetSyncResult, er
 		}
 	}
 
+	var syncedVMBin *SyncedVMBinary
+	if opts.PublishVMBinary || opts.VMBinaryBuilder != nil {
+		vmRes, vmErr := PublishVMBinary(ctx, PublishVMBinaryOptions{
+			GemRoot:         gemRoot,
+			SourceRepoRoot:  opts.SourceRepoRoot,
+			MaxArchiveBytes: opts.VMBinaryMaxBytes,
+			Force:           opts.ForceVMBinary,
+			DryRun:          opts.DryRun,
+			Out:             out,
+			BuildFunc:       opts.VMBinaryBuilder,
+		})
+		if vmErr != nil {
+			return res, fmt.Errorf("publish vm binary: %w", vmErr)
+		}
+		if vmRes.Status != "skipped" {
+			res.VMBinary = &vmRes
+			if vmRes.SHA256 != "" {
+				syncedVMBin = &SyncedVMBinary{
+					GDriveRel:    vmRes.GDriveRel,
+					SourceCommit: vmRes.SourceCommit,
+					SHA256:       vmRes.SHA256,
+					SizeBytes:    vmRes.SizeBytes,
+				}
+			}
+		}
+	}
+	if syncedVMBin == nil {
+		syncedVMBin = readPrevVMBinaryReceipt(gemRoot)
+	}
+
 	receiptPath := filepath.Join(gemRoot, filepath.FromSlash(SyncReceiptRelPath))
 	res.ReceiptPath = receiptPath
 	if !opts.DryRun {
@@ -434,6 +470,7 @@ func SyncAssets(ctx context.Context, opts AssetSyncOptions) (AssetSyncResult, er
 			SourceCommit:  sourceCommit,
 			SyncedAtUTC:   now.Format(time.RFC3339),
 			Files:         receiptFiles,
+			VMBinary:      syncedVMBin,
 			ArchivedFiles: res.ArchivedFiles,
 		}
 		recBytes, mErr := json.MarshalIndent(rec, "", "  ")
@@ -623,6 +660,7 @@ type DriveStatusReport struct {
 	Assets           []AssetDriftEntry `json:"assets"`
 	WorkspaceArchive ArchiveStatus     `json:"workspace_archive"`
 	SCIPArchive      ArchiveStatus     `json:"scip_archive"`
+	VMBinaryArchive  ArchiveStatus     `json:"vm_binary_archive"`
 	PendingBriefs    []string          `json:"pending_briefs"`
 	PendingPatches   []string          `json:"pending_patches"`
 	LatestDBBackup   string            `json:"latest_db_backup,omitempty"`
@@ -713,6 +751,9 @@ func InspectStatus(ctx context.Context, opts DriveStatusOptions) (DriveStatusRep
 
 	scipPath := filepath.Join(gemRoot, "git", "in", "cine-scip.tar.xz")
 	rep.SCIPArchive = inspectArchive(ctx, scipPath, maxCap, "", false)
+
+	vmBinPath := filepath.Join(gemRoot, filepath.FromSlash(VMBinaryRelPath))
+	rep.VMBinaryArchive = inspectArchive(ctx, vmBinPath, maxCap, "", false)
 
 	if inEntries, iErr := os.ReadDir(filepath.Join(gemRoot, "git", "in")); iErr == nil {
 		for _, e := range inEntries {

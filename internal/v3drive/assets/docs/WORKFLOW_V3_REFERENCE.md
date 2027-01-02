@@ -27,11 +27,12 @@
 ├── git/
 │   ├── .v3-sync-manifest.json            # Provenance receipt (git commit, UTC timestamp, SHA-256 per file)
 │   ├── README_WSL2_SETUP.md              # Synced POSIX-readable setup & SpannerCG guide
-│   ├── spannercg-omni-boot-gemvm.sh      # Synced GemVM bootstrap (/tmp/h2go/bin: h2go + h2go-mcp, cg-explore, gopls + gopls-mcp, convergence-queue, golangci-lint)
-│   ├── h2go-connect.md                   # Synced GemVM `connect` / `connect <repo>` Gemini App skill spec
+│   ├── spannercg-omni-boot-gemvm.sh      # Thin compat shim unpacking h2go-linux-amd64.xz and delegating to `h2go vm boot`
+│   ├── h2go-connect.md                   # Synced GemVM `connect` / `connect+` / `connect <repo>` compact reference
 │   ├── scripts/
 │   │   └── cine-graph-sync.sh            # Synced LG Gram 7-repo SQLite SpannerCG builder backup
 │   ├── in/
+│   │   ├── h2go-linux-amd64.xz           # Prebuilt static linux/amd64 h2go binary (~5.4 MB, hard cap <= 10,000,000 bytes)
 │   │   ├── cine-workspace.tar.gz         # Rolling 7-repo Git bundles + manifest.json (hard cap <= 10,000,000 bytes)
 │   │   ├── cine-scip.tar.xz              # Rolling 7-repo scip-go cross-repo index archive (hard cap <= 10,000,000 bytes)
 │   │   └── vm-<YYYYMMDD-NNN>.md          # Optional GemVM task dispatch briefs (`h2go gemvm pack`)

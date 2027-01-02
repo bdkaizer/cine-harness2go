@@ -127,6 +127,7 @@ func runGDriveStatusCmd(ctx context.Context, args []string, stdout, stderr io.Wr
 		}
 		printArchiveLine(stdout, "workspace", rep.WorkspaceArchive)
 		printArchiveLine(stdout, "scip", rep.SCIPArchive)
+		printArchiveLine(stdout, "vm_binary", rep.VMBinaryArchive)
 		_, _ = fmt.Fprintf(stdout, "  queues: pending_briefs=%d pending_patches=%d legacy_clutter=%d\n",
 			len(rep.PendingBriefs), len(rep.PendingPatches), len(rep.LegacyClutter))
 		if rep.LatestDBBackup != "" {
@@ -137,7 +138,8 @@ func runGDriveStatusCmd(ctx context.Context, args []string, stdout, stderr io.Wr
 	if *strict {
 		if !rep.MountAccessible || !rep.AllAssetsInSync ||
 			(rep.WorkspaceArchive.Exists && !rep.WorkspaceArchive.WithinCap) ||
-			(rep.SCIPArchive.Exists && !rep.SCIPArchive.WithinCap) {
+			(rep.SCIPArchive.Exists && !rep.SCIPArchive.WithinCap) ||
+			(rep.VMBinaryArchive.Exists && !rep.VMBinaryArchive.WithinCap) {
 			return 1
 		}
 	}
@@ -164,6 +166,8 @@ func runGDriveSyncCmd(ctx context.Context, args []string, stdout, stderr io.Writ
 	gemRoot := fs.String("gem-root", v3drive.DefaultGemRoot(), "Google Drive gem root directory")
 	sourceRepo := fs.String("source-repo", "", "Optional cine-harness2go repository root override (defaults to local checkout or embedded assets)")
 	archiveLegacy := fs.Bool("archive-legacy", false, "Non-destructively move retired unversioned scripts/PDFs into <gem-root>/_archive/<YYYYMMDD>/")
+	noVMBin := fs.Bool("no-vm-bin", false, "Skip building and publishing static linux/amd64 git/in/h2go-linux-amd64.xz")
+	forceVMBin := fs.Bool("force-vm-bin", false, "Force rebuilding git/in/h2go-linux-amd64.xz even if HEAD commit & SHA match receipt")
 	dryRun := fs.Bool("dry-run", false, "Preview actions without mutating Google Drive")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	if err := fs.Parse(args); err != nil {
@@ -186,11 +190,13 @@ func runGDriveSyncCmd(ctx context.Context, args []string, stdout, stderr io.Writ
 		logOut = io.Discard
 	}
 	res, err := v3drive.SyncAssets(ctx, v3drive.AssetSyncOptions{
-		GemRoot:        effGemRoot,
-		SourceRepoRoot: srcRepo,
-		ArchiveLegacy:  *archiveLegacy,
-		DryRun:         *dryRun,
-		Out:            logOut,
+		GemRoot:         effGemRoot,
+		SourceRepoRoot:  srcRepo,
+		PublishVMBinary: !*noVMBin,
+		ForceVMBinary:   *forceVMBin,
+		ArchiveLegacy:   *archiveLegacy,
+		DryRun:          *dryRun,
+		Out:             logOut,
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -281,6 +287,7 @@ func runGDrivePackCmd(ctx context.Context, args []string, stdout, stderr io.Writ
 	reposCSV := fs.String("repos-list", defaultReposList, `comma-separated list of repo names to pack (env: GEM_REPOS_LIST; pass "" to pack all git repos)`)
 	noFetch := fs.Bool("no-fetch", false, "skip git fetch --prune --tags origin before bundling")
 	noSyncAssets := fs.Bool("no-sync-assets", false, "skip syncing versioned Workflow v3 scripts/docs to Google Drive")
+	noVMBin := fs.Bool("no-vm-bin", false, "skip building and publishing static linux/amd64 git/in/h2go-linux-amd64.xz")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -335,6 +342,7 @@ func runGDrivePackCmd(ctx context.Context, args []string, stdout, stderr io.Writ
 		MaxArchiveBytes: *maxBytes,
 		NoFetch:         *noFetch,
 		SyncAssets:      !*noSyncAssets,
+		PublishVMBinary: !*noSyncAssets && !*noVMBin,
 		SourceRepoRoot:  detectSourceRepoRoot("", effRepos),
 		Out:             stdout,
 	})

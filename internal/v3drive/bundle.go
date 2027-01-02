@@ -81,6 +81,7 @@ type PackOptions struct {
 	MaxArchiveBytes int64  // if > 0, fail without overwriting output when archive exceeds this byte limit
 	NoFetch         bool
 	SyncAssets      bool   // when true, also sync versioned Workflow v3 scripts/docs to GemRoot (or inferred gem root)
+	PublishVMBinary bool   // when true (with SyncAssets), also build & publish static linux/amd64 git/in/h2go-linux-amd64.xz
 	GemRoot         string // optional Google Drive gem root for SyncAssets (inferred from OutputPath when empty)
 	SourceRepoRoot  string // optional cine-harness2go repo root override for SyncAssets
 	Out             io.Writer
@@ -328,9 +329,11 @@ func Pack(ctx context.Context, opts PackOptions) (Manifest, error) {
 		}
 		if gemRoot != "" {
 			if _, sErr := SyncAssets(ctx, AssetSyncOptions{
-				GemRoot:        gemRoot,
-				SourceRepoRoot: srcRepo,
-				Out:            out,
+				GemRoot:          gemRoot,
+				SourceRepoRoot:   srcRepo,
+				PublishVMBinary:  opts.PublishVMBinary,
+				VMBinaryMaxBytes: opts.MaxArchiveBytes,
+				Out:              out,
 			}); sErr != nil {
 				return manifest, fmt.Errorf("sync workflow v3 assets to %s: %w", gemRoot, sErr)
 			}

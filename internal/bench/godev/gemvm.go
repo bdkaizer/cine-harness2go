@@ -480,7 +480,7 @@ func renderVMBriefMarkdown(dispatchID, repo, domain, branch, baseSHA, prTitle, w
 	fmt.Fprintf(&b, "- **Target branch:** `%s`\n", branch)
 	fmt.Fprintf(&b, "- **Domain:** `%s` | **Workflow:** `%s`\n", domain, workflow)
 	if useSpannerCG {
-		fmt.Fprintf(&b, "- **Code graph, Go MCP & `h2go-mcp` tools (`/tmp/h2go/bin`):** Use `connect` (`spannercg-omni-boot-gemvm.sh` → `/tmp/h2go/bin/cg-explore /tmp/cine-graph-all \"<query>\"` for cross-repo blast radius, `/tmp/h2go/bin/gopls-mcp <api|diag|refs|context|search|rename> ...` for live Go compiler diagnostics & package APIs, and `/tmp/h2go/bin/h2go-mcp <vocab|impact|plan|backlog|audit|ci|export> ...` for `cine-mcp` worker tools and CI-receipt-verified patch export) before broad file reads.\n")
+		fmt.Fprintf(&b, "- **Code graph, Go MCP & `h2go-vm` tools (`/tmp/h2go/bin`):** Use `connect` (`h2go vm boot` → `/tmp/h2go/bin/cg-explore /tmp/cine-graph-all \"<query>\"` for cross-repo blast radius, `/tmp/h2go/bin/gopls-mcp <api|diag|refs|context|search|rename> ...` for live Go compiler diagnostics & package APIs, and `/tmp/h2go/bin/h2go-vm <vocab|impact|plan|backlog|audit|export> ...` for pure-Go worker tools and CI-receipt-verified patch export) before broad file reads.\n")
 	}
 	fmt.Fprintf(&b, "\n## Task Specification\n\n%s\n", prompt)
 

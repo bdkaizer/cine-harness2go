@@ -135,18 +135,18 @@ func TestSyncAssetsInspectDriftAndArchiveLegacy(t *testing.T) {
 		t.Fatalf("expected idempotent 2nd sync, got %+v", res2)
 	}
 
-	// Verify synced SKILL.md supports connect+ and embedded boot.sh (no standalone script download).
+	// Verify synced SKILL.md supports connect+ and direct h2go-linux-amd64.xz + h2go vm boot.
 	skillMD, err := os.ReadFile(filepath.Join(gemRoot, "git", "SKILL.md"))
 	if err != nil {
 		t.Fatalf("read synced git/SKILL.md: %v", err)
 	}
-	for _, want := range []string{"connect+", "boot.sh", "goforge-workspace.tar.gz", "boot.events.log"} {
+	for _, want := range []string{"connect+", "h2go-linux-amd64.xz", "h2go vm boot", "goforge-workspace.tar.gz", "boot.events.log"} {
 		if !strings.Contains(string(skillMD), want) {
 			t.Fatalf("synced git/SKILL.md missing %q", want)
 		}
 	}
 	if strings.Contains(string(skillMD), "downloads/spannercg-omni-boot-gemvm.sh") {
-		t.Fatalf("synced git/SKILL.md should invoke embedded boot.sh instead of downloading standalone spannercg-omni-boot-gemvm.sh")
+		t.Fatalf("synced git/SKILL.md should unpack h2go-linux-amd64.xz directly instead of downloading standalone spannercg-omni-boot-gemvm.sh")
 	}
 
 	// Mutate one file on Drive -> InspectStatus detects drift -> SyncAssets heals it.
@@ -393,12 +393,8 @@ func TestPack10MBGuardExportReadOnlyGitAndBatchApplySelfRefresh(t *testing.T) {
 	}
 }
 
-func TestGemVMBootScriptHelpAndGoplsMCPWrapper(t *testing.T) {
+func TestThinBootShimUnpackAndVMBinaryPublish(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not installed")
-	}
-
 	ctx := context.Background()
 	tmp := t.TempDir()
 	gemRoot := filepath.Join(tmp, "gem")
@@ -406,142 +402,98 @@ func TestGemVMBootScriptHelpAndGoplsMCPWrapper(t *testing.T) {
 		t.Fatalf("SyncAssets: %v", err)
 	}
 
+	// 1. Verify thin boot.sh shim has v4.0-h2go-thin, no embedded Node/Python wrappers, and delegates cleanly.
 	bootPath := filepath.Join(gemRoot, "git", "spannercg-omni-boot-gemvm.sh")
-	bootHelp := exec.Command("bash", bootPath, "--help")
-	helpOut, err := bootHelp.CombinedOutput()
-	if err != nil {
-		t.Fatalf("boot --help failed: %v (%s)", err, string(helpOut))
-	}
-	for _, want := range []string{"/tmp/h2go/bin", "gopls-mcp", "--skip-gopls", "h2go-vm", "--skip-h2go", "-h, --help"} {
-		if !strings.Contains(string(helpOut), want) {
-			t.Fatalf("boot --help missing %q:\n%s", want, string(helpOut))
-		}
-	}
-
-	// Extract the embedded gopls-mcp script block and verify every subcommand hermetically
-	// against a mock `gopls mcp` stdio server (no external toolchain or network required).
 	bootRaw, err := os.ReadFile(bootPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const startMarker = "cat << 'GOPLS_MCP_EOF' > \"${H2GO_BIN_DIR}/gopls-mcp\"\n"
-	const endMarker = "\nGOPLS_MCP_EOF\n"
-	_, afterStart, ok1 := strings.Cut(string(bootRaw), startMarker)
-	wrapperBody, _, ok2 := strings.Cut(afterStart, endMarker)
-	if !ok1 || !ok2 || strings.TrimSpace(wrapperBody) == "" {
-		t.Fatalf("failed to extract GOPLS_MCP_EOF block from spannercg-omni-boot-gemvm.sh")
+	bootLines := strings.Split(strings.TrimRight(string(bootRaw), "\n"), "\n")
+	if len(bootLines) > 90 {
+		t.Fatalf("expected thin boot.sh shim <= 90 lines, got %d", len(bootLines))
+	}
+	if !strings.Contains(string(bootRaw), `BOOT_SCRIPT_REV="v4.0-h2go-thin"`) {
+		t.Fatalf("expected BOOT_SCRIPT_REV=v4.0-h2go-thin")
+	}
+	for _, forbidden := range []string{"GOPLS_MCP_EOF", "EXPLORE_EOF", "h2go-mcp", "python3"} {
+		if strings.Contains(string(bootRaw), forbidden) {
+			t.Fatalf("thin boot.sh shim must not contain legacy %q", forbidden)
+		}
 	}
 
-	binDir := filepath.Join(tmp, "h2go-bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
+	// Smoke-test thin shim help and unpacking a prebuilt mock binary archive -> exec h2go vm boot.
+	helpOut, err := exec.Command("bash", bootPath, "--help").CombinedOutput()
+	if err != nil || !strings.Contains(string(helpOut), "h2go vm boot") {
+		t.Fatalf("thin boot --help failed: err=%v out=%q", err, string(helpOut))
+	}
+
+	mockBin := filepath.Join(tmp, "mock-h2go")
+	if err := os.WriteFile(mockBin, []byte("#!/usr/bin/env bash\necho \"MOCK_BOOT:$*\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	wrapperPath := filepath.Join(binDir, "gopls-mcp")
-	if err := os.WriteFile(wrapperPath, []byte(wrapperBody+"\n"), 0o755); err != nil {
-		t.Fatal(err)
+	binDir := filepath.Join(tmp, "h2go-state", "bin")
+	shimOut, err := exec.Command("bash", bootPath, "--bin-dir", binDir, "--h2go-bin", mockBin, "--bundle", "demo.tar.gz").CombinedOutput()
+	if err != nil || !strings.Contains(string(shimOut), "MOCK_BOOT:vm boot --bin-dir") || !strings.Contains(string(shimOut), "--bundle demo.tar.gz") {
+		t.Fatalf("thin boot unpack+exec failed: err=%v out=%q", err, string(shimOut))
 	}
 
-	fakeGopls := filepath.Join(binDir, "gopls")
-	fakeGoplsScript := `#!/usr/bin/env python3
-import json, sys
+	// 2. Verify PublishVMBinary via SyncAssets (hermetic BuildFunc): creates .xz, enforces 10 MB cap, skips when fresh.
+	if _, xzErr := exec.LookPath("xz"); xzErr == nil {
+		repoDir, _, _ := initTestRepoWithOrigin(t, tmp, "cine-harness2go")
+		builds := 0
+		builder := func(_ context.Context, _ string, outPath string) error {
+			builds++
+			return os.WriteFile(outPath, []byte("#!/usr/bin/env bash\necho mock-static-h2go\n"), 0o755)
+		}
 
-if len(sys.argv) < 2 or sys.argv[1] != "mcp":
-    sys.exit(2)
+		res1, err := v3drive.SyncAssets(ctx, v3drive.AssetSyncOptions{
+			GemRoot:         gemRoot,
+			SourceRepoRoot:  repoDir,
+			PublishVMBinary: true,
+			VMBinaryBuilder: builder,
+		})
+		if err != nil {
+			t.Fatalf("SyncAssets(PublishVMBinary=true): %v", err)
+		}
+		if res1.VMBinary == nil || res1.VMBinary.Status != "created" || builds != 1 {
+			t.Fatalf("expected created vm binary with 1 build, got (%+v, builds=%d)", res1.VMBinary, builds)
+		}
 
-for raw in sys.stdin:
-    raw = raw.strip()
-    if not raw:
-        continue
-    msg = json.loads(raw)
-    mid = msg.get("id")
-    method = msg.get("method")
-    if method == "initialize":
-        resp = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
-    elif method == "tools/list":
-        resp = {
-            "jsonrpc": "2.0",
-            "id": mid,
-            "result": {
-                "tools": [
-                    {"name": "go_diagnostics", "description": "Workspace diagnostics"},
-                    {"name": "go_package_api", "description": "Package public API"},
-                    {"name": "go_symbol_references", "description": "Symbol references"},
-                ]
-            },
-        }
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
-    elif method == "tools/call":
-        params = msg.get("params") or {}
-        name = params.get("name")
-        args = params.get("arguments") or {}
-        if name == "force_error":
-            resp = {"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text": "boom"}]}}
-        else:
-            payload = f"called={name} args={json.dumps(args, sort_keys=True)}"
-            resp = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": payload}]}}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
-`
-	if err := os.WriteFile(fakeGopls, []byte(fakeGoplsScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+		// Second sync with clean repo HEAD matches receipt -> skips rebuild cleanly!
+		res2, err := v3drive.SyncAssets(ctx, v3drive.AssetSyncOptions{
+			GemRoot:         gemRoot,
+			SourceRepoRoot:  repoDir,
+			PublishVMBinary: true,
+			VMBinaryBuilder: builder,
+		})
+		if err != nil {
+			t.Fatalf("SyncAssets second run: %v", err)
+		}
+		if res2.VMBinary == nil || res2.VMBinary.Status != "unchanged" || builds != 1 {
+			t.Fatalf("expected unchanged vm binary with cached skip, got (%+v, builds=%d)", res2.VMBinary, builds)
+		}
 
-	repoDir := filepath.Join(tmp, "sample-repo")
-	if err := os.MkdirAll(repoDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	sampleFile := filepath.Join(repoDir, "main.go")
-	if err := os.WriteFile(sampleFile, []byte("package main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+		// InspectStatus reports VMBinaryArchive present and within cap.
+		st, err := v3drive.InspectStatus(ctx, v3drive.DriveStatusOptions{GemRoot: gemRoot})
+		if err != nil || !st.VMBinaryArchive.Exists || !st.VMBinaryArchive.WithinCap {
+			t.Fatalf("expected VMBinaryArchive healthy, got (%+v, %v)", st.VMBinaryArchive, err)
+		}
 
-	runWrapper := func(args ...string) (string, error) {
-		cmd := exec.Command(wrapperPath, args...)
-		cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-
-	if out, err := runWrapper("--help"); err != nil || !strings.Contains(out, "gopls-mcp diag") {
-		t.Fatalf("gopls-mcp --help failed: err=%v out=%q", err, out)
-	}
-	if out, err := runWrapper("tools", repoDir); err != nil || !strings.Contains(out, "go_package_api") {
-		t.Fatalf("gopls-mcp tools failed: err=%v out=%q", err, out)
-	}
-	if out, err := runWrapper("api", repoDir, "github.com/bdkaizer/cine-domain/pkg/cine"); err != nil ||
-		!strings.Contains(out, `called=go_package_api`) || !strings.Contains(out, `github.com/bdkaizer/cine-domain/pkg/cine`) {
-		t.Fatalf("gopls-mcp api failed: err=%v out=%q", err, out)
-	}
-	if out, err := runWrapper("diag", repoDir, "main.go"); err != nil ||
-		!strings.Contains(out, `called=go_diagnostics`) || !strings.Contains(out, sampleFile) {
-		t.Fatalf("gopls-mcp diag failed: err=%v out=%q", err, out)
-	}
-	if out, err := runWrapper("refs", repoDir, "main.go", "StageSpot"); err != nil ||
-		!strings.Contains(out, `called=go_symbol_references`) || !strings.Contains(out, `"symbol": "StageSpot"`) {
-		t.Fatalf("gopls-mcp refs failed: err=%v out=%q", err, out)
-	}
-	if out, err := runWrapper("search", repoDir, "Stage"); err != nil ||
-		!strings.Contains(out, `called=go_search`) || !strings.Contains(out, `"query": "Stage"`) {
-		t.Fatalf("gopls-mcp search failed: err=%v out=%q", err, out)
-	}
-	if out, err := runWrapper("call", repoDir, "force_error", `{}`); err == nil || !strings.Contains(out, "boom") {
-		t.Fatalf("expected non-zero exit on MCP isError=true, got err=%v out=%q", err, out)
-	}
-	if out, err := runWrapper("call", repoDir, "go_search", `{bad-json`); err == nil || !strings.Contains(out, "invalid JSON arguments") {
-		t.Fatalf("expected exit 2 on invalid JSON arguments, got err=%v out=%q", err, out)
-	}
-	if out, err := runWrapper("search", repoDir, "--raw"); err != nil || !strings.Contains(out, `"query": "--raw"`) {
-		t.Fatalf("expected literal --raw search query to be preserved, got err=%v out=%q", err, out)
-	}
-	if out, err := runWrapper("search", repoDir, "Stage", "--raw"); err != nil || !strings.Contains(out, `"content"`) {
-		t.Fatalf("expected trailing --raw to emit JSON result, got err=%v out=%q", err, out)
+		// Tiny MaxArchiveBytes triggers ErrArchiveTooLarge without clobbering existing .xz.
+		_, capErr := v3drive.PublishVMBinary(ctx, v3drive.PublishVMBinaryOptions{
+			GemRoot:         gemRoot,
+			SourceRepoRoot:  repoDir,
+			MaxArchiveBytes: 5,
+			Force:           true,
+			BuildFunc:       builder,
+		})
+		if !errors.Is(capErr, v3drive.ErrArchiveTooLarge) {
+			t.Fatalf("expected ErrArchiveTooLarge on oversized vm binary, got %v", capErr)
+		}
 	}
 }
 
-func TestGemVMH2GoVMWrapperBootTarAndConnectLineCap(t *testing.T) {
+func TestGemVMConnectLineCapAndPackBootTar(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -550,7 +502,7 @@ func TestGemVMH2GoVMWrapperBootTarAndConnectLineCap(t *testing.T) {
 		t.Fatalf("SyncAssets: %v", err)
 	}
 
-	// 1. Verify h2go-connect.md was synced cleanly, has <= 30 lines, and references boot.sh + h2go-vm.
+	// 1. Verify h2go-connect.md was synced cleanly, has <= 30 lines, and invokes h2go-linux-amd64.xz + h2go vm boot directly.
 	connectRaw, err := os.ReadFile(filepath.Join(gemRoot, "git", "h2go-connect.md"))
 	if err != nil {
 		t.Fatalf("read synced h2go-connect.md: %v", err)
@@ -559,50 +511,13 @@ func TestGemVMH2GoVMWrapperBootTarAndConnectLineCap(t *testing.T) {
 	if len(connectLines) > 30 {
 		t.Fatalf("h2go-connect.md has %d lines, want <= 30", len(connectLines))
 	}
-	for _, want := range []string{"boot.sh", "h2go-vm next", "h2go-vm export", "ALL DONE"} {
+	for _, want := range []string{"h2go-linux-amd64.xz", "h2go vm boot", "h2go-vm next", "h2go-vm export", "ALL DONE"} {
 		if !strings.Contains(string(connectRaw), want) {
 			t.Fatalf("synced h2go-connect.md missing %q", want)
 		}
 	}
 
-	// 2. Verify spannercg-omni-boot-gemvm.sh has v3.3-h2go-vm-pure, zero h2go-mcp, and valid H2GO_VM_EOF wrapper.
-	bootPath := filepath.Join(gemRoot, "git", "spannercg-omni-boot-gemvm.sh")
-	bootRaw, err := os.ReadFile(bootPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(bootRaw), `BOOT_SCRIPT_REV="v3.3-h2go-vm-pure"`) {
-		t.Fatalf("expected BOOT_SCRIPT_REV=v3.3-h2go-vm-pure")
-	}
-	if strings.Contains(string(bootRaw), "h2go-mcp") {
-		t.Fatalf("spannercg-omni-boot-gemvm.sh must not contain legacy Python h2go-mcp wrapper")
-	}
-	const startMarker = "cat << 'H2GO_VM_EOF' > \"${H2GO_BIN_DIR}/h2go-vm\"\n"
-	const endMarker = "\nH2GO_VM_EOF\n"
-	_, afterStart, ok1 := strings.Cut(string(bootRaw), startMarker)
-	wrapperBody, _, ok2 := strings.Cut(afterStart, endMarker)
-	if !ok1 || !ok2 || strings.TrimSpace(wrapperBody) == "" {
-		t.Fatalf("failed to extract H2GO_VM_EOF block from spannercg-omni-boot-gemvm.sh")
-	}
-
-	// 3. Smoke-test extracted h2go-vm wrapper against a mock `h2go` binary.
-	binDir := filepath.Join(tmp, "h2go-bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(binDir, "h2go"), []byte("#!/usr/bin/env bash\necho \"MOCK_H2GO:$*\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	wrapperPath := filepath.Join(binDir, "h2go-vm")
-	if err := os.WriteFile(wrapperPath, []byte(wrapperBody+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command(wrapperPath, "status", "--json").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "MOCK_H2GO:vm status --json") {
-		t.Fatalf("h2go-vm wrapper smoke test failed: err=%v out=%q", err, string(out))
-	}
-
-	// 4. Verify v3drive.Pack embeds executable LF-normalized boot.sh at top level of cine-workspace.tar.gz.
+	// 2. Verify v3drive.Pack embeds executable LF-normalized thin boot.sh at top level of cine-workspace.tar.gz.
 	reposRoot := filepath.Join(tmp, "repos")
 	demoRepo := filepath.Join(reposRoot, "demo-repo")
 	if err := os.MkdirAll(demoRepo, 0o755); err != nil {
@@ -653,7 +568,7 @@ func TestGemVMH2GoVMWrapperBootTarAndConnectLineCap(t *testing.T) {
 				t.Fatalf("boot.sh mode = %o, want executable (0755)", hdr.Mode)
 			}
 			data, _ := io.ReadAll(tr)
-			if !strings.Contains(string(data), "v3.3-h2go-vm-pure") || strings.Contains(string(data), "\r\n") {
+			if !strings.Contains(string(data), "v4.0-h2go-thin") || strings.Contains(string(data), "\r\n") {
 				t.Fatalf("boot.sh inside archive missing rev or contains CRLF")
 			}
 		}
